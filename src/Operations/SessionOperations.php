@@ -1937,11 +1937,10 @@ final class SessionOperations implements CommandProvider
                 $almacen->grant($id, $otorgado);
             }
         } elseif ($pregunta->id === 'perm:sandbox:promote') {
-            // DISCARD-ON-REJECT (greenhouse decisions/0071, Precondition B): a «no» to a promotion is
-            // terminal — the trial is dead — so it is discarded, making «no» as clean as «sí» (which
-            // collapses the trial on promote). The workspace travels in the question's `why`, beside
-            // the arguments the human was shown (SessionToolGate::conElHechoAdentro).
-            $this->descartarEnsayoDe($pregunta);
+            // DISCARD-ON-REJECT (greenhouse decisions/0071, Precondition B; decisions/0641, D): a «no»
+            // to a promotion is terminal — the trial is dead — so it is discarded and recorded as
+            // `session.trial_discarded` in the answered session.
+            $this->descartarEnsayoDe($pregunta, $almacen, $id);
         }
 
         return [
@@ -2211,7 +2210,7 @@ final class SessionOperations implements CommandProvider
      * and the root comes from the kernel. Both absent leaves it a no-op — a reject that can find no
      * trial simply grants and cleans up nothing, never throws.
      */
-    private function descartarEnsayoDe(\Milpa\Agent\PendingQuestion $pregunta): void
+    private function descartarEnsayoDe(\Milpa\Agent\PendingQuestion $pregunta, SessionStore $almacen, string $sessionId): void
     {
         $hecho = json_decode((string) $pregunta->why, true);
         $ws = \is_array($hecho) && \is_array($hecho['arguments'] ?? null)
@@ -2226,7 +2225,12 @@ final class SessionOperations implements CommandProvider
         if (! $kernel instanceof \Milpa\Runtime\Kernel) {
             return;
         }
-        \Milpa\AppRuntime\Agent\TrialWorkspace::open($kernel->root(), $ws)?->discard();
+        $trial = \Milpa\AppRuntime\Agent\TrialWorkspace::open($kernel->root(), $ws);
+        if ($trial === null) {
+            return;
+        }
+        $trial->discard();
+        $almacen->recordTrialDiscard($sessionId, ['workspace' => $ws]);
     }
 
     private function esAfirmativa(string $respuesta): bool

@@ -169,6 +169,9 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         }
     }
 
+    /** Whether the current promotion question is raised by the house from prose (0473/0641), not a model call. */
+    private bool $askingFromAnswer = false;
+
     /** The bridge's captured host mode, never a claim inside the tool's result.
      * @param array<string, mixed> $arguments
      */
@@ -1762,6 +1765,15 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         if ($session === null || $session->question !== null) {
             return null;
         }
+        // DO NOT ASK FOR A TOOL THIS SESSION DOES NOT OFFER (greenhouse decisions/0641, A).
+        // When the operator withdrew `sandbox_promote` (or the catalogue omits it), raising 0473
+        // asks a person to answer a question whose yes cannot run and whose no discards the trial.
+        if ($this->operationFor('sandbox_promote') === null
+            || \in_array('sandbox_promote', $session->removedOptions, true)
+            || \in_array('sandbox:promote', $session->removedOptions, true)
+        ) {
+            return null;
+        }
         foreach (array_unique($named[0]) as $workspace) {
             if ($this->trialRouter->workspace($workspace) === null || ! self::sawInAResult($session, $workspace)) {
                 continue;
@@ -1770,7 +1782,12 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             // ASKED means the question is now pending — not merely that the gate said something. A gate
             // that cannot judge the promotion (no such operation here) answers with a refusal, and a
             // refusal is not a question the human can answer.
-            $line = $this->refuse('sandbox_promote', ['workspace' => $workspace]);
+            $this->askingFromAnswer = true;
+            try {
+                $line = $this->refuse('sandbox_promote', ['workspace' => $workspace]);
+            } finally {
+                $this->askingFromAnswer = false;
+            }
 
             return $this->sessions->load($this->session->id)?->question?->id === 'perm:sandbox:promote' ? $line : null;
         }
@@ -1865,14 +1882,20 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
 
         $asked = $this->policy->permissionQuestion('sandbox:promote', $arguments, $this->vence());
         $files = \count($trial->diff());
+        // ATTRIBUTION AND CONSEQUENCE OF NO (greenhouse decisions/0641, B + C): a question raised by
+        // the house from prose says it is the house's, and every promotion question says that saying
+        // no discards the trial (0071).
+        $lead = $this->askingFromAnswer
+            ? "The answer names trial «{$workspace}», which is not promoted"
+            : "The agent wants to promote trial «{$workspace}» into the house";
 
         return $this->pause($this->conElHechoAdentro(
             // WHAT THE YES DOES, SAID (the first independent review of decisions/0628, L6): it covers these changes of
             // this trial, not the operation for the rest of the session.
             new \Milpa\Agent\PendingQuestion(
                 id: $asked->id,
-                question: "The agent wants to promote trial «{$workspace}» into the house: {$files} changed file(s), {$digest}. "
-                    . 'Do you promote exactly these changes?',
+                question: "{$lead}: {$files} changed file(s), {$digest}. "
+                    . 'Do you promote exactly these changes? If you say no, the trial is discarded.',
                 options: $asked->options,
                 why: $asked->why,
                 expiresAt: $asked->expiresAt,
