@@ -373,6 +373,8 @@ final class SessionOperations implements CommandProvider
                     'required' => ['session'],
                 ],
                 mutating: false,
+                // Reading a session is authority, not a public read (greenhouse decisions/0082, security debt D-1).
+                scopes: ['agent:read'],
                 // EN TODAS LAS SUPERFICIES, incluida la web: leer lo que ya pasó no autoriza nada, y
                 // el puesto lo ocupa un agente tan seguido como un humano. Dejarla fuera de `mcp`
                 // sería documentar que el puesto existe y no atenderlo — el siguiente agente
