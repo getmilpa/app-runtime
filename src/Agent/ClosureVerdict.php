@@ -175,7 +175,7 @@ final class ClosureVerdict
         // AND WHEN THE GOAL WRITES A ROUTE, ONLY OF THAT ROUTE (greenhouse decisions/0555). Measured (evidence/1088):
         // «published posts» named `/posts`, and the house verified the session on it while `/blog` answered 404.
         $ask = $stream !== null ? StandingAsk::in($stream) : null;
-        $house = $stream !== null && $ask !== null
+        $house = $ask !== null
             ? HouseObservedClosure::of($stream, $facts, static fn (string $subject): bool => $ask->namesSubject($subject), $lasting, $ask->explicitRoutes())
             : null;
         // A PAGE THE HOUSE SAW AND THAT DOES NOT LIST IS SAID IN EVERY FORM (greenhouse decisions/0576 §2). Measured
