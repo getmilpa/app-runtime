@@ -38,6 +38,8 @@ use Milpa\Command\Effect\Reversibility;
 use Milpa\Command\Effect\Subject;
 use Milpa\Command\InvocationContext;
 use Milpa\Command\Operation;
+use Milpa\EventStore\EventStoreInterface;
+use Milpa\EventStore\FileEventStore;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Runtime\Kernel;
 use Milpa\ToolRuntime\Contracts\ToolContext;
@@ -662,7 +664,13 @@ final class TrialOperations implements CommandProvider
             }
         }
 
-        $this->recordPromotion($sessions, $input, $id, $paths, $diff);
+        // ONE WRITER PER DOOR (greenhouse decisions/0640, A2 + C): on the agent's door (`$approved` closure
+        // present) the gate records `trial_promoted` in its own session; on direct doors (CLI, MCP, HTTP)
+        // the handler records it in the signed `session` argument using the same digest format and reports
+        // explicitly when no record was written (F14).
+        $directRecord = $approved instanceof \Closure
+            ? []
+            : $this->recordPromotion($root, $sessions, $input, $id, $paths, $diff, $authority);
 
         // What sandbox:undo reads to reverse this: the diff, whose sha256 per path is exactly the
         // content the promotion just wrote to the host (0069). It outlives collapse() with the pre-image.
@@ -709,6 +717,7 @@ final class TrialOperations implements CommandProvider
             // (greenhouse decisions/0626, Rod's answer (a); the boot check's `boot_room`, decisions/0607).
             ...(isset($routes['room']) ? ['route_room' => $routes['room']] : []),
             ...(isset($observation['error']) ? ['observation_error' => $observation['error']] : []),
+            ...$directRecord,
             'note' => 'Promoted into the house. What the trial observed (served, passed) was observed in the '
                 . 'copy; observe it here before claiming it about the house.' . self::whatTheHouseSowed($sown['seeded']) . self::whatTheHouseSaw($observation),
         ];
@@ -919,23 +928,73 @@ final class TrialOperations implements CommandProvider
     }
 
     /**
+     * Record a direct-door promotion in the signed session, using the same `diff:` digest format as the
+     * agent gate and the surface's `by` (greenhouse decisions/0640, C). When no session is named or no
+     * store can be resolved, say so explicitly (`recorded: false`) rather than staying silent (F14).
+     *
      * @param array<string, mixed>                                  $input
      * @param list<string>                                          $paths
      * @param array<string, array{status: string, sha256: ?string}> $diff
+     *
+     * @return array{recorded: bool, record_reason?: string}
      */
-    private function recordPromotion(?SessionStore $sessions, array $input, string $id, array $paths, array $diff): void
-    {
-        $session = \is_string($input['session'] ?? null) ? $input['session'] : '';
-        if ($sessions === null || $session === '') {
-            return;
+    private function recordPromotion(
+        string $root,
+        ?SessionStore $sessions,
+        array $input,
+        string $id,
+        array $paths,
+        array $diff,
+        ?ToolContext $authority = null,
+    ): array {
+        $session = \is_string($input['session'] ?? null) ? trim($input['session']) : '';
+        if ($session === '') {
+            return ['recorded' => false, 'record_reason' => 'no session named'];
         }
 
-        $sessions->recordTrialPromotion($session, [
+        $store = $sessions ?? $this->resolveDirectSessions($root);
+        if ($store === null) {
+            return ['recorded' => false, 'record_reason' => 'no session store available'];
+        }
+
+        $by = $authority !== null && $authority->channel !== ''
+            ? $authority->channel
+            : (\is_string($input['by'] ?? null) && $input['by'] !== '' ? $input['by'] : 'cli');
+
+        $store->recordTrialPromotion($session, [
             'workspace' => $id,
             'paths' => $paths,
-            'diff_digest' => hash('sha256', (string) json_encode($diff, \JSON_UNESCAPED_SLASHES)),
-            'by' => \is_string($input['by'] ?? null) ? $input['by'] : 'cli',
+            'diff_digest' => WhatAPromotionLands::digestOf($diff),
+            'by' => $by,
         ]);
+
+        return ['recorded' => true];
+    }
+
+    /**
+     * Resolve the session store for direct promotions the same way `AgentOperations::sessions()` does,
+     * without ever registering `SessionStore` into the container (greenhouse evidence/1268, fact 4).
+     */
+    private function resolveDirectSessions(string $root): ?SessionStore
+    {
+        if (! class_exists(SessionStore::class)) {
+            return null;
+        }
+        if ($this->container->has(EventStoreInterface::class)) {
+            $events = $this->container->get(EventStoreInterface::class);
+            if ($events instanceof EventStoreInterface) {
+                return new SessionStore($events);
+            }
+        }
+        if (! class_exists(FileEventStore::class)) {
+            return null;
+        }
+        $dir = $root . '/var';
+        if (! is_dir($dir) && ! @mkdir($dir, 0o775, true) && ! is_dir($dir)) {
+            return null;
+        }
+
+        return new SessionStore(new FileEventStore($dir . '/agent-sessions.jsonl'));
     }
 
     /** Where this app lives, from its kernel — the trials directory hangs under its var/. */

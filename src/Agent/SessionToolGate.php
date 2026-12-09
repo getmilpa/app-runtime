@@ -1406,15 +1406,13 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         // nada sobre las mutaciones, porque como mutaciones son invisibles.
         $operacion = $this->operationFor($tool);
 
-        // LA COMPUERTA GRABA `trial_promoted`, porque el agente promueve con un workspace y SIN id de
-        // sesión —no conoce la suya (greenhouse decisions/0069 §7)—. Este es el único observador de la
-        // ejecución que sí sabe la sesión; lee las rutas promovidas del resultado y apenda el hecho de
-        // frontera. Se guarda con la AUSENCIA del argumento `session`: quien pasó su propia sesión ya
-        // lo grabó en el handler, y grabarlo aquí lo contaría dos veces.
+        // THE GATE IS THE SOLE WRITER OF `trial_promoted` ON THE AGENT DOOR (greenhouse decisions/0640, A2).
+        // It records in ITS OWN session, with `by: agent` and the approved digest, whether or not the call
+        // carried `session`: the handler does not write when the call carries the gate's approval, and a
+        // foreign `session` was refused before anything ran.
         if ($ok
             && $operacion instanceof Operation
             && $operacion->name === 'sandbox:promote'
-            && ! isset($arguments['session'])
             && \is_string($arguments['workspace'] ?? null)
             && $arguments['workspace'] !== ''
         ) {
@@ -1822,6 +1820,16 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             // What a yes admitted before is not carried into this call: each call is admitted, or not, by what it
             // would land now.
             unset($this->promotionDigests[$workspace]);
+        }
+        // A FOREIGN SESSION ARGUMENT IS REFUSED BEFORE ANYTHING LANDS (greenhouse decisions/0640, A2): the
+        // promotion belongs to the session whose person consented to it, never to another session named by
+        // an agent's argument. Naming this gate's own session is accepted and recorded by the gate.
+        if (\array_key_exists('session', $arguments) && $arguments['session'] !== null && $arguments['session'] !== '') {
+            if (! \is_string($arguments['session']) || $arguments['session'] !== $this->session->id) {
+                $named = \is_string($arguments['session']) ? $arguments['session'] : get_debug_type($arguments['session']);
+
+                return "This promotion names session «{$named}», not this session «{$this->session->id}», so nothing was promoted. Omit `session` or name «{$this->session->id}».";
+            }
         }
         $root = $this->trialRouter?->root() ?? $this->houseRoot;
         if (! \is_string($workspace) || preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/', $workspace) !== 1 || $root === null) {
