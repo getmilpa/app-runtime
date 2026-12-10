@@ -105,7 +105,7 @@ final class AgentScreen implements SurfaceBroadcaster
     /** La próxima respuesta es una CONTRAOFERTA (la opción «la tuya»), no una respuesta que otorga. */
     private bool $contraofertando = false;
 
-    private readonly RetainedTuiLoop $loop;
+    private RetainedTuiLoop $loop;
 
     private string $entrada = '';
 
@@ -2208,7 +2208,7 @@ final class AgentScreen implements SurfaceBroadcaster
         // EL ESTADO CON COLOR Y CON MOVIMIENTO, porque «¿sigue vivo?» se contesta mirando, no
         // leyendo. El badge lleva el rol semántico —quien pinta le da su color— y el indicador gira
         // mientras hay trabajo: un carácter que cambia es actividad observable; uno fijo, no.
-        if ($this->tabla !== null && $altoTabla > 0) {
+        if ($this->tabla !== null) {
             $hijos[] = new TuiNode('tabla', 'data-table', props: [
                 'columns' => array_map(
                     static fn (string $c): array => ['key' => $c, 'label' => $c],
