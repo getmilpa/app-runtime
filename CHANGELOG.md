@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.227.1](https://github.com/getmilpa/app-runtime/compare/v0.227.0...v0.227.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **config:** keep UTF-8 character boundaries in StreamingSecretRedaction and isolate live progress broadcast failures ([43dbbf7](https://github.com/getmilpa/app-runtime/commit/43dbbf7aa69c71f74103e3b2ab3c459b7429e26a))
+* **config:** keep UTF-8 character boundaries in StreamingSecretRedaction and isolate live progress broadcast failures ([565f1aa](https://github.com/getmilpa/app-runtime/commit/565f1aa0b0667a5e1afce57de71d69633ecb49bc))
+
 ## [0.227.0](https://github.com/getmilpa/app-runtime/compare/v0.226.1...v0.227.0) (2026-12-10)
 
 
