@@ -1,6 +1,18 @@
 # Changelog
 
 
+## [0.226.1](https://github.com/getmilpa/app-runtime/compare/v0.226.0...v0.226.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **auth:** require agent:read scope on agent:observe and session:owner ([2ca329d](https://github.com/getmilpa/app-runtime/commit/2ca329d2d11f6a3ab3523dc3a3816e277e3b1bc7))
+* **auth:** require agent:read scope on agent:observe and session:owner ([e7f56d7](https://github.com/getmilpa/app-runtime/commit/e7f56d7fdc01abd2e7427c575d770f1973f6fd17))
+* **trial:** record trial_promoted in the consenting session, one writer per door (greenhouse decisions/0640) ([bea5b25](https://github.com/getmilpa/app-runtime/commit/bea5b255d307abbb3bf829f1e84e0ce5361d49cf))
+* **trial:** record trial_promoted in the consenting session, one writer per door (greenhouse decisions/0640) ([ed3f495](https://github.com/getmilpa/app-runtime/commit/ed3f495fc039c3fdbef0954e315e36c3ac4802f5))
+* **trial:** skip withdrawn promotion questions, clarify no, and record trial_discarded (greenhouse decisions/0641) ([2110eca](https://github.com/getmilpa/app-runtime/commit/2110eca4f59f87b4685e8af1f0131256698b4c66))
+* **trial:** skip withdrawn promotion questions, clarify no, and record trial_discarded (greenhouse decisions/0641) ([ac865ff](https://github.com/getmilpa/app-runtime/commit/ac865ff436dfe1410d3cd78acb4543c5adc3c283))
+
 ## [0.226.0](https://github.com/getmilpa/app-runtime/compare/v0.225.1...v0.226.0) (2026-11-20)
 
 
