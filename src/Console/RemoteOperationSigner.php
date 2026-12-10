@@ -51,12 +51,23 @@ final class RemoteOperationSigner implements OperationSigner, ExplainsSigningFai
     /** The socket contract this house speaks; a reply that does not carry it is not trusted. */
     public const int PROTOCOL_VERSION = 1;
 
+    /**
+     * Hostnames admitted by a JSON TCP endpoint descriptor (greenhouse decisions/0646).
+     *
+     * On macOS Docker Desktop, a Unix domain socket in a bind mount returns EOPNOTSUPP across VirtioFS (evidence/1278).
+     * The host binds an ephemeral loopback TCP port (`127.0.0.1:0`) with a 256-bit per-launch session token and writes
+     * `/run/milpa/sign-endpoint.json`. Restricting the host to loopback and `host.docker.internal` prevents SSRF.
+     *
+     * @var list<string>
+     */
+    public const array ALLOWED_TCP_HOSTS = ['host.docker.internal', '127.0.0.1', '::1', 'localhost'];
+
     /** How long to wait for the host to answer — long, because a PERSON approves each call at the host (0611 (b)). */
     public const int APPROVAL_SECONDS = 180;
 
     private ?SigningFailure $lastFailure = null;
 
-    /** @var callable(string): array{outcome: 'answered'|'unreachable'|'timeout', line: ?string} */
+    /** @var callable(string): array{outcome: 'answered'|'unreachable'|'timeout'|'invalid_endpoint', line: ?string} */
     private $ask;
 
     public function __construct(
@@ -93,6 +104,15 @@ final class RemoteOperationSigner implements OperationSigner, ExplainsSigningFai
         }
 
         $reply = ($this->ask)($request);
+        if ($reply['outcome'] === 'invalid_endpoint') {
+            $this->lastFailure = $this->failure(
+                SigningFailure::NO_GPG,
+                "the host signer endpoint descriptor ({$this->socket}) is invalid or names a disallowed host.",
+                ['This house only signs through a local host endpoint (decisions/0611, decisions/0646).', 'Restart Milpa Desktop to regenerate its signing endpoint.'],
+            );
+
+            return null;
+        }
         if ($reply['outcome'] === 'unreachable') {
             $this->lastFailure = $this->failure(
                 SigningFailure::NO_GPG,
@@ -162,11 +182,83 @@ final class RemoteOperationSigner implements OperationSigner, ExplainsSigningFai
     /**
      * The default transport: one newline-framed request to the host's socket, one line back.
      *
-     * @return array{outcome: 'answered'|'unreachable'|'timeout', line: ?string}
+     * Accepts either a Unix domain socket path (Linux, default) or a JSON TCP endpoint descriptor (`*.json`, macOS /
+     * Docker Desktop VM where host Unix sockets cannot cross VirtioFS — greenhouse decisions/0646).
+     *
+     * @return array{outcome: 'answered'|'unreachable'|'timeout'|'invalid_endpoint', line: ?string}
      */
     private function overTheSocket(string $request): array
     {
-        $client = @stream_socket_client('unix://' . $this->socket, $errno, $errstr, 5);
+        if (str_ends_with($this->socket, '.json')) {
+            return $this->overTcpEndpointDescriptor($request);
+        }
+
+        return $this->exchange('unix://' . $this->socket, $request);
+    }
+
+    /**
+     * Reads a `0600` JSON TCP endpoint descriptor written by the host signer, validates its host allowlist and 256-bit
+     * session token, attaches the token to the request, and exchanges one JSON line over loopback / `host.docker.internal`.
+     *
+     * @return array{outcome: 'answered'|'unreachable'|'timeout'|'invalid_endpoint', line: ?string}
+     */
+    private function overTcpEndpointDescriptor(string $request): array
+    {
+        if (!is_file($this->socket) || !is_readable($this->socket)) {
+            return ['outcome' => 'unreachable', 'line' => null];
+        }
+
+        $raw = @file_get_contents($this->socket);
+        if (!\is_string($raw) || $raw === '') {
+            return ['outcome' => 'invalid_endpoint', 'line' => null];
+        }
+
+        $descriptor = json_decode($raw, true);
+        if (!\is_array($descriptor)) {
+            return ['outcome' => 'invalid_endpoint', 'line' => null];
+        }
+
+        $version = $descriptor['version'] ?? null;
+        $transport = $descriptor['transport'] ?? null;
+        $host = $descriptor['host'] ?? null;
+        $port = $descriptor['port'] ?? null;
+        $token = $descriptor['token'] ?? null;
+
+        if (
+            $version !== self::PROTOCOL_VERSION
+            || $transport !== 'tcp'
+            || !\is_string($host)
+            || !\in_array(strtolower($host), self::ALLOWED_TCP_HOSTS, true)
+            || !\is_int($port)
+            || $port < 1
+            || $port > 65535
+            || !\is_string($token)
+            || preg_match('/\A[a-f0-9]{64}\z/i', $token) !== 1
+        ) {
+            return ['outcome' => 'invalid_endpoint', 'line' => null];
+        }
+
+        $decodedRequest = json_decode($request, true);
+        if (!\is_array($decodedRequest)) {
+            return ['outcome' => 'invalid_endpoint', 'line' => null];
+        }
+        $decodedRequest['token'] = $token;
+        $framed = json_encode($decodedRequest, \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES);
+        if ($framed === false) {
+            return ['outcome' => 'invalid_endpoint', 'line' => null];
+        }
+
+        $connectHost = $host === '::1' ? '[::1]' : $host;
+
+        return $this->exchange("tcp://{$connectHost}:{$port}", $framed);
+    }
+
+    /**
+     * @return array{outcome: 'answered'|'unreachable'|'timeout', line: ?string}
+     */
+    private function exchange(string $address, string $request): array
+    {
+        $client = @stream_socket_client($address, $errno, $errstr, 5);
         if ($client === false) {
             return ['outcome' => 'unreachable', 'line' => null];
         }
