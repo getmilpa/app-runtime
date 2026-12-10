@@ -5423,6 +5423,14 @@ class AgentOperations implements CommandProvider
         // stream redactor holds the value set once (SecretRedaction) and the last few characters back, so a value
         // straddling two batches is caught whole before any of it is let out.
         $redactor = new \Milpa\AppRuntime\Config\StreamingSecretRedaction($this->redactRoot());
+        $emit = static function (string $topic, array $payload) use ($superficie): void {
+            try {
+                $superficie->broadcast($topic, $payload);
+            } catch (\Throwable) {
+                // Live view is observation, never a gate on the model turn (greenhouse evidence/1282):
+                // a broadcaster failure loses that live pulse, never the run.
+            }
+        };
 
         // EL PENSAMIENTO, ARMÁNDOSE EN VIVO (greenhouse decisions/0190). El callback ahora late con dos
         // clases de trozo: `reasoning` (el modelo pensando) y `content` (la respuesta). Los trozos de
@@ -5431,7 +5439,7 @@ class AgentOperations implements CommandProvider
         // por lotes (~40 chars o ~50ms) para no volver un token en una petición al hub. Un `content`
         // suelta primero la cola de reasoning pendiente (para no perder el final del bloque) y luego
         // mantiene el pulso `thinking` de antes. Sin sesión —un `coa agent` de script— no se transmite.
-        return function (string $pieza, string $kind = 'content') use ($superficie, &$ultimo, &$buffer, &$ultimoFlush, $redactor): void {
+        return function (string $pieza, string $kind = 'content') use ($emit, &$ultimo, &$buffer, &$ultimoFlush, $redactor): void {
             $sesion = $this->intakeSession;
 
             if ($kind === 'reasoning') {
@@ -5447,7 +5455,7 @@ class AgentOperations implements CommandProvider
                 $seguro = $redactor->push($buffer);
                 $buffer = '';
                 if ($seguro !== '') {
-                    $superficie->broadcast('milpa/sessions/' . $sesion, [
+                    $emit('milpa/sessions/' . $sesion, [
                         'session' => $sesion,
                         'kind' => 'reasoning',
                         'reasoning' => ['delta' => $seguro],
@@ -5465,7 +5473,7 @@ class AgentOperations implements CommandProvider
                 $seguro = ($buffer !== '' ? $redactor->push($buffer) : '') . $redactor->flush();
                 $buffer = '';
                 if ($seguro !== '') {
-                    $superficie->broadcast('milpa/sessions/' . $sesion, [
+                    $emit('milpa/sessions/' . $sesion, [
                         'session' => $sesion,
                         'kind' => 'reasoning',
                         'reasoning' => ['delta' => $seguro],
@@ -5478,7 +5486,7 @@ class AgentOperations implements CommandProvider
                 return;
             }
             $ultimo = $ahora;
-            $superficie->broadcast('progress', [
+            $emit('progress', [
                 'kind' => 'activity',
                 'activity' => ['state' => 'thinking'],
             ]);
