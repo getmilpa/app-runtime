@@ -82,6 +82,40 @@ final class TheModelsOutputIsRedactedTest extends TestCase
         self::assertStringContainsString('thinking:', $painted, 'the control: the thinking around it is still painted');
         self::assertStringContainsString('done', $painted, 'the end of the block is not lost');
     }
+
+    public function testEveryLiveReasoningDeltaIsJsonEncodableWithMultibyteUtf8(): void
+    {
+        $probe = new RedactionProbe($this->root);
+        $closure = $probe->liveClosure('s-utf8');
+        $hold = max(1, \Milpa\AppRuntime\Config\SecretRedaction::maxValueLength($this->root) - 1);
+
+        // Push a batch long enough (>= 40 chars) that the holdback cutoff lands inside the 3-byte em-dash.
+        $piece = 'Pensando en español — ' . str_repeat('a', $hold - 1);
+        $closure($piece, 'reasoning');
+        $closure('y cerrando «ok» 😀', 'reasoning');
+        $closure('final answer', 'content');
+
+        $painted = '';
+        foreach ($probe->sent as $payload) {
+            self::assertIsString(json_encode($payload, \JSON_THROW_ON_ERROR));
+            $painted .= (string) ($payload['reasoning']['delta'] ?? '');
+        }
+
+        self::assertStringContainsString('Pensando en español — ', $painted);
+        self::assertStringContainsString('y cerrando «ok» 😀', $painted);
+    }
+
+    public function testBroadcasterFailureNeverAbortsTheLiveStreamCallback(): void
+    {
+        $probe = new RedactionProbe($this->root, failBroadcast: true);
+        $closure = $probe->liveClosure('s-broken-hub');
+
+        // Neither a reasoning delta nor the content flush + activity pulse may throw into the model turn.
+        $closure(str_repeat('razonamiento — ', 10), 'reasoning');
+        $closure('respuesta final', 'content');
+
+        self::assertGreaterThanOrEqual(2, $probe->failedBroadcasts, 'the failing broadcaster was actually exercised');
+    }
 }
 
 /**
@@ -93,8 +127,12 @@ final class RedactionProbe extends AgentOperations
     /** @var list<array<string, mixed>> */
     public array $sent = [];
 
-    public function __construct(private readonly ?string $testRoot)
-    {
+    public int $failedBroadcasts = 0;
+
+    public function __construct(
+        private readonly ?string $testRoot,
+        private readonly bool $failBroadcast = false,
+    ) {
         parent::__construct(new DIContainer());
     }
 
@@ -123,13 +161,20 @@ final class RedactionProbe extends AgentOperations
     {
         $probe = $this;
 
-        return new class ($probe) implements SurfaceBroadcaster {
-            public function __construct(private readonly RedactionProbe $probe)
-            {
+        return new class ($probe, $this->failBroadcast) implements SurfaceBroadcaster {
+            public function __construct(
+                private readonly RedactionProbe $probe,
+                private readonly bool $fail,
+            ) {
             }
 
             public function broadcast(string $topic, array $payload): void
             {
+                if ($this->fail) {
+                    ++$this->probe->failedBroadcasts;
+
+                    throw new \RuntimeException('hub unavailable');
+                }
                 $this->probe->sent[] = $payload;
             }
         };

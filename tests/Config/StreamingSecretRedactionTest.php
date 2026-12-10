@@ -126,4 +126,64 @@ final class StreamingSecretRedactionTest extends TestCase
             }
         }
     }
+
+    public function testMultibyteUtf8CharactersNeverSplitAcrossPushBoundaries(): void
+    {
+        // Regression for greenhouse evidence/1282: raw byte subtraction in push() sliced multibyte
+        // UTF-8 sequences (—, «, ñ, emoji) when holdback landed mid-codepoint, throwing JsonException
+        // inside MercureService::publish() and aborting the agent turn.
+        $hold = max(1, \Milpa\AppRuntime\Config\SecretRedaction::maxValueLength($this->root) - 1);
+        foreach (['ñ', '«', 'é', '—', '€', '😀'] as $symbol) {
+            for ($delta = -4; $delta <= 4; $delta++) {
+                $tailLen = max(0, $hold + $delta);
+                $redactor = new StreamingSecretRedaction($this->root);
+                $input = 'prefix ' . $symbol . str_repeat('x', $tailLen);
+                $first = $redactor->push($input);
+                $rest = $redactor->flush();
+
+                self::assertTrue(mb_check_encoding($first, 'UTF-8'), "push() emitted invalid UTF-8 for {$symbol} at delta {$delta}");
+                self::assertTrue(mb_check_encoding($rest, 'UTF-8'), "flush() emitted invalid UTF-8 for {$symbol} at delta {$delta}");
+                self::assertIsString(json_encode(['delta' => $first], \JSON_THROW_ON_ERROR));
+                self::assertIsString(json_encode(['delta' => $rest], \JSON_THROW_ON_ERROR));
+                self::assertSame($input, $first . $rest, "stream content changed for {$symbol} at delta {$delta}");
+            }
+        }
+    }
+
+    public function testMultibyteSplitInsideIncomingChunkIsHeldUntilComplete(): void
+    {
+        $redactor = new StreamingSecretRedaction($this->root);
+        $text = 'Resumen — «acción» 😀 listo';
+        $reconstructed = '';
+        for ($i = 0; $i < \strlen($text); $i++) {
+            $chunk = $redactor->push($text[$i]);
+            self::assertTrue(mb_check_encoding($chunk, 'UTF-8'), "byte-wise push {$i} emitted invalid UTF-8");
+            self::assertIsString(json_encode(['delta' => $chunk], \JSON_THROW_ON_ERROR));
+            $reconstructed .= $chunk;
+        }
+        $tail = $redactor->flush();
+        self::assertTrue(mb_check_encoding($tail, 'UTF-8'));
+        $reconstructed .= $tail;
+
+        self::assertSame($text, $reconstructed);
+    }
+
+    public function testSecretAdjacentToMultibyteCharactersIsStillRedactedWithoutCorruptingUtf8(): void
+    {
+        $text = '«revisión» — ' . self::CANARY . ' — «cierre» 😀';
+        $redactor = new StreamingSecretRedaction($this->root);
+        $out = '';
+        for ($i = 0; $i < \strlen($text); $i += 3) {
+            $chunk = $redactor->push(substr($text, $i, 3));
+            self::assertTrue(mb_check_encoding($chunk, 'UTF-8'));
+            self::assertIsString(json_encode(['delta' => $chunk], \JSON_THROW_ON_ERROR));
+            $out .= $chunk;
+        }
+        $out .= $redactor->flush();
+
+        self::assertStringNotContainsString(self::CANARY, $out);
+        self::assertStringContainsString('[secret]', $out);
+        self::assertStringContainsString('«revisión» — ', $out);
+        self::assertStringContainsString(' — «cierre» 😀', $out);
+    }
 }

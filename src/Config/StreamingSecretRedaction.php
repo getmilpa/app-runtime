@@ -54,17 +54,46 @@ final class StreamingSecretRedaction
 
     /**
      * Take the next piece of the stream; return the redacted text safe to let out now — which holds back the
-     * last `maxLength - 1` characters, since a later piece could still make them part of a secret.
+     * last `maxLength - 1` bytes (and any multibyte UTF-8 sequence straddling that boundary), since a later
+     * piece could still make them part of a secret or complete the character (greenhouse evidence/1282).
      */
     public function push(string $piece): string
     {
         $this->raw .= $piece;
         $redacted = SecretRedaction::inText($this->raw, $this->root);
         $safe = max($this->emitted, \strlen($redacted) - $this->holdback);
+        $safe = self::utf8SafeBoundary($redacted, $this->emitted, $safe);
         $out = substr($redacted, $this->emitted, $safe - $this->emitted);
         $this->emitted = $safe;
 
         return $out;
+    }
+
+    /**
+     * Align a byte cutoff down to the nearest complete UTF-8 character boundary within `[$floor, $limit]` so a
+     * held-back tail never slices a multibyte codepoint in half and feeds malformed UTF-8 to JSON publishers.
+     */
+    private static function utf8SafeBoundary(string $text, int $floor, int $limit): int
+    {
+        if ($limit <= $floor) {
+            return $floor;
+        }
+
+        $start = $limit - 1;
+        while ($start > $floor && (\ord($text[$start]) & 0xC0) === 0x80 && ($limit - $start) < 4) {
+            --$start;
+        }
+
+        $lead = \ord($text[$start]);
+        $expected = match (true) {
+            ($lead & 0x80) === 0x00 => 1,
+            ($lead & 0xE0) === 0xC0 => 2,
+            ($lead & 0xF0) === 0xE0 => 3,
+            ($lead & 0xF8) === 0xF0 => 4,
+            default => 1,
+        };
+
+        return ($start + $expected) > $limit ? $start : $limit;
     }
 
     /**
