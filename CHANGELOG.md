@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.227.0](https://github.com/getmilpa/app-runtime/compare/v0.226.1...v0.227.0) (2026-12-10)
+
+
+### Features
+
+* **signer:** support TCP loopback endpoint descriptor for macOS Docker Desktop (greenhouse decisions/0646) ([#850](https://github.com/getmilpa/app-runtime/issues/850)) ([6d11f10](https://github.com/getmilpa/app-runtime/commit/6d11f103b0592b35445701f768ba723fb177d521))
+
 ## [0.226.1](https://github.com/getmilpa/app-runtime/compare/v0.226.0...v0.226.1) (2026-12-10)
 
 
