@@ -762,6 +762,8 @@ class AgentOperations implements CommandProvider
                 // stored assertion live and reports the fact, so a surface can show identity without
                 // inventing it (greenhouse decisions/0117). It reads, reaches nobody, changes nothing.
                 effects: EffectProfile::readOnly(),
+                // Reading a session's owner is authority, not a public read (greenhouse decisions/0082, security debt D-1).
+                scopes: ['agent:read'],
             ),
             new Operation(
                 name: 'skill:load',
