@@ -56,13 +56,18 @@ final class GateRecordsPromotionTest extends TestCase
         self::assertSame([], $this->promotions($eventos));
     }
 
-    public function testAPromotionThatCarriesItsOwnSessionIsNotDoubleRecordedByTheGate(): void
+    public function testAPromotionThatNamesItsOwnSessionIsStillRecordedByTheGate(): void
     {
         $eventos = new InMemoryEventStore();
-        // The handler already recorded it (session in args); the gate must not record a second one.
+        // On the agent door, the gate is the sole writer (greenhouse decisions/0640, A2): passing its own
+        // session id in arguments does not silence the gate.
         $this->gate($eventos)->recorded('sandbox_promote', ['workspace' => 'w1', 'session' => 's-1'], '{"ok":true,"promoted":["a"]}', true);
 
-        self::assertSame([], $this->promotions($eventos), 'when the caller passed a session, the handler owns the record');
+        $prom = $this->promotions($eventos);
+        self::assertCount(1, $prom);
+        self::assertSame('w1', $prom[0]['workspace']);
+        self::assertSame(['a'], $prom[0]['paths']);
+        self::assertSame('agent', $prom[0]['by']);
     }
 
     public function testANonPromotionCallRecordsNoPromotion(): void
