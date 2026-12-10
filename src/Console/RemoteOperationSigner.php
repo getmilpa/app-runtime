@@ -233,7 +233,7 @@ final class RemoteOperationSigner implements OperationSigner, ExplainsSigningFai
             || $port < 1
             || $port > 65535
             || !\is_string($token)
-            || preg_match('/^[a-f0-9]{64}$/i', $token) !== 1
+            || preg_match('/\A[a-f0-9]{64}\z/i', $token) !== 1
         ) {
             return ['outcome' => 'invalid_endpoint', 'line' => null];
         }

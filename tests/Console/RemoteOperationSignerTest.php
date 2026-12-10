@@ -217,6 +217,7 @@ final class RemoteOperationSignerTest extends TestCase
             'ssrf-metadata' => ['version' => 1, 'transport' => 'tcp', 'host' => '169.254.169.254', 'port' => 80, 'token' => $validToken],
             'ssrf-remote' => ['version' => 1, 'transport' => 'tcp', 'host' => 'evil.example', 'port' => 9999, 'token' => $validToken],
             'short-token' => ['version' => 1, 'transport' => 'tcp', 'host' => '127.0.0.1', 'port' => 9999, 'token' => 'deadbeef'],
+            'trailing-newline-token' => ['version' => 1, 'transport' => 'tcp', 'host' => '127.0.0.1', 'port' => 9999, 'token' => $validToken . "\n"],
             'bad-port' => ['version' => 1, 'transport' => 'tcp', 'host' => '127.0.0.1', 'port' => 70000, 'token' => $validToken],
             'wrong-transport' => ['version' => 1, 'transport' => 'http', 'host' => '127.0.0.1', 'port' => 9999, 'token' => $validToken],
             'wrong-version' => ['version' => 2, 'transport' => 'tcp', 'host' => '127.0.0.1', 'port' => 9999, 'token' => $validToken],
