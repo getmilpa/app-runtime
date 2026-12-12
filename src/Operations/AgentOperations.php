@@ -4218,7 +4218,9 @@ class AgentOperations implements CommandProvider
         if (!$kernel instanceof Kernel) {
             return null;
         }
-        $operations = CapabilityExercise::declaredAt($store->stream($sessionId), $capability, $seq);
+        $stream = $store->stream($sessionId);
+        $operations = CapabilityExercise::declaredAt($stream, $capability, $seq);
+        $mutating = CapabilityExercise::mutatingAt($stream, $capability, $seq);
         try {
             $router = $this->trialRouter($kernel);
         } catch (\Throwable) {
@@ -4229,7 +4231,7 @@ class AgentOperations implements CommandProvider
                 'operations' => \count($operations), 'calls' => 0];
         }
 
-        return CapabilityExercise::of($kernel->root(), $capability, $operations, $router->runner(), \dirname(__DIR__, 2) . '/resources/exercise-run.php');
+        return CapabilityExercise::of($kernel->root(), $capability, $operations, $router->runner(), \dirname(__DIR__, 2) . '/resources/exercise-run.php', mutating: $mutating);
     }
 
     /**
