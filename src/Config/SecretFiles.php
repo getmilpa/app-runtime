@@ -72,6 +72,14 @@ final class SecretFiles
      */
     private const STANDING_BOOK = [StandingLedger::PATH, StandingLedger::PATH . StandingLedger::HEAD];
 
+    /**
+     * Ephemeral authorization-token directories written and pruned on every signed host command
+     * (`--sign`). No trial or boot copy carries them, and rotating files under them must never turn an
+     * open composable trial stale ({@see \Milpa\AppRuntime\Agent\TrialWorkspace::hasCurrentInputs()},
+     * greenhouse decisions/0625 and evidence/1286).
+     */
+    public const EPHEMERAL_DIRS = ['storage/authorizations'];
+
     /** `.env*` names that are placeholders, not secrets. */
     private const TEMPLATES = ['.env.example', '.env.dist', '.env.template', '.env.sample'];
 
@@ -112,6 +120,13 @@ final class SecretFiles
         // As a case-insensitive filesystem resolves the path ({@see fold()}): there `storage/Tokens.json` IS the
         // token store, and a rule that missed it let a promotion write over it (the independent review of
         // decisions/0625, M1).
+        $folded = rtrim(self::fold($relative), '/');
+        foreach (self::EPHEMERAL_DIRS as $dir) {
+            if ($folded === $dir || str_starts_with($folded, $dir . '/')) {
+                return true;
+            }
+        }
+
         return self::isSecret($relative) || self::names([...self::BEARER_CREDENTIAL_STORES, ...self::NON_BEARER_STATE, ...self::STANDING_BOOK], $relative);
     }
 
@@ -157,7 +172,7 @@ final class SecretFiles
      */
     public static function withheldUnder(string $root): array
     {
-        return array_values(array_unique([...self::under($root), ...self::BEARER_CREDENTIAL_STORES, ...self::NON_BEARER_STATE, ...self::STANDING_BOOK]));
+        return array_values(array_unique([...self::under($root), ...self::BEARER_CREDENTIAL_STORES, ...self::NON_BEARER_STATE, ...self::STANDING_BOOK, ...self::EPHEMERAL_DIRS]));
     }
 
     /**
