@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.229.0](https://github.com/getmilpa/app-runtime/compare/v0.228.1...v0.229.0) (2026-12-12)
+
+
+### Features
+
+* tolerate broken user plugins for trial repairs and flag dead mutating capabilities ([#858](https://github.com/getmilpa/app-runtime/issues/858)) ([1855b4b](https://github.com/getmilpa/app-runtime/commit/1855b4b1a4c3046404346c03885976b769fa6cbb))
+
 ## [0.228.1](https://github.com/getmilpa/app-runtime/compare/v0.228.0...v0.228.1) (2026-12-12)
 
 
