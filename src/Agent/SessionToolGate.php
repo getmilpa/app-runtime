@@ -551,6 +551,10 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         if ($root === null) {
             return null;
         }
+        $workspaceError = $this->trialRouter->workspaceError($operacion, $arguments, TrialRouter::targetPlugin($operacion, $arguments));
+        if ($workspaceError !== null) {
+            return $workspaceError;
+        }
         if (RecordedEdit::usesSource($operacion, $arguments)) {
             return (new RecordedEdit($root, $this->sessions))->refusal($arguments, $this->session->id);
         }
@@ -562,9 +566,27 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         if (!\in_array($operacion->handler, [[ImplementHandler::class, 'handle'], [EditHandler::class, 'handle']], true)
             || $scaffold === null || $unscaffolded === null
             || !\is_string($plugin) || !\is_string($class)
-            || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) !== 1 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $class) !== 1
+            || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) !== 1 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $class) !== 1) {
+            return null;
+        }
+        // When composing inside an open trial workspace, look for the scaffold inside that trial's copy
+        // rather than demanding premature promotion to the live host (greenhouse evidence/1285).
+        if (TrialRouter::hasExplicitWorkspace($operacion, $arguments)
+            && \is_string($arguments['workspace'] ?? null)
+            && $arguments['workspace'] !== 'new') {
+            $open = TrialWorkspace::open($root, $arguments['workspace']);
+            if ($open !== null) {
+                if (!is_dir($open->copy . '/src/Plugins/' . $plugin) || $scaffold($open->copy, $plugin, $class) !== null) {
+                    return null;
+                }
+
+                return $unscaffolded($plugin, $class, $operacion->name === 'edit' ? 'editing' : 'filling')
+                    . " in trial «{$open->id}». Nothing ran and nobody was asked.";
+            }
+        }
+        if (
             // A plugin that does not exist yet is the frontier's to speak about (decisions/0496), not this door's.
-            || !is_dir($root . '/src/Plugins/' . $plugin)
+            !is_dir($root . '/src/Plugins/' . $plugin)
             || $scaffold($root, $plugin, $class) !== null) {
             return null;
         }

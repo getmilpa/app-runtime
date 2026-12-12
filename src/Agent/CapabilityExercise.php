@@ -109,6 +109,7 @@ final class CapabilityExercise
         $stopped = [];
         $missing = null;
         $calls = 0;
+        $observedId = null;
         try {
             for ($pass = 1; $pass <= self::PASSES; ++$pass) {
                 foreach ($operations as $name) {
@@ -116,7 +117,12 @@ final class CapabilityExercise
                         continue;
                     }
                     ++$calls;
-                    [$answer, $what] = self::read($runner->run($copy, $name, []), $ceiling);
+                    $hint = $pass > 1 && $observedId !== null ? ['observed_id' => $observedId] : [];
+                    $run = $runner->run($copy, $name, $hint);
+                    [$answer, $what] = self::read($run, $ceiling);
+                    if ($answer === 'answered' && $observedId === null) {
+                        $observedId = self::extractId($run->output);
+                    }
                     if ($what !== null) {
                         $what['line'] = self::kept($what['line'], $root, $copy->copy);
                     }
@@ -195,14 +201,49 @@ final class CapabilityExercise
     }
 
     /**
+     * Extract a scalar entity identifier produced by an answering operation during pass 1 so pass 2 can target
+     * a real stored row rather than bouncing off dummy-id "not found" refusals (greenhouse evidence/1285).
+     */
+    public static function extractId(mixed $output): int|string|null
+    {
+        if (! \is_array($output)) {
+            return null;
+        }
+        if (isset($output['id']) && (\is_int($output['id']) || (\is_string($output['id']) && $output['id'] !== ''))) {
+            return $output['id'];
+        }
+        foreach ($output as $value) {
+            if (! \is_array($value)) {
+                continue;
+            }
+            if (isset($value['id']) && (\is_int($value['id']) || (\is_string($value['id']) && $value['id'] !== ''))) {
+                return $value['id'];
+            }
+            $first = $value[0] ?? null;
+            if (\is_array($first) && isset($first['id']) && (\is_int($first['id']) || (\is_string($first['id']) && $first['id'] !== ''))) {
+                return $first['id'];
+            }
+        }
+        foreach ($output as $key => $value) {
+            if (\is_string($key) && (str_ends_with($key, '_id') || str_ends_with($key, 'Id'))
+                && (\is_int($value) || (\is_string($value) && $value !== ''))) {
+                return $value;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * The input the house calls an operation with: one value of its declared type per REQUIRED input — the first of
-     * its `enum` when it has one — and nothing else. It is invented, not meant: what an operation makes of it is the
-     * operation's to answer or refuse. Read where the call is made, from the declaration as it is there
-     * (`resources/exercise-run.php`): an object is the array a handler is handed for one.
+     * its `enum` when it has one — and nothing else. When pass 1 produced an entity identifier (`$observedId`), pass 2
+     * substitutes it into required identifier fields (`id`, `*_id`, `*Id`) matching the declared scalar type so mutating
+     * operations exercise a live stored row instead of stopping at "not found". Read where the call is made, from the
+     * declaration as it is there (`resources/exercise-run.php`): an object is the array a handler is handed for one.
      *
      * @return array<string, mixed>
      */
-    public static function inputFor(Operation $operation): array
+    public static function inputFor(Operation $operation, int|string|null $observedId = null): array
     {
         $schema = $operation->inputSchema ?? [];
         $properties = \is_array($schema['properties'] ?? null) ? $schema['properties'] : [];
@@ -214,12 +255,13 @@ final class CapabilityExercise
             $declared = \is_array($properties[$name] ?? null) ? $properties[$name] : [];
             $type = $declared['type'] ?? null;
             $type = \is_array($type) ? (array_values(array_diff($type, ['null']))[0] ?? null) : $type;
+            $isIdField = $observedId !== null && ($name === 'id' || str_ends_with($name, '_id') || str_ends_with($name, 'Id'));
             $input[$name] = match (true) {
                 \is_array($declared['enum'] ?? null) && $declared['enum'] !== [] => array_values($declared['enum'])[0],
                 $type === 'boolean' => true,
-                $type === 'integer', $type === 'number' => 7,
+                $type === 'integer', $type === 'number' => $isIdField && (\is_int($observedId) || ctype_digit((string) $observedId)) ? (int) $observedId : 7,
                 $type === 'array', $type === 'object' => [],
-                default => '7',
+                default => $isIdField ? (string) $observedId : '7',
             };
         }
 

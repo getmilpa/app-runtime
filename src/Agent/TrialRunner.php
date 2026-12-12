@@ -417,8 +417,13 @@ final class TrialRunner
                 }
             }
             array_push($command, '--tmpfs', $workspace->copy . '/.phpunit.cache');
+            $plugin = explode('/', $writePaths[0])[2];
+            $existing = TrialRouter::boundPlugin($workspace);
+            if ($existing !== null && $existing !== $plugin) {
+                throw new \RuntimeException("Trial workspace «{$workspace->id}» is bound to plugin «{$existing}» and cannot write plugin «{$plugin}».");
+            }
             file_put_contents($workspace->baseDirectory() . '/authoring.json', (string) json_encode([
-                'plugin' => explode('/', $writePaths[0])[2], 'write_paths' => $writePaths,
+                'plugin' => $plugin, 'write_paths' => $writePaths,
             ], \JSON_THROW_ON_ERROR));
         }
         $vendor = $workspace->root . '/vendor';
