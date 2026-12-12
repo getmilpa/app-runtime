@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.229.1](https://github.com/getmilpa/app-runtime/compare/v0.229.0...v0.229.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **agent:** trigger refused_all only when no mutating pass answered ([#860](https://github.com/getmilpa/app-runtime/issues/860)) ([c17946a](https://github.com/getmilpa/app-runtime/commit/c17946a7c9d93a9b91fb41fb2decd8785f496f69))
+
 ## [0.229.0](https://github.com/getmilpa/app-runtime/compare/v0.228.1...v0.229.0) (2026-12-12)
 
 
