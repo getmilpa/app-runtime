@@ -242,4 +242,74 @@ PHP);
         self::assertStringContainsString('all 2 mutating operations refused on both passes', (string) $closure['reason']);
         self::assertStringContainsString('stub:create', (string) $closure['reason']);
     }
+
+    public function testHealthyStateMachineWhereCreateRefusesDuplicateOnPassTwoStillReportsRan(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-healthy-sm-' . bin2hex(random_bytes(4));
+        mkdir($root . '/src', 0o777, true);
+        $this->roots[] = $root;
+
+        $stub = sys_get_temp_dir() . '/healthy-sm-runner-' . bin2hex(random_bytes(4)) . '.php';
+        file_put_contents($stub, <<<'PHP'
+<?php
+declare(strict_types=1);
+chdir(__DIR__);
+$op = $argv[1] ?? '';
+$hint = json_decode($argv[2] ?? '{}', true) ?: [];
+$store = __DIR__ . '/var/store.json';
+$rows = is_file($store) ? (json_decode((string) file_get_contents($store), true) ?: []) : [];
+
+if ($op === 'stub:create') {
+    if (isset($rows['7'])) {
+        echo json_encode(['ok' => false, 'error' => 'already exists']), "\n";
+        exit(1);
+    }
+    $rows['7'] = ['id' => 7, 'state' => 'new'];
+    file_put_contents($store, json_encode($rows));
+    echo json_encode(['ok' => true, 'id' => 7]), "\n";
+    exit(0);
+}
+if ($op === 'stub:advance') {
+    $id = (string) ($hint['observed_id'] ?? 7);
+    if (! isset($rows[$id])) {
+        echo json_encode(['ok' => false, 'error' => 'not found']), "\n";
+        exit(1);
+    }
+    $rows[$id]['state'] = 'done';
+    file_put_contents($store, json_encode($rows));
+    echo json_encode(['ok' => true, 'id' => (int) $id]), "\n";
+    exit(0);
+}
+echo json_encode(['ok' => true, 'items' => array_values($rows)]), "\n";
+PHP);
+        $this->stubs[] = $stub;
+
+        $bwrap = sys_get_temp_dir() . '/fake-bwrap-sm-' . bin2hex(random_bytes(4));
+        file_put_contents($bwrap, "#!/bin/sh\nwhile [ \"$1\" != \"--\" ] && [ $# -gt 0 ]; do shift; done\nshift\nexec \"$@\"\n");
+        chmod($bwrap, 0o755);
+        $this->stubs[] = $bwrap;
+
+        // Alphabetical order: stub:advance runs before stub:create.
+        // Pass 1: stub:advance refuses (empty store), stub:create answers (inserts id=7).
+        // Pass 2: stub:advance answers (transitions id=7), stub:create refuses (duplicate id=7).
+        // Every mutating op has a refusal in one pass, yet the capability is completely healthy -> 'ran'!
+        $exercise = CapabilityExercise::of(
+            $root,
+            'Demo',
+            ['stub:advance', 'stub:create', 'stub:list'],
+            new TrialRunner(bwrap: $bwrap),
+            $stub,
+            mutating: ['stub:advance', 'stub:create'],
+        );
+
+        self::assertSame('ran', $exercise['exercised']);
+        self::assertSame(
+            [
+                'stub:advance' => ['refused', 'answered'],
+                'stub:create' => ['answered', 'refused'],
+                'stub:list' => ['answered', 'answered'],
+            ],
+            $exercise['answers'],
+        );
+    }
 }

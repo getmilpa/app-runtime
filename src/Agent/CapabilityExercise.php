@@ -156,9 +156,13 @@ final class CapabilityExercise
         $worst = array_map(static fn (array $said): string => \in_array('threw', $said, true) ? 'threw' : (\in_array('refused', $said, true) ? 'refused' : $said[0]), $answers);
         $counts = array_count_values($worst) + ['answered' => 0, 'refused' => 0, 'threw' => 0];
         $mutatingInSet = array_values(array_intersect($operations, $mutating));
+        // Only flag dead-on-arrival when NO mutating operation answered on ANY pass (a healthy state
+        // machine creates on pass 1 and refuses duplicate creation on pass 2, while transitions refuse
+        // on pass 1 and answer on pass 2 — so every op has a refusal in one pass even when healthy).
         $allMutatingRefused = \count($mutatingInSet) >= 2;
         foreach ($mutatingInSet as $op) {
-            if (($worst[$op] ?? null) !== 'refused') {
+            $passes = $answers[$op] ?? [];
+            if ($passes === [] || \in_array('answered', $passes, true) || \in_array('threw', $passes, true) || \in_array('not found', $passes, true)) {
                 $allMutatingRefused = false;
                 break;
             }
