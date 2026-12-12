@@ -14,9 +14,13 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Agent;
 
+use Milpa\Agent\AutonomyMode;
+use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\CapabilityExercise;
+use Milpa\AppRuntime\Agent\HouseObservedClosure;
 use Milpa\AppRuntime\Agent\TrialRunner;
 use Milpa\Command\Operation;
+use Milpa\EventStore\InMemoryEventStore;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -158,5 +162,84 @@ PHP);
             [['operation' => 'stub:mutate', 'class' => 'Error', 'kind' => 'engine', 'line' => 'Call to undefined method Broken::apply()', 'pass' => 2]],
             $exercise['thrown'],
         );
+    }
+
+    public function testAllMutatingOperationsRefusingOnEmptyStoreReportsRefusedAllAndStopsClosure(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-dead-exercise-' . bin2hex(random_bytes(4));
+        mkdir($root . '/src', 0o777, true);
+        $this->roots[] = $root;
+
+        $stub = sys_get_temp_dir() . '/dead-exercise-runner-' . bin2hex(random_bytes(4)) . '.php';
+        file_put_contents($stub, <<<'PHP'
+<?php
+declare(strict_types=1);
+$op = $argv[1] ?? '';
+if ($op === 'stub:list') {
+    echo json_encode(['ok' => true, 'items' => []]), "\n";
+    exit(0);
+}
+echo json_encode(['ok' => false, 'error' => "no item exists for {$op}"]), "\n";
+exit(1);
+PHP);
+        $this->stubs[] = $stub;
+
+        $bwrap = sys_get_temp_dir() . '/fake-bwrap-dead-' . bin2hex(random_bytes(4));
+        file_put_contents($bwrap, "#!/bin/sh\nwhile [ \"$1\" != \"--\" ] && [ $# -gt 0 ]; do shift; done\nshift\nexec \"$@\"\n");
+        chmod($bwrap, 0o755);
+        $this->stubs[] = $bwrap;
+
+        // Multi-verb mutating capability where BOTH mutating verbs refuse on an empty store -> refused_all!
+        $exercise = CapabilityExercise::of(
+            $root,
+            'Demo',
+            ['stub:list', 'stub:create', 'stub:update'],
+            new TrialRunner(bwrap: $bwrap),
+            $stub,
+            mutating: ['stub:create', 'stub:update'],
+        );
+        self::assertSame('refused_all', $exercise['exercised']);
+        self::assertCount(2, $exercise['refusals'] ?? []);
+
+        // Single-verb mutating capability is NOT falsely blocked (may require formatted scalar input).
+        $single = CapabilityExercise::of(
+            $root,
+            'Demo',
+            ['stub:list', 'stub:create'],
+            new TrialRunner(bwrap: $bwrap),
+            $stub,
+            mutating: ['stub:create'],
+        );
+        self::assertSame('ran', $single['exercised']);
+
+        // Verify mutatingAt() reads mutating flags from the promotion receipt and HouseObservedClosure stops on refused_all.
+        $events = new InMemoryEventStore();
+        $sessions = new SessionStore($events);
+        $sessions->start('s-dead', 'build Demo', AutonomyMode::Auto);
+        $promote = [
+            'ok' => true,
+            'workspace' => 'wdead1234567890ab',
+            'promoted' => ['src/Plugins/Demo/Demo.php'],
+            'evidence' => ['predicate' => 'promoted', 'from' => ['workspace' => 'wdead1234567890ab']],
+            'capabilities' => [[
+                'predicate' => 'declared',
+                'subject' => 'Demo',
+                'environment' => ['kind' => 'house'],
+                'operations' => [
+                    ['name' => 'stub:list', 'file' => 'src/Plugins/Demo/Operations/List.php', 'mutating' => false, 'effects' => true, 'scoped' => true],
+                    ['name' => 'stub:create', 'file' => 'src/Plugins/Demo/Operations/Create.php', 'mutating' => true, 'effects' => true, 'scoped' => true],
+                    ['name' => 'stub:update', 'file' => 'src/Plugins/Demo/Operations/Update.php', 'mutating' => true, 'effects' => true, 'scoped' => true],
+                ],
+            ]],
+        ];
+        $raw = json_encode($promote, \JSON_THROW_ON_ERROR);
+        $seq = $sessions->recordToolCall('s-dead', 'sandbox_promote', ['workspace' => 'wdead1234567890ab'], $raw, true, true, \strlen($raw), false);
+        self::assertSame(['stub:create', 'stub:update'], CapabilityExercise::mutatingAt($sessions->stream('s-dead'), 'Demo', $seq));
+
+        CapabilityExercise::record($events, 's-dead', ['subject' => 'Demo', 'seq' => $seq, 'lastChangeSeq' => $seq], $exercise);
+        $closure = HouseObservedClosure::of($sessions->stream('s-dead'), $sessions->facts('s-dead'));
+        self::assertFalse($closure['derived'], 'dead-on-arrival multi-verb capability must not silently close verified');
+        self::assertStringContainsString('all 2 mutating operations refused on both passes', (string) $closure['reason']);
+        self::assertStringContainsString('stub:create', (string) $closure['reason']);
     }
 }

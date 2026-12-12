@@ -356,6 +356,64 @@ final class ComposableTrialsTest extends TestCase
         self::assertStringContainsString('LegacyOp', $paused);
     }
 
+    public function testTrialRunRepairsStillDispatchWhenARegisteredUserPluginFailsToBoot(): void
+    {
+        $root = $this->root();
+        symlink(\dirname(__DIR__, 2) . '/vendor', $root . '/vendor');
+        mkdir($root . '/var', 0o777, true);
+        file_put_contents($root . '/config/app.php', "<?php return [];\n");
+        file_put_contents($root . '/config/boot.php', <<<'PHP'
+<?php
+declare(strict_types=1);
+if (! class_exists('BrokenUserPlugin', false)) {
+    #[Milpa\Attributes\PluginMetadata(version: '0.0.1', author: 'test', site: 'https://example.com', name: 'BrokenUserPlugin', type: 'Service')]
+    final class BrokenUserPlugin implements Milpa\Interfaces\Plugin\PluginInterface, Milpa\Command\CommandProvider {
+        public function __construct(Milpa\Interfaces\Di\DIContainerInterface $container) {}
+        public function boot(): void {}
+        public function install(): void {}
+        public function uninstall(): void {}
+        public function enable(): void {}
+        public function disable(): void {}
+        public function operations(): array {
+            throw new RuntimeException('broken user plugin declaration');
+        }
+    }
+    final class StubRepairProvider implements Milpa\Command\CommandProvider {
+        public function operations(): array {
+            return [
+                new Milpa\Command\Operation(
+                    name: 'implement',
+                    description: 'Stub repair operation',
+                    handler: static fn (array $in): array => ['ok' => true, 'repaired' => $in['class'] ?? null],
+                ),
+            ];
+        }
+    }
+}
+return [
+    'container' => new Milpa\Container\DIContainer(),
+    'plugins' => [BrokenUserPlugin::class],
+];
+PHP);
+        file_put_contents($root . '/config/operations.php', "<?php return [StubRepairProvider::class];\n");
+        copy(\dirname(__DIR__, 2) . '/resources/trial-run.php', $root . '/trial-run.php');
+
+        // 1. Repair operation (`implement`) succeeds via boot fallback despite BrokenUserPlugin!
+        $repairOut = [];
+        $repairCode = 0;
+        exec(escapeshellarg(\PHP_BINARY) . ' ' . escapeshellarg($root . '/trial-run.php') . ' implement ' . escapeshellarg('{"class":"BrokenOp"}'), $repairOut, $repairCode);
+        self::assertSame(0, $repairCode, implode("\n", $repairOut));
+        $repairJson = json_decode((string) end($repairOut), true);
+        self::assertSame(['ok' => true, 'repaired' => 'BrokenOp'], $repairJson);
+
+        // 2. Non-repair operation (`plugins.register`) MUST still fail closed on BrokenUserPlugin!
+        $otherOut = [];
+        $otherCode = 0;
+        exec(escapeshellarg(\PHP_BINARY) . ' ' . escapeshellarg($root . '/trial-run.php') . ' plugins.register ' . escapeshellarg('{}'), $otherOut, $otherCode);
+        self::assertSame(1, $otherCode);
+        self::assertStringContainsString('broken user plugin declaration', implode("\n", $otherOut));
+    }
+
     /**
      * @return array{0: TrialAwareRegistry, 1: TrialRouter, 2: object{count: int}}
      */
@@ -486,7 +544,7 @@ PHP;
             return;
         }
         foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($path, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST) as $f) {
-            $f->isDir() ? rmdir($f->getPathname()) : unlink($f->getPathname());
+            ($f->isLink() || ! $f->isDir()) ? unlink($f->getPathname()) : rmdir($f->getPathname());
         }
         rmdir($path);
     }

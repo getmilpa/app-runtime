@@ -82,10 +82,13 @@ final class CapabilityExercise
      *
      * @param list<string> $operations the operations it declares, by the name each one declares
      * @param string       $runnerPath the script a call runs with, from the copy it is placed in (`exercise-run.php`)
+     * @param list<string> $mutating   optional subset of `$operations` that mutate state: when a multi-verb mutating
+     *                                 capability (`count >= 2`) has 100 % of its mutating operations refuse on both
+     *                                 passes on a clean store, it reports `exercised: 'refused_all'` (greenhouse evidence/1287)
      *
-     * @return array{exercised: 'ran'|'threw'|'unjudged', why?: string, operations: int, calls: int, answered?: int, refused?: int, threw?: int, answers?: array<string, list<string>>, thrown?: list<array{operation: string, class: string, kind: 'engine'|'app'|'fatal'|'timeout', line: string, pass: int}>, seconds?: float, bounds?: array<string, string>}
+     * @return array{exercised: 'ran'|'threw'|'unjudged'|'refused_all', why?: string, operations: int, calls: int, answered?: int, refused?: int, threw?: int, answers?: array<string, list<string>>, thrown?: list<array{operation: string, class: string, kind: 'engine'|'app'|'fatal'|'timeout', line: string, pass: int}>, refusals?: list<array{operation: string, line: string}>, seconds?: float, bounds?: array<string, string>}
      */
-    public static function of(string $root, string $capability, array $operations, TrialRunner $runner, string $runnerPath, int $ceiling = self::CEILING): array
+    public static function of(string $root, string $capability, array $operations, TrialRunner $runner, string $runnerPath, int $ceiling = self::CEILING, array $mutating = []): array
     {
         $operations = array_values(array_unique($operations));
         sort($operations);
@@ -106,6 +109,7 @@ final class CapabilityExercise
         $runner = $runner->within($ceiling);
         $answers = [];
         $thrown = [];
+        $refusals = [];
         $stopped = [];
         $missing = null;
         $calls = 0;
@@ -122,6 +126,10 @@ final class CapabilityExercise
                     [$answer, $what] = self::read($run, $ceiling);
                     if ($answer === 'answered' && $observedId === null) {
                         $observedId = self::extractId($run->output);
+                    }
+                    if ($answer === 'refused' && ! isset($refusals[$name])) {
+                        $err = \is_array($run->output) && \is_string($run->output['error'] ?? null) ? $run->output['error'] : '';
+                        $refusals[$name] = ['operation' => $name, 'line' => $err !== '' ? self::kept($err, $root, $copy->copy) : 'refused'];
                     }
                     if ($what !== null) {
                         $what['line'] = self::kept($what['line'], $root, $copy->copy);
@@ -147,14 +155,24 @@ final class CapabilityExercise
 
         $worst = array_map(static fn (array $said): string => \in_array('threw', $said, true) ? 'threw' : (\in_array('refused', $said, true) ? 'refused' : $said[0]), $answers);
         $counts = array_count_values($worst) + ['answered' => 0, 'refused' => 0, 'threw' => 0];
+        $mutatingInSet = array_values(array_intersect($operations, $mutating));
+        $allMutatingRefused = \count($mutatingInSet) >= 2;
+        foreach ($mutatingInSet as $op) {
+            if (($worst[$op] ?? null) !== 'refused') {
+                $allMutatingRefused = false;
+                break;
+            }
+        }
         $exercised = match (true) {
             $thrown !== [] => 'threw',
             $missing !== null => 'unjudged',
+            $allMutatingRefused => 'refused_all',
             default => 'ran',
         };
 
         return ['exercised' => $exercised]
             + ($exercised === 'unjudged' ? ['why' => "the trial runner found no operation «{$missing}»"] : [])
+            + ($exercised === 'refused_all' ? ['refusals' => array_values(array_intersect_key($refusals, array_flip($mutatingInSet)))] : [])
             + ['operations' => \count($operations), 'calls' => $calls, 'answered' => $counts['answered'], 'refused' => $counts['refused'], 'threw' => $counts['threw'],
                 'answers' => $answers, 'thrown' => array_values($thrown), 'seconds' => round(microtime(true) - $started, 1), 'bounds' => $runner->bounds()];
     }
@@ -293,6 +311,66 @@ final class CapabilityExercise
         }
 
         return [];
+    }
+
+    /**
+     * The mutating operations a promotion's receipt says a capability declared at `$seq`.
+     *
+     * @param list<Event> $stream
+     *
+     * @return list<string>
+     */
+    public static function mutatingAt(array $stream, string $capability, int $seq): array
+    {
+        foreach ($stream as $event) {
+            if ($event->seq !== $seq || $event->type !== SessionEvent::ToolCalled->value) {
+                continue;
+            }
+            $result = json_decode(\is_string($event->payload['result'] ?? null) ? $event->payload['result'] : '', true);
+            foreach (\is_array($result) && \is_array($result['capabilities'] ?? null) ? $result['capabilities'] : [] as $entry) {
+                if (\is_array($entry) && ($entry['subject'] ?? null) === $capability) {
+                    $mutating = [];
+                    foreach (\is_array($entry['operations'] ?? null) ? $entry['operations'] : [] as $op) {
+                        if (\is_array($op) && ($op['mutating'] ?? null) === true && \is_string($op['name'] ?? null) && $op['name'] !== '') {
+                            $mutating[] = $op['name'];
+                        }
+                    }
+
+                    return $mutating;
+                }
+            }
+        }
+
+        return [];
+    }
+
+    /**
+     * Why a capability whose mutating operations all refused on a clean store is not whole (greenhouse evidence/1287).
+     *
+     * @param array<string, mixed> $receipt the payload of a receipt that says `refused_all`
+     */
+    public static function whyAllMutatingRefused(array $receipt): string
+    {
+        $refusals = array_values(array_filter(\is_array($receipt['refusals'] ?? null) ? $receipt['refusals'] : [], 'is_array'));
+        $named = [];
+        foreach (\array_slice($refusals, 0, self::NAMED) as $one) {
+            $named[] = sprintf(
+                '«%s»: %s',
+                \is_string($one['operation'] ?? null) ? $one['operation'] : '?',
+                self::line(\is_string($one['line'] ?? null) ? $one['line'] : 'refused'),
+            );
+        }
+        if (\count($refusals) > self::NAMED) {
+            $named[] = 'and ' . (\count($refusals) - self::NAMED) . ' more';
+        }
+
+        return sprintf(
+            'the house ran «%s» on an empty store before closing on it (seq %d) and all %d mutating operations refused on both passes (%s) — at least one mutating operation must accept or create a record on an empty store: fix it with implement',
+            \is_string($receipt['subject'] ?? null) ? $receipt['subject'] : '?',
+            \is_int($receipt['observation'] ?? null) ? $receipt['observation'] : 0,
+            \count($refusals),
+            implode('; ', $named),
+        );
     }
 
     /**

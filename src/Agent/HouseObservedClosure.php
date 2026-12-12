@@ -373,6 +373,8 @@ final class HouseObservedClosure
                             'class' => \is_string($one['class'] ?? null) ? $one['class'] : '?', 'line' => \is_string($one['line'] ?? null) ? $one['line'] : ''];
                     }
                 }
+            } elseif (($receipt['exercised'] ?? null) === 'refused_all') {
+                $unlisted['capability:' . $subject] = CapabilityExercise::whyAllMutatingRefused($receipt);
             }
         }
         // WHAT THE HOUSE LAST SAW THROW AND HAS NOT SEEN RUN SINCE (decided 2026-10-09). Not said while a receipt says
