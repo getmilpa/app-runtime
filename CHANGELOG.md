@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.228.1](https://github.com/getmilpa/app-runtime/compare/v0.228.0...v0.228.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* withhold ephemeral authorizations from trial copies and exempt trial-born edits ([#856](https://github.com/getmilpa/app-runtime/issues/856)) ([a6a46f6](https://github.com/getmilpa/app-runtime/commit/a6a46f61d671599647bc00cc0733134f2f7c2f57))
+
 ## [0.228.0](https://github.com/getmilpa/app-runtime/compare/v0.227.1...v0.228.0) (2026-12-12)
 
 
