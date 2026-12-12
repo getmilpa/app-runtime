@@ -56,6 +56,16 @@ final class TrialRouter
     // (promoted) trials do not count: they have already collapsed to a tiny pre-image.
     public const KEEP = 24;
 
+    /**
+     * Authoring operations that may compose sequentially inside one open trial copy before a single
+     * `sandbox:promote` (greenhouse evidence/1285). When `workspace` is omitted each call behaves
+     * identically to a standalone trial.
+     */
+    public const COMPOSABLE = ['make', 'implement', 'edit', 'test', 'plugins.register'];
+
+    /** Canonical shape of an open trial workspace identifier materialized by {@see planFor()}. */
+    public const WORKSPACE_PATTERN = '/^w[a-f0-9]{12,32}$/D';
+
     /** @var array<string, ?TrialPlan> memoised by operation name + argument digest */
     private array $plans = [];
 
@@ -213,6 +223,117 @@ final class TrialRouter
         return true;
     }
 
+    /** Whether this operation may accept an optional `workspace` parameter to compose inside one open trial. */
+    public function isComposable(Operation $operation): bool
+    {
+        return \in_array($operation->name, self::COMPOSABLE, true) && $this->eligible($operation) && $this->workFor($operation) === null;
+    }
+
+    /**
+     * Whether the caller explicitly passed a `workspace` argument on a composable operation.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    public static function hasExplicitWorkspace(Operation $operation, array $arguments): bool
+    {
+        return \in_array($operation->name, self::COMPOSABLE, true)
+            && \array_key_exists('workspace', $arguments)
+            && $arguments['workspace'] !== null;
+    }
+
+    /**
+     * Strip the router-owned `workspace` selector before forwarding arguments to the inner operation handler.
+     *
+     * @param array<string, mixed> $arguments
+     *
+     * @return array<string, mixed>
+     */
+    public static function stripWorkspace(array $arguments): array
+    {
+        unset($arguments['workspace']);
+
+        return $arguments;
+    }
+
+    /**
+     * Canonical plugin name targeted by a composable authoring call, or null when the call does not name one.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    public static function targetPlugin(Operation $operation, array $arguments): ?string
+    {
+        $candidate = match ($operation->name) {
+            'make', 'implement', 'edit' => $arguments['plugin'] ?? null,
+            'plugins.register' => \is_string($arguments['name'] ?? null)
+                ? basename(str_replace('\\', '/', trim($arguments['name'], '\\')))
+                : null,
+            'test' => \is_string($arguments['path'] ?? null) && preg_match('~^tests/Plugins/([A-Za-z_][A-Za-z0-9_]*)(?:/|$)~D', $arguments['path'], $match) === 1
+                ? $match[1]
+                : null,
+            default => null,
+        };
+
+        return \is_string($candidate) && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $candidate) === 1 ? $candidate : null;
+    }
+
+    /**
+     * The single plugin this open workspace is already bound to in `authoring.json`, or null if unbound.
+     */
+    public static function boundPlugin(TrialWorkspace $workspace): ?string
+    {
+        $raw = @file_get_contents($workspace->baseDirectory() . '/authoring.json');
+        $record = \is_string($raw) ? json_decode($raw, true) : null;
+        $plugin = \is_array($record) ? ($record['plugin'] ?? null) : null;
+
+        return \is_string($plugin) && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) === 1 ? $plugin : null;
+    }
+
+    /**
+     * Fail-closed refusal when a composable call supplies an invalid, closed, stale, or cross-plugin `workspace`.
+     *
+     * Returns `null` when `workspace` was omitted or when the requested workspace is valid for this call.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    public function workspaceError(Operation $operation, array $arguments, ?string $targetPlugin = null): ?string
+    {
+        if (! self::hasExplicitWorkspace($operation, $arguments) || ! $this->isComposable($operation)) {
+            return null;
+        }
+        $raw = $arguments['workspace'];
+        if (! \is_string($raw) || trim($raw) === '') {
+            return 'Invalid workspace: pass "new" to open a composable trial or an open workspace id (w...). Nothing ran.';
+        }
+        if ($raw === 'new') {
+            return $this->runner->available()
+                ? null
+                : 'Composable trials require an available confined trial runner. Nothing ran.';
+        }
+        if (preg_match(self::WORKSPACE_PATTERN, $raw) !== 1) {
+            return "Invalid workspace «{$raw}»: pass \"new\" or an open workspace id (w...). Nothing ran.";
+        }
+        if (! $this->runner->available()) {
+            return 'Composable trials require an available confined trial runner. Nothing ran.';
+        }
+        $workspace = TrialWorkspace::open($this->root, $raw);
+        if ($workspace === null) {
+            $promoted = TrialWorkspace::promotedPaths($this->root, $raw);
+
+            return $promoted !== null
+                ? "Trial workspace «{$raw}» was already promoted and closed; pass workspace=\"new\" to start a fresh composable trial. Nothing ran."
+                : "Trial workspace «{$raw}» does not exist or was discarded; pass workspace=\"new\" to start a fresh composable trial. Nothing ran.";
+        }
+        if (! $workspace->hasCurrentInputs()) {
+            return "Trial workspace «{$raw}» is stale because the host changed since it was created; discard it or pass workspace=\"new\" to start a fresh trial. Nothing ran.";
+        }
+        $bound = self::boundPlugin($workspace);
+        if ($bound !== null && $targetPlugin !== null && $bound !== $targetPlugin) {
+            return "Trial workspace «{$raw}» is bound to plugin «{$bound}» and cannot be reused for plugin «{$targetPlugin}»; pass workspace=\"new\" for a separate plugin. Nothing ran.";
+        }
+
+        return null;
+    }
+
     /**
      * The plan for THIS call, or `null` when it does not go to trial — because it is not eligible, or
      * because there is no sandbox to confine it (fail closed: no plan, and the gate pauses as today).
@@ -223,6 +344,30 @@ final class TrialRouter
     {
         if (! $this->eligible($operation) || $this->workFor($operation) !== null) {
             return null;
+        }
+
+        if (self::hasExplicitWorkspace($operation, $arguments)) {
+            if ($this->workspaceError($operation, $arguments, self::targetPlugin($operation, $arguments)) !== null) {
+                return null;
+            }
+            $requested = $arguments['workspace'];
+            if (\is_string($requested) && $requested !== 'new') {
+                $workspace = TrialWorkspace::open($this->root, $requested);
+                if ($workspace === null) {
+                    return null;
+                }
+                $digest = $this->digest($arguments);
+
+                return new TrialPlan(
+                    $workspace,
+                    new TrialConfinement(
+                        workspaceId: $workspace->id,
+                        argumentsDigest: $digest,
+                        bounds: TrialWorkspace::BOUNDS,
+                        because: sprintf('a %s continues inside open trial %s before it may touch the house', $operation->name, $workspace->id),
+                    ),
+                );
+            }
         }
 
         $digest = $this->digest($arguments);

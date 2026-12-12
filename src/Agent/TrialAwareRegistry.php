@@ -281,6 +281,12 @@ final class TrialAwareRegistry extends ToolRegistry
 
             return $work->confined ? $this->workInTheHouse($name, $work, $args, $operation, $ctx) : $this->inner->call($name, $args, $ctx);
         }
+        // Fail closed when a composable call supplies an invalid, closed, stale, or cross-plugin workspace:
+        // never fall through to live host execution on a rejected workspace selector.
+        $workspaceError = $operation === null ? null : $this->router->workspaceError($operation, $args, TrialRouter::targetPlugin($operation, $args));
+        if ($workspaceError !== null) {
+            return ToolResult::error($workspaceError);
+        }
         $plan = $operation === null ? null : $this->router->planFor($operation, $args);
         if ($prepared !== null && $plan === null) {
             return ToolResult::error('Recorded repair requires an available confined trial.');
@@ -323,8 +329,10 @@ final class TrialAwareRegistry extends ToolRegistry
             ? $policy->writePaths($ctx ?? ToolContext::cli(), $name, $args) : null;
         $observe = $this->sessions !== null && $this->sessionId !== null;
         $before = $observe ? FileEffectObserver::trialSnapshot($plan->workspace) : null;
+        $diffBefore = $plan->workspace->diff();
+        $explicitWorkspace = TrialRouter::hasExplicitWorkspace($operation, $args);
         $executionName = $prepared === null ? $operation->name : 'implement';
-        $executionInput = $prepared['input'] ?? $args;
+        $executionInput = $prepared['input'] ?? TrialRouter::stripWorkspace($args);
         if ($prepared !== null) {
             try {
                 RecordedEdit::assertBaseline($plan->workspace->copy, $prepared['provenance']['subject'], $prepared['provenance']['baseline_sha256']);
@@ -416,7 +424,12 @@ final class TrialAwareRegistry extends ToolRegistry
         // promoted, so nothing reached the host. The result now TELLS the agent it ran in a trial,
         // WHAT it changed, and the exact call that applies it — the house guides the flow, the model
         // does not have to infer it.
-        $changed = array_map(static fn (array $info): string => $info['status'], $run->report);
+        //
+        // When composing multiple steps inside one open workspace, `changed` reports ONLY what THIS step
+        // touched (so `HouseObservedClosure` tracks scaffold filling per class accurately), while
+        // `workspace_changed` carries the cumulative pending diff that `sandbox:promote` will export.
+        $workspaceChanged = array_map(static fn (array $info): string => $info['status'], $run->report);
+        $changed = self::stepDelta($diffBefore, $run->report);
         $ws = $plan->workspace->id;
 
         // A RECEIPT EARNED IN A TRIAL SAYS WHERE (greenhouse decisions/0463). A producer that
@@ -437,10 +450,11 @@ final class TrialAwareRegistry extends ToolRegistry
             'applied' => false,
             'workspace' => $ws,
             'changed' => $changed,
+            ...($diffBefore !== [] ? ['workspace_changed' => $workspaceChanged] : []),
             'output' => $output,
             ...($prepared === null ? [] : ['repair' => $prepared['provenance']]),
         ];
-        if ($changed === []) {
+        if ($workspaceChanged === []) {
             $data['note'] = 'This ran in a disposable trial and changed nothing on disk; there is nothing to apply.';
 
             return ToolResult::success($data, 'ran in a trial; it changed nothing', $meta);
@@ -448,24 +462,45 @@ final class TrialAwareRegistry extends ToolRegistry
 
         $data['to_apply'] = ['operation' => 'sandbox:promote', 'arguments' => ['workspace' => $ws]];
         $data['to_discard'] = ['operation' => 'sandbox:discard', 'arguments' => ['workspace' => $ws]];
+        if ($changed === []) {
+            $data['note'] = sprintf(
+                'This ran inside open trial workspace "%s" and added no new file changes; the workspace still holds pending changes not yet applied to the app. '
+                . 'Keep passing workspace="%s" for further steps, or call sandbox:promote with {"workspace":"%s"} once the slice is ready.',
+                $ws,
+                $ws,
+                $ws,
+            );
+
+            return ToolResult::success($data, 'ran inside open trial workspace; pending changes remain unpromoted', $meta);
+        }
         if ($operation->name === 'implement' && in_array($args['mode'] ?? null, ['start', 'append', 'amend', 'reset'], true)
             && is_string($run->output['file'] ?? null) && is_string($run->output['staging'] ?? null)
             && $run->output['staging'] === $run->output['file'] . '.milpa-part'
             && array_keys($changed) === [$run->output['staging']]) {
             $this->pendingMultipartPromotion = $ws;
         }
-        $data['note'] = sprintf(
-            'This ran in a disposable TRIAL and is NOT applied to the app yet. To apply the change, '
-            . 'call sandbox:promote with {"workspace":"%s"}. To throw it away, call sandbox:discard.',
-            $ws,
-        );
+        $data['note'] = $explicitWorkspace
+            ? sprintf(
+                'This ran inside open trial workspace "%s" and is NOT applied to the app yet. '
+                . 'Keep passing workspace="%s" on follow-up authoring, registration, and test calls for this plugin, '
+                . 'then call sandbox:promote with {"workspace":"%s"} ONCE when the whole slice is tested and ready.',
+                $ws,
+                $ws,
+                $ws,
+            )
+            : sprintf(
+                'This ran in a disposable TRIAL and is NOT applied to the app yet. To apply the change, '
+                . 'call sandbox:promote with {"workspace":"%s"}. To throw it away, call sandbox:discard.',
+                $ws,
+            );
 
         $partial = self::partialTrialNote($executionName, $executionInput, $run->output, $run->report);
         // THE HOUSE APPLIES THE VERIFIED TRIAL OF AN OPERATION A PERSON ADMITTED (greenhouse decisions/0586). It says
         // so here and the leg's loop plays the promotion next, through the governed door. The call is no longer the
         // model's to make, so it is not handed one to copy; the trial is still named. A trial that did not verify is
-        // never applied — and neither is a part of a file being authored: authoring cannot be admitted.
-        $contract = AppliedTrials::verified($data) ? $this->admittedCall($operation->name, $args) : null;
+        // never applied — and neither is a part of a file being authored, nor a composable workspace explicitly held
+        // open by the caller (`workspace="new"` or `workspace="w..."`).
+        $contract = !$explicitWorkspace && AppliedTrials::verified($data) ? $this->admittedCall($operation->name, $args) : null;
         if ($contract !== null) {
             $data['applies'] = $data['to_apply'];
             unset($data['to_apply'], $data['to_discard']);
@@ -486,6 +521,34 @@ final class TrialAwareRegistry extends ToolRegistry
         }
 
         return ToolResult::success($data, 'ran in a trial — call sandbox:promote to apply it, or sandbox:discard to throw it away', $meta);
+    }
+
+    /**
+     * Paths whose status or content digest changed during THIS call inside a trial workspace.
+     *
+     * @param array<string, array{status: string, sha256: ?string}> $before
+     * @param array<string, array{status: string, sha256: ?string}> $after
+     *
+     * @return array<string, string>
+     */
+    private static function stepDelta(array $before, array $after): array
+    {
+        if ($before === []) {
+            return array_map(static fn (array $info): string => $info['status'], $after);
+        }
+        $delta = [];
+        foreach ($after as $path => $info) {
+            if (! isset($before[$path]) || $before[$path] !== $info) {
+                $delta[$path] = $info['status'];
+            }
+        }
+        foreach ($before as $path => $info) {
+            if (! isset($after[$path])) {
+                $delta[$path] = 'reverted';
+            }
+        }
+
+        return $delta;
     }
 
     /** Describe an unverified part only when one producer hash matches the whole diff.
@@ -532,14 +595,36 @@ final class TrialAwareRegistry extends ToolRegistry
     public function getToolSummaries(): array
     {
         $tools = $this->inner->getToolSummaries();
-        // THE CATALOGUE SAYS IT WHERE THE HOUSE WILL HONOUR IT (greenhouse decisions/0586): one sentence on the
-        // operations a person admitted, as the list stood when the leg began. No parameter, and nothing in a house
-        // where nobody admitted anything.
-        foreach ($this->admittedAtStart === [] ? [] : array_keys($tools) as $i) {
+        // Expose optional `workspace` selector on composable authoring tools so the model can keep
+        // one multi-step trial open before promoting a cohesive slice once (greenhouse evidence/1285).
+        foreach (array_keys($tools) as $i) {
             $operation = $this->operationFor($tools[$i]['name']);
-            $says = $operation === null ? null : AppliedTrials::says($operation->name, $this->admittedAtStart);
-            if ($says !== null && $this->router->eligible($operation)) {
-                $tools[$i]['description'] = rtrim((string) $tools[$i]['description']) . ' ' . $says;
+            if ($operation === null) {
+                continue;
+            }
+            if ($this->router->isComposable($operation)) {
+                $schema = $tools[$i]['inputSchema'];
+                $properties = $schema['properties'] ?? [];
+                if ($properties instanceof \stdClass) {
+                    $properties = (array) $properties;
+                }
+                if (\is_array($properties) && ! isset($properties['workspace'])) {
+                    $properties['workspace'] = [
+                        'type' => 'string',
+                        'description' => 'Optional trial workspace id. Pass "new" to start a composable trial without immediate auto-promotion, or pass the returned workspace id (w...) to keep authoring, registering, and testing inside the same trial copy before one sandbox:promote.',
+                    ];
+                    $schema['properties'] = $properties;
+                    $tools[$i]['inputSchema'] = $schema;
+                }
+            }
+            // THE CATALOGUE SAYS IT WHERE THE HOUSE WILL HONOUR IT (greenhouse decisions/0586): one sentence on the
+            // operations a person admitted, as the list stood when the leg began. No parameter, and nothing in a house
+            // where nobody admitted anything.
+            if ($this->admittedAtStart !== []) {
+                $says = AppliedTrials::says($operation->name, $this->admittedAtStart);
+                if ($says !== null && $this->router->eligible($operation)) {
+                    $tools[$i]['description'] = rtrim((string) $tools[$i]['description']) . ' ' . $says;
+                }
             }
         }
         if ($this->pendingMultipartPromotion !== null) {

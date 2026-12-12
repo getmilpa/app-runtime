@@ -734,6 +734,14 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         // runs in a confined trial and requires an authorized promotion; only finish publishes PHP
         // after the existing verifier accepts the assembled source (greenhouse decisions/0332).
         $plugin = $this->requirePlugin($context, $plugin);
+        $requestedWorkspace = $arguments['workspace'] ?? null;
+        if (\is_string($requestedWorkspace) && preg_match(TrialRouter::WORKSPACE_PATTERN, $requestedWorkspace) === 1) {
+            $open = TrialWorkspace::open($this->root, $requestedWorkspace);
+            $bound = $open === null ? null : TrialRouter::boundPlugin($open);
+            if ($bound !== null && $bound !== $plugin) {
+                throw new \RuntimeException("Trial workspace «{$requestedWorkspace}» is bound to plugin «{$bound}» and cannot be reused for plugin «{$plugin}».");
+            }
+        }
         $paths = ['src/Plugins/' . $plugin, 'tests/Plugins/' . $plugin];
         foreach ($paths as $path) {
             $this->regularPath($this->root, $path);
@@ -973,7 +981,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         $run = $this->runner->run(
             $plan->workspace,
             $prepared === null ? $operation->name : 'implement',
-            $prepared['input'] ?? $input,
+            $prepared['input'] ?? TrialRouter::stripWorkspace($input),
             $this->writePaths($context, $name, $input)
         );
         if (!$run->ok()) {
