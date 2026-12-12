@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.228.0](https://github.com/getmilpa/app-runtime/compare/v0.227.1...v0.228.0) (2026-12-12)
+
+
+### Features
+
+* support composable authoring trials and chained-id capability exercise ([#854](https://github.com/getmilpa/app-runtime/issues/854)) ([5bc214e](https://github.com/getmilpa/app-runtime/commit/5bc214e489cbfb401b4a96d9d7976107ba645d0f))
+
 ## [0.227.1](https://github.com/getmilpa/app-runtime/compare/v0.227.0...v0.227.1) (2026-12-10)
 
 
