@@ -24,6 +24,7 @@ use Milpa\AppRuntime\Agent\TrialAwareRegistry;
 use Milpa\AppRuntime\Agent\TrialRouter;
 use Milpa\AppRuntime\Agent\TrialRunner;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
+use Milpa\AppRuntime\Config\SecretFiles;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Externality;
@@ -31,6 +32,7 @@ use Milpa\Command\Effect\Mutation;
 use Milpa\Command\Effect\Reversibility;
 use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
+use Milpa\DevTools\Operations\EditHandler;
 use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\EventStore\InMemoryEventStore;
 use Milpa\ToolRuntime\Contracts\ToolContext;
@@ -282,6 +284,76 @@ final class ComposableTrialsTest extends TestCase
         $bad = $gate->refuse('implement', ['plugin' => 'Alpha', 'class' => 'CreateItem', 'workspace' => 'w0000000000000000']);
         self::assertNotNull($bad);
         self::assertStringContainsString('does not exist or was discarded', $bad);
+    }
+
+    public function testEphemeralAuthorizationsAreWithheldFromCopiesAndDoNotStaleOpenWorkspaces(): void
+    {
+        $root = $this->root();
+        mkdir($root . '/storage/authorizations', 0o777, true);
+        file_put_contents($root . '/storage/authorizations/old-token', '{"sig":"a"}');
+
+        self::assertTrue(SecretFiles::withheldFromCopy('storage/authorizations'));
+        self::assertTrue(SecretFiles::withheldFromCopy('storage/authorizations/old-token'));
+        self::assertTrue(SecretFiles::withheldFromCopy('STORAGE\\Authorizations\\Token'));
+        self::assertContains('storage/authorizations', SecretFiles::withheldUnder($root));
+
+        $ws = TrialWorkspace::materialize($root, 'w9999888877776666', $this->composableRunnerScript());
+        self::assertFileDoesNotExist($ws->copy . '/storage/authorizations/old-token', 'one-time signed authorizations never travel into trial copies');
+        self::assertTrue($ws->hasCurrentInputs());
+
+        // Rotating files under storage/authorizations/ (as `--sign` does on every host CLI act) must NOT stale the workspace.
+        unlink($root . '/storage/authorizations/old-token');
+        file_put_contents($root . '/storage/authorizations/new-token', '{"sig":"b"}');
+        self::assertTrue($ws->hasCurrentInputs(), 'rotating storage/authorizations/ must never falsely stale an open composable trial');
+    }
+
+    public function testEditOnTrialBornClassInThisSessionsWorkspaceDoesNotPauseForIntentWhilePreExistingHostClassStillDoes(): void
+    {
+        $root = $this->root();
+        mkdir($root . '/src/Plugins/Alpha/Operations', 0o777, true);
+        file_put_contents($root . '/src/Plugins/Alpha/Operations/LegacyOp.php', "<?php\n// pre-existing host class\n");
+        $runner = new TrialRunner(bwrap: $this->fakeExecBwrap());
+        $router = new TrialRouter($root, $runner, $this->composableRunnerScript(), confinedTesting: true);
+
+        $ws = TrialWorkspace::materialize($root, 'w1234abcd5678ef90', $this->composableRunnerScript());
+        file_put_contents($ws->copy . '/src/Plugins/Alpha/Operations/BrandNewTest.php', "<?php\n// trial-born class\n");
+        file_put_contents($ws->copy . '/src/Plugins/Alpha/Operations/LegacyOp.php', "<?php\n// modified pre-existing class\n");
+
+        $edit = new Operation(
+            name: 'edit',
+            description: 'edits a class',
+            handler: [EditHandler::class, 'handle'],
+            mutating: true,
+            effects: new EffectProfile(mutation: Mutation::Persistent, externality: Externality::None, reversibility: Reversibility::Compensatable, authority: Authority::WriteAsUser, subject: Subject::Executable),
+            namedTarget: 'class',
+            amendsNamedTarget: true,
+        );
+        $events = new InMemoryEventStore();
+        $sessions = new SessionStore($events);
+        $sessions->start('s-edit', 'build the capability', AutonomyMode::Auto);
+        $sessions->recordTrialRun('s-edit', [
+            'workspace' => $ws->id,
+            'operation' => 'make',
+            'arguments_digest' => str_repeat('a', 64),
+            'bounds' => TrialWorkspace::BOUNDS,
+            'exit' => 0,
+            'report' => [],
+            'output_digest' => str_repeat('b', 64),
+        ]);
+        $session = $sessions->load('s-edit');
+        self::assertNotNull($session);
+        $gate = new SessionToolGate($sessions, $session, [$edit], petition: 'build the capability', trialRouter: $router);
+
+        // 1. Trial-born class added inside THIS session's workspace: no intent pause!
+        self::assertNull(
+            $gate->refuse('edit', ['plugin' => 'Alpha', 'class' => 'BrandNewTest', 'workspace' => $ws->id]),
+            'decisions/0596 parity: editing a class newly added inside this session\'s open trial must not pause for intent',
+        );
+
+        // 2. Pre-existing host class (status=modified, not added): STILL pauses for intent!
+        $paused = $gate->refuse('edit', ['plugin' => 'Alpha', 'class' => 'LegacyOp', 'workspace' => $ws->id]);
+        self::assertNotNull($paused, 'editing a pre-existing host class not named in the request must still pause for intent');
+        self::assertStringContainsString('LegacyOp', $paused);
     }
 
     /**

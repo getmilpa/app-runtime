@@ -1019,9 +1019,39 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             && SessionBornFiles::of($this->sessions->stream($this->session->id))->broughtAndLeftAsItIs(substr($file, \strlen($root) + 1), $file)) {
             return true;
         }
+        // Composable trial parity (decisions/0596, evidence/1286): a class newly added inside an open trial
+        // workspace that THIS session created did not exist in the house before this session, so editing it
+        // inside that same trial is still refining what the session itself materialised (never target selection).
+        if (TrialRouter::hasExplicitWorkspace($operacion, $arguments)
+            && \is_string($arguments['workspace'] ?? null)
+            && $arguments['workspace'] !== 'new') {
+            $wsId = $arguments['workspace'];
+            $open = TrialWorkspace::open($root, $wsId);
+            if ($open !== null && $this->sessionRecordedTrial($wsId)) {
+                $trialFile = $scaffold($open->copy, $plugin, $class);
+                if (\is_string($trialFile)) {
+                    $rel = substr($trialFile, \strlen($open->copy) + 1);
+                    if (($open->diff()[$rel]['status'] ?? null) === 'added') {
+                        return true;
+                    }
+                }
+            }
+        }
 
         return RecordedEdit::usesSource($operacion, $arguments)
             && (new RecordedEdit($root, $this->sessions))->repairsItsOwnProposal($arguments, $this->session->id);
+    }
+
+    /** Whether THIS session's own stream recorded at least one trial run inside `$workspace`. */
+    private function sessionRecordedTrial(string $workspace): bool
+    {
+        foreach ($this->sessions->stream($this->session->id) as $event) {
+            if ($event->type === SessionEvent::TrialRunRecorded->value && ($event->payload['workspace'] ?? null) === $workspace) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
