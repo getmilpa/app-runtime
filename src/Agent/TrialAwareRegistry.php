@@ -333,6 +333,20 @@ final class TrialAwareRegistry extends ToolRegistry
         $explicitWorkspace = TrialRouter::hasExplicitWorkspace($operation, $args);
         $executionName = $prepared === null ? $operation->name : 'implement';
         $executionInput = $prepared['input'] ?? TrialRouter::stripWorkspace($args);
+        $observedArgs = $args;
+        if ($executionName === 'test' && (!is_string($executionInput['path'] ?? null) || trim($executionInput['path']) === '')) {
+            if ($policy !== null && !($ctx ?? ToolContext::cli())->hasScope('*')) {
+                [, $inferredPath] = $policy->resolveScopedTestTarget($args);
+            } else {
+                $bound = TrialRouter::boundPlugin($plan->workspace);
+                $inferredPath = $bound !== null ? 'tests/Plugins/' . $bound : null;
+            }
+            if ($inferredPath !== null) {
+                $executionInput['path'] = $inferredPath;
+                unset($executionInput['plugin']);
+                $observedArgs['path'] = $inferredPath;
+            }
+        }
         if ($prepared !== null) {
             try {
                 RecordedEdit::assertBaseline($plan->workspace->copy, $prepared['provenance']['subject'], $prepared['provenance']['baseline_sha256']);
@@ -363,9 +377,9 @@ final class TrialAwareRegistry extends ToolRegistry
         $recorded = false;
         if ($observe) {
             $after = FileEffectObserver::trialSnapshot($plan->workspace);
-            $evidence = FileEffectObserver::testEvidence($name, $args, $after, $run->output);
+            $evidence = FileEffectObserver::testEvidence($name, $observedArgs, $after, $run->output);
             $diagnostics = $run->exit === 1 && $before !== null && $before === $after
-                ? FileEffectObserver::testDiagnostics($name, $args, $after, $run->output) : [];
+                ? FileEffectObserver::testDiagnostics($name, $observedArgs, $after, $run->output) : [];
             $diagnostics = [...$diagnostics, ...($authoring?->identities($before, $after, $run->output, $run->exit) ?? [])];
             $this->recordEffect($name, $args, FileEffectObserver::compare($before, $after, 'proposal', $evidence, $diagnostics));
             $recorded = $executionName === 'implement' && RecordedEdit::admits($executionInput, $run->output, $run->exit, $diagnostics);
