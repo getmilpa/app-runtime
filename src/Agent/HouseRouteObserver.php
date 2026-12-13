@@ -117,7 +117,7 @@ final class HouseRouteObserver
     {
         $dirs = [];
         foreach ($paths as $path) {
-            if (\in_array($path, ['config/plugins.php', 'storage/plugins.json'], true)) {
+            if (\in_array($path, ['config/plugins.php', 'storage/plugins.json', 'milpa.lock'], true)) {
                 return ['*'];
             }
             if (preg_match('~^(?:src|tests)/Plugins/([A-Za-z_][A-Za-z0-9_]*)/~', $path, $match) === 1) {

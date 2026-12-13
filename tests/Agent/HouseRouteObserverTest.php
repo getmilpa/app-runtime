@@ -101,6 +101,7 @@ return $loader;
     {
         self::assertSame(['Blog'], HouseRouteObserver::touchedPlugins(['src/Plugins/Blog/Blog.php', 'tests/Plugins/Blog/BlogTest.php']));
         self::assertSame(['*'], HouseRouteObserver::touchedPlugins(['src/Plugins/Blog/Blog.php', 'config/plugins.php']), 'registering a plugin changes which ones boot');
+        self::assertSame(['*'], HouseRouteObserver::touchedPlugins(['milpa.lock']), 'landing milpa.lock re-observes every booted plugin so house closure stays fresh (greenhouse evidence/1288)');
         self::assertSame([], HouseRouteObserver::touchedPlugins(['config/app.php', 'src/Plugins/README.md']));
     }
 
