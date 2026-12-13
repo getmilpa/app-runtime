@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.230.0](https://github.com/getmilpa/app-runtime/compare/v0.229.2...v0.230.0) (2026-12-13)
+
+
+### Features
+
+* infer scoped test plugin path from bound workspace or plugin option ([#864](https://github.com/getmilpa/app-runtime/issues/864)) ([4e05c92](https://github.com/getmilpa/app-runtime/commit/4e05c92e8fab2718214f2df97ca138791cc55e91))
+
 ## [0.229.2](https://github.com/getmilpa/app-runtime/compare/v0.229.1...v0.229.2) (2026-12-13)
 
 
