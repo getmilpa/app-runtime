@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.230.1](https://github.com/getmilpa/app-runtime/compare/v0.230.0...v0.230.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* support recorded proposal repair inside composable trial workspaces ([#866](https://github.com/getmilpa/app-runtime/issues/866)) ([73aaa56](https://github.com/getmilpa/app-runtime/commit/73aaa5683d1b77b007314bbe0b84ea52f84a85aa))
+
 ## [0.230.0](https://github.com/getmilpa/app-runtime/compare/v0.229.2...v0.230.0) (2026-12-13)
 
 
