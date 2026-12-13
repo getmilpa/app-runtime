@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.229.2](https://github.com/getmilpa/app-runtime/compare/v0.229.1...v0.229.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **agent:** re-observe booted plugins on milpa.lock and sharpen refused_all guidance ([#862](https://github.com/getmilpa/app-runtime/issues/862)) ([274bf02](https://github.com/getmilpa/app-runtime/commit/274bf02fbc8675054d6694102d4f146b3a926d57))
+
 ## [0.229.1](https://github.com/getmilpa/app-runtime/compare/v0.229.0...v0.229.1) (2026-12-12)
 
 
