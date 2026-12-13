@@ -436,7 +436,7 @@ final class AgentEndpoint
             return 'local · ' . ($modelo ?? '(model not declared)');
         }
         if (ProviderCredentials::providerKey('anthropic') !== null) {
-            return 'anthropic · ' . ($modelo ?? 'claude-sonnet-4-5');
+            return 'anthropic · ' . ($modelo ?? 'claude-sonnet-4-6');
         }
         if (ProviderCredentials::providerKey('openai') !== null) {
             return 'openai · ' . ($modelo ?? 'gpt-4o');

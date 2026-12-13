@@ -6219,7 +6219,7 @@ class AgentOperations implements CommandProvider
     private function credential(): ?array
     {
         $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $modeloDeclarado = $config instanceof Config ? $config->get('agent.model') : null;
+        $modeloDeclarado = AgentEndpoint::model($config instanceof Config ? $config : null);
 
         // Un endpoint propio manda: quien apuntó su agente a un modelo local no quiere que una
         // ANTHROPIC_API_KEY olvidada en el entorno lo mande a otro lado —y a cobrar.
@@ -6242,12 +6242,12 @@ class AgentOperations implements CommandProvider
 
         $anthropic = ProviderCredentials::providerKey('anthropic');
         if ($anthropic !== null) {
-            return ['anthropic', $anthropic, \is_string($modeloDeclarado) ? $modeloDeclarado : 'claude-sonnet-4-5'];
+            return ['anthropic', $anthropic, $modeloDeclarado ?? 'claude-sonnet-4-6'];
         }
 
         $openai = ProviderCredentials::providerKey('openai');
         if ($openai !== null) {
-            return ['openai', $openai, \is_string($modeloDeclarado) ? $modeloDeclarado : 'gpt-4o'];
+            return ['openai', $openai, $modeloDeclarado ?? 'gpt-4o'];
         }
 
         return null;

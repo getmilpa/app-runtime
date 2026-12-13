@@ -336,7 +336,7 @@ final class TrialAwareRegistry extends ToolRegistry
         $observedArgs = $args;
         if ($executionName === 'test' && (!is_string($executionInput['path'] ?? null) || trim($executionInput['path']) === '')) {
             if ($policy !== null && !($ctx ?? ToolContext::cli())->hasScope('*')) {
-                [, $inferredPath] = $policy->resolveScopedTestTarget($args);
+                [, $inferredPath] = $policy->resolveScopedTestTarget($args, $ctx ?? ToolContext::cli());
             } else {
                 $bound = TrialRouter::boundPlugin($plan->workspace);
                 $inferredPath = $bound !== null ? 'tests/Plugins/' . $bound : null;

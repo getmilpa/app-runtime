@@ -78,4 +78,47 @@ final class PluginAuthoringPolicyTest extends TestCase
         self::assertStringContainsString('requires an available write-confined trial', (string) $policy->authorize($context, $make, ['plugin' => 'Owned'])->reason);
         self::assertTrue($policy->authorize(ToolContext::cli(), $make, ['plugin' => 'Owned'])->allowed);
     }
+
+    public function testFilteredTestInfersSingleGrantedExistingPluginAndRefusesAmbiguousOrEmptyCalls(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-scoped-test-' . bin2hex(random_bytes(4));
+        mkdir($root . '/tests/Plugins/Owned', 0777, true);
+        mkdir($root . '/tests/Plugins/Other', 0777, true);
+        try {
+            $policy = new PluginAuthoringPolicy($root);
+            $single = new ToolContext(scopes: ['plugins.Owned:write']);
+            $multiple = new ToolContext(scopes: ['plugins.Owned:write', 'plugins.Other:write']);
+
+            self::assertSame(
+                ['Owned', 'tests/Plugins/Owned'],
+                $policy->resolveScopedTestTarget(['filter' => 'OwnedTest'], $single),
+            );
+            self::assertSame(
+                ['src/Plugins/Owned', 'tests/Plugins/Owned'],
+                $policy->writePaths($single, 'test', ['filter' => 'OwnedTest']),
+            );
+
+            // Ambiguous multi-plugin caller MUST stay fail-closed.
+            try {
+                $policy->resolveScopedTestTarget(['filter' => 'OwnedTest'], $multiple);
+                self::fail('Expected multi-plugin filtered test without path/plugin to fail closed.');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('tests/Plugins/<Plugin>', $e->getMessage());
+            }
+
+            // Empty test call without filter, path, plugin, or workspace MUST stay fail-closed.
+            try {
+                $policy->resolveScopedTestTarget([], $single);
+                self::fail('Expected empty test call without filter/path/plugin to fail closed.');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('tests/Plugins/<Plugin>', $e->getMessage());
+            }
+        } finally {
+            @rmdir($root . '/tests/Plugins/Owned');
+            @rmdir($root . '/tests/Plugins/Other');
+            @rmdir($root . '/tests/Plugins');
+            @rmdir($root . '/tests');
+            @rmdir($root);
+        }
+    }
 }

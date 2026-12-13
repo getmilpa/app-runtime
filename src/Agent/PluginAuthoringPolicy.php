@@ -720,7 +720,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         }
         $plugin = $arguments['plugin'] ?? null;
         if ($name === 'test') {
-            [$plugin] = $this->resolveScopedTestTarget($arguments);
+            [$plugin] = $this->resolveScopedTestTarget($arguments, $context);
         }
         if ($name === 'edit' && isset($arguments['mode'])) {
             throw new \RuntimeException('Scoped authoring currently requires a complete implementation in one call.');
@@ -748,14 +748,16 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      * Resolve the target plugin and confined `tests/Plugins/<Plugin>` path for a scoped `test` call.
      *
      * Explicit `path` must stay inside `tests/Plugins/<Plugin>`. When `path` is omitted, a caller
-     * naming `plugin` or targeting an open composable `workspace` bound to one plugin resolves to
-     * `tests/Plugins/<Plugin>` while keeping unscoped or ambiguous calls fail-closed (greenhouse decisions/0648).
+     * naming `plugin`, targeting an open composable `workspace` bound to one plugin, or passing a
+     * `filter` while holding a single `plugins.<Plugin>:write` grant for an existing plugin test
+     * directory resolves to `tests/Plugins/<Plugin>`, keeping empty, unscoped, or ambiguous calls
+     * fail-closed (greenhouse decisions/0648).
      *
      * @param array<string, mixed> $arguments
      *
      * @return array{0: string, 1: string}
      */
-    public function resolveScopedTestTarget(array $arguments): array
+    public function resolveScopedTestTarget(array $arguments, ?ToolContext $context = null): array
     {
         $path = $arguments['path'] ?? null;
         if ($path !== null && $path !== '') {
@@ -782,6 +784,12 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         } elseif (is_string($arguments['workspace'] ?? null) && preg_match(TrialRouter::WORKSPACE_PATTERN, $arguments['workspace']) === 1) {
             $open = TrialWorkspace::open($this->root, $arguments['workspace']);
             $plugin = $open === null ? null : TrialRouter::boundPlugin($open);
+        } elseif ($context !== null && !$context->hasScope('*')
+            && is_string($arguments['filter'] ?? null) && trim($arguments['filter']) !== '') {
+            $granted = $this->uniqueGrantedPlugin($context);
+            if ($granted !== null && is_dir($this->root . '/tests/Plugins/' . $granted)) {
+                $plugin = $granted;
+            }
         }
 
         if ($plugin === null) {
@@ -792,6 +800,22 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         $this->regularPath($this->root, $resolved);
 
         return [$plugin, $resolved];
+    }
+
+    /**
+     * The sole plugin this caller holds a scoped write grant for, or `null` when zero or multiple
+     * plugins are granted (fail-closed — never guess between two plugins).
+     */
+    private function uniqueGrantedPlugin(ToolContext $context): ?string
+    {
+        $plugins = [];
+        foreach ($context->scopes as $scope) {
+            if (preg_match('/^plugins\.([A-Za-z_][A-Za-z0-9_]*):write$/D', $scope, $match) === 1) {
+                $plugins[$match[1]] = true;
+            }
+        }
+
+        return \count($plugins) === 1 ? array_key_first($plugins) : null;
     }
 
     /**
@@ -1025,7 +1049,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         }
         $executionInput = $prepared['input'] ?? TrialRouter::stripWorkspace($input);
         if ($prepared === null && $operation->name === 'test' && (!is_string($executionInput['path'] ?? null) || trim($executionInput['path']) === '')) {
-            [, $executionInput['path']] = $this->resolveScopedTestTarget($input);
+            [, $executionInput['path']] = $this->resolveScopedTestTarget($input, $context);
             unset($executionInput['plugin']);
         }
         $run = $this->runner->run(
