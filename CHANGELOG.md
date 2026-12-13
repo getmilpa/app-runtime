@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.230.2](https://github.com/getmilpa/app-runtime/compare/v0.230.1...v0.230.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* infer unique granted plugin for filtered tests and unify Anthropic model resolution ([#868](https://github.com/getmilpa/app-runtime/issues/868)) ([272f868](https://github.com/getmilpa/app-runtime/commit/272f8680013ff6ac47585bd570f8129235b32006))
+
 ## [0.230.1](https://github.com/getmilpa/app-runtime/compare/v0.230.0...v0.230.1) (2026-12-13)
 
 
