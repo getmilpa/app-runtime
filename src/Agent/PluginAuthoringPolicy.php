@@ -720,12 +720,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         }
         $plugin = $arguments['plugin'] ?? null;
         if ($name === 'test') {
-            $path = $arguments['path'] ?? null;
-            if (!is_string($path) || !preg_match('~^tests/Plugins/([A-Za-z_][A-Za-z0-9_]*)(?:/|$)~D', $path, $match)) {
-                throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
-            }
-            $this->regularPath($this->root, $path);
-            $plugin = $match[1];
+            [$plugin] = $this->resolveScopedTestTarget($arguments);
         }
         if ($name === 'edit' && isset($arguments['mode'])) {
             throw new \RuntimeException('Scoped authoring currently requires a complete implementation in one call.');
@@ -747,6 +742,56 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             $this->regularPath($this->root, $path);
         }
         return $paths;
+    }
+
+    /**
+     * Resolve the target plugin and confined `tests/Plugins/<Plugin>` path for a scoped `test` call.
+     *
+     * Explicit `path` must stay inside `tests/Plugins/<Plugin>`. When `path` is omitted, a caller
+     * naming `plugin` or targeting an open composable `workspace` bound to one plugin resolves to
+     * `tests/Plugins/<Plugin>` while keeping unscoped or ambiguous calls fail-closed (greenhouse decisions/0648).
+     *
+     * @param array<string, mixed> $arguments
+     *
+     * @return array{0: string, 1: string}
+     */
+    public function resolveScopedTestTarget(array $arguments): array
+    {
+        $path = $arguments['path'] ?? null;
+        if ($path !== null && $path !== '') {
+            if (!is_string($path) || !preg_match('~^tests/Plugins/([A-Za-z_][A-Za-z0-9_]*)(?:/|$)~D', $path, $match)) {
+                throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
+            }
+            $explicitPlugin = $arguments['plugin'] ?? null;
+            if (is_string($explicitPlugin) && trim($explicitPlugin) !== '' && trim($explicitPlugin) !== $match[1]) {
+                throw new \RuntimeException('Scoped test path and plugin disagree.');
+            }
+            $this->regularPath($this->root, $path);
+
+            return [$match[1], $path];
+        }
+
+        $plugin = null;
+        $candidate = $arguments['plugin'] ?? null;
+        if (is_string($candidate) && trim($candidate) !== '') {
+            $trimmed = trim($candidate);
+            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $trimmed) !== 1) {
+                throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
+            }
+            $plugin = $trimmed;
+        } elseif (is_string($arguments['workspace'] ?? null) && preg_match(TrialRouter::WORKSPACE_PATTERN, $arguments['workspace']) === 1) {
+            $open = TrialWorkspace::open($this->root, $arguments['workspace']);
+            $plugin = $open === null ? null : TrialRouter::boundPlugin($open);
+        }
+
+        if ($plugin === null) {
+            throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
+        }
+
+        $resolved = 'tests/Plugins/' . $plugin;
+        $this->regularPath($this->root, $resolved);
+
+        return [$plugin, $resolved];
     }
 
     /**
@@ -978,10 +1023,15 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         if ($prepared !== null) {
             RecordedEdit::assertBaseline($plan->workspace->copy, $prepared['provenance']['subject'], $prepared['provenance']['baseline_sha256']);
         }
+        $executionInput = $prepared['input'] ?? TrialRouter::stripWorkspace($input);
+        if ($prepared === null && $operation->name === 'test' && (!is_string($executionInput['path'] ?? null) || trim($executionInput['path']) === '')) {
+            [, $executionInput['path']] = $this->resolveScopedTestTarget($input);
+            unset($executionInput['plugin']);
+        }
         $run = $this->runner->run(
             $plan->workspace,
             $prepared === null ? $operation->name : 'implement',
-            $prepared['input'] ?? TrialRouter::stripWorkspace($input),
+            $executionInput,
             $this->writePaths($context, $name, $input)
         );
         if (!$run->ok()) {

@@ -27,6 +27,10 @@ final class PluginAuthoringPolicyTest extends TestCase
         yield 'name traversal' => ['make', ['plugin' => '../Owned']];
         yield 'no target' => ['make', []];
         yield 'unscoped test' => ['test', []];
+        yield 'filter-only unscoped test' => ['test', ['filter' => 'OwnedTest']];
+        yield 'test plugin traversal' => ['test', ['plugin' => '../Owned']];
+        yield 'test foreign plugin' => ['test', ['plugin' => 'Other']];
+        yield 'test path and plugin disagree' => ['test', ['path' => 'tests/Plugins/Owned', 'plugin' => 'Other']];
         yield 'test traversal' => ['test', ['path' => 'tests/Plugins/Owned/../Other']];
         yield 'absolute test' => ['test', ['path' => '/tests/Plugins/Owned']];
         yield 'unsupported edit mode' => ['edit', ['plugin' => 'Owned', 'mode' => 'start']];
@@ -46,6 +50,8 @@ final class PluginAuthoringPolicyTest extends TestCase
         $owned = new ToolContext(scopes: ['plugins.Owned:write']);
         self::assertSame(['src/Plugins/Owned', 'tests/Plugins/Owned'], $policy->writePaths($owned, 'make', ['plugin' => 'Owned']));
         self::assertSame(['src/Plugins/Owned', 'tests/Plugins/Owned'], $policy->writePaths($owned, 'test', ['path' => 'tests/Plugins/Owned/Test.php']));
+        self::assertSame(['src/Plugins/Owned', 'tests/Plugins/Owned'], $policy->writePaths($owned, 'test', ['plugin' => 'Owned', 'filter' => 'OwnedTest']));
+        self::assertSame(['Owned', 'tests/Plugins/Owned'], $policy->resolveScopedTestTarget(['plugin' => 'Owned', 'filter' => 'OwnedTest']));
         foreach (['start', 'append', 'reset', 'finish'] as $mode) {
             self::assertSame(['src/Plugins/Owned', 'tests/Plugins/Owned'], $policy->writePaths($owned, 'implement', ['plugin' => 'Owned', 'mode' => $mode]));
         }

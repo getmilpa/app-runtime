@@ -269,7 +269,7 @@ final class TrialRouter
                 : null,
             'test' => \is_string($arguments['path'] ?? null) && preg_match('~^tests/Plugins/([A-Za-z_][A-Za-z0-9_]*)(?:/|$)~D', $arguments['path'], $match) === 1
                 ? $match[1]
-                : null,
+                : ($arguments['plugin'] ?? null),
             default => null,
         };
 

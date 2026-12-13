@@ -414,6 +414,44 @@ PHP);
         self::assertStringContainsString('broken user plugin declaration', implode("\n", $otherOut));
     }
 
+    public function testScopedTestInfersPluginPathFromBoundWorkspaceAndPluginArgWhileFailingClosedOtherwise(): void
+    {
+        $root = $this->root();
+        $runner = new TrialRunner(bwrap: $this->fakeExecBwrap());
+        [$registry] = $this->buildRegistry($root, $runner, withAuthoringPolicy: true);
+        $ctx = new ToolContext(scopes: ['plugins.Alpha:write', 'plugins.config:write']);
+
+        // Open a composable workspace bound to Alpha.
+        $opened = $registry->call('make', ['what' => 'operation', 'plugin' => 'Alpha', 'name' => 'CreateItem', 'workspace' => 'new'], $ctx);
+        self::assertTrue($opened->success, (string) $opened->error);
+        $ws = (string) ($opened->data['workspace'] ?? '');
+        self::assertMatchesRegularExpression(TrialRouter::WORKSPACE_PATTERN, $ws);
+
+        // 1. Omitting `path` when passing bound `workspace` + `filter` infers `tests/Plugins/Alpha` and passes it to PHPUnit!
+        $inferredWs = $registry->call('test', ['filter' => 'AlphaTest', 'workspace' => $ws], $ctx);
+        self::assertTrue($inferredWs->success, (string) $inferredWs->error);
+        self::assertSame('tests/Plugins/Alpha', $inferredWs->data['output']['received']['path'] ?? null);
+        self::assertSame('AlphaTest', $inferredWs->data['output']['received']['filter'] ?? null);
+        self::assertArrayNotHasKey('plugin', $inferredWs->data['output']['received'] ?? []);
+
+        // 2. Omitting `path` when passing `plugin` + `filter` infers `tests/Plugins/Alpha`.
+        $inferredPlugin = $registry->call('test', ['plugin' => 'Alpha', 'filter' => 'AlphaTest'], $ctx);
+        self::assertTrue($inferredPlugin->success, (string) $inferredPlugin->error);
+        self::assertSame('tests/Plugins/Alpha', $inferredPlugin->data['output']['received']['path'] ?? null);
+
+        // 3. Negative controls: unscoped `filter` alone, foreign `plugin`, or cross-plugin `plugin` + `workspace` all fail closed.
+        $unscoped = $registry->call('test', ['filter' => 'AlphaTest'], $ctx);
+        self::assertFalse($unscoped->success);
+        self::assertStringContainsString('Scoped test requires a path under tests/Plugins/<Plugin>.', (string) $unscoped->error);
+
+        $foreign = $registry->call('test', ['plugin' => 'Beta', 'workspace' => $ws], $ctx);
+        self::assertFalse($foreign->success);
+
+        $disagree = $registry->call('test', ['path' => 'tests/Plugins/Alpha', 'plugin' => 'Beta', 'workspace' => $ws], $ctx);
+        self::assertFalse($disagree->success);
+        self::assertStringContainsString('disagree', (string) $disagree->error);
+    }
+
     /**
      * @return array{0: TrialAwareRegistry, 1: TrialRouter, 2: object{count: int}}
      */
