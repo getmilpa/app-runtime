@@ -312,4 +312,69 @@ final class RecordedEditTest extends TestCase
         self::assertSame($custom, RecordedEdit::operation($custom));
         self::assertFalse(RecordedEdit::usesSource($custom, $this->arguments()));
     }
+
+    public function testRecordedRepairWorksInsideAComposableWorkspaceWithPriorTrialRuns(): void
+    {
+        // Create an open composable trial workspace holding the scaffold (absent from host root).
+        $workspace = \Milpa\AppRuntime\Agent\TrialWorkspace::materialize($this->root, 'w1234567890abcdef', \dirname(__DIR__, 2) . '/resources/trial-run.php');
+        @mkdir($workspace->copy . '/src/Plugins/Owned/Services', 0o700, true);
+        file_put_contents($workspace->copy . '/' . self::SUBJECT, $this->fixture['host']);
+        file_put_contents($workspace->baseDirectory() . '/authoring.json', json_encode(['plugin' => 'Owned'], JSON_THROW_ON_ERROR));
+        unlink($this->root . '/' . self::SUBJECT);
+
+        $wsId = $workspace->id;
+        $body = $this->fixture['events'][2]['payload']['arguments']['content'];
+        $implArgs = ['plugin' => 'Owned', 'class' => 'TodoItemRenderer', 'content' => $body, 'workspace' => $wsId];
+
+        $store = new InMemoryEventStore();
+        $sessions = new SessionStore($store);
+        // Earlier step inside the SAME composable workspace (e.g. `make` scaffolding the file).
+        $sessions->recordTrialRun(self::SESSION, ['workspace' => $wsId, 'operation' => 'make',
+            'arguments_digest' => EffectObservation::argumentsDigest(['what' => 'service', 'plugin' => 'Owned', 'name' => 'TodoItemRenderer', 'workspace' => $wsId]),
+            'exit' => 0, 'report' => []]);
+        $sessions->recordToolCall(self::SESSION, 'make', ['what' => 'service', 'plugin' => 'Owned', 'name' => 'TodoItemRenderer', 'workspace' => $wsId], '{"ok":true}', true, true, 11, false);
+
+        // Now `implement` fails static analysis inside that SAME composable workspace.
+        $sessions->recordTrialRun(self::SESSION, ['workspace' => $wsId, 'operation' => 'implement',
+            'arguments_digest' => EffectObservation::argumentsDigest($implArgs), 'exit' => 1, 'report' => []]);
+        $witness = $sessions->recordEffectObservation(
+            self::SESSION,
+            'implement',
+            $implArgs,
+            new EffectObservation('unit-rejection-fixture', true, diagnostics: [hash('sha256', $body)])
+        );
+        $result = json_decode($this->fixture['events'][2]['payload']['result'], true, flags: JSON_THROW_ON_ERROR);
+        $result['workspace'] = $wsId;
+        $raw = json_encode($result, JSON_THROW_ON_ERROR);
+        $implSeq = $sessions->recordToolCall(
+            self::SESSION,
+            'implement',
+            $implArgs,
+            $raw,
+            false,
+            true,
+            resultChars: mb_strlen($raw),
+            awaitingConfirmation: false,
+            effectObservationSeq: $witness
+        );
+
+        $editArgs = [
+            'plugin' => 'Owned',
+            'class' => 'TodoItemRenderer',
+            'workspace' => $wsId,
+            'source' => ['session' => self::SESSION, 'seq' => $implSeq, 'sha256' => hash('sha256', $body)],
+            'edits' => [...$this->fixture['repairs']['locale'], ...$this->fixture['repairs']['form']],
+        ];
+        $door = new RecordedEdit($this->root, $sessions);
+        $prepared = $door->prepare($editArgs, new ToolContext(scopes: ['agent:read', 'plugins.Owned:write']));
+
+        self::assertSame($this->fixture['repaired_sha256'], hash('sha256', $prepared['input']['content']));
+        self::assertSame(self::SUBJECT, $prepared['provenance']['subject']);
+        self::assertTrue($door->repairsItsOwnProposal($editArgs, self::SESSION));
+
+        // Negative control: mutating the trial copy makes the baseline stale and refuses.
+        file_put_contents($workspace->copy . '/' . self::SUBJECT, '<?php // drifted in trial');
+        $this->expectExceptionMessage('baseline is stale');
+        $door->prepare($editArgs, new ToolContext(scopes: ['agent:read', 'plugins.Owned:write']));
+    }
 }

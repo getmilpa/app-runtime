@@ -154,7 +154,19 @@ final readonly class RecordedEdit
         }
         $seen = [];
         $source = $this->source($arguments['source'] ?? null, $plugin, $class, $seen);
-        self::assertBaseline($this->root, $source['subject'], $source['baseline_sha256']);
+        $baselineRoot = $this->root;
+        $requestedWorkspace = $arguments['workspace'] ?? null;
+        if (is_string($requestedWorkspace) && preg_match(TrialRouter::WORKSPACE_PATTERN, $requestedWorkspace) === 1) {
+            $open = TrialWorkspace::open($this->root, $requestedWorkspace);
+            if ($open !== null) {
+                $bound = TrialRouter::boundPlugin($open);
+                if ($bound !== null && $bound !== $plugin) {
+                    throw new \RuntimeException("Trial workspace «{$requestedWorkspace}» is bound to plugin «{$bound}» and cannot be reused for plugin «{$plugin}».");
+                }
+                $baselineRoot = $open->copy;
+            }
+        }
+        self::assertBaseline($baselineRoot, $source['subject'], $source['baseline_sha256']);
         $content = self::patch($source['content'], $arguments['edits'] ?? null);
         return ['input' => ['plugin' => $plugin, 'class' => $class, 'content' => $content],
             'provenance' => ['source' => $arguments['source'], 'source_sha256' => hash('sha256', $source['content']),
@@ -245,7 +257,7 @@ final readonly class RecordedEdit
             throw new \RuntimeException('Recorded rejection lacks its native authoring receipt.');
         }
         $trials = array_values(array_filter($events, static fn (Event $trial): bool =>
-            $trial->seq < $witness->seq && $trial->type === 'session.trial_run_recorded'
+            $trial->seq > $previousCall && $trial->seq < $witness->seq && $trial->type === 'session.trial_run_recorded'
             && ($trial->payload['workspace'] ?? null) === ($result['workspace'] ?? null)));
         if (count($trials) !== 1 || ($trials[0]->payload['operation'] ?? null) !== $call['tool']
             || ($trials[0]->payload['arguments_digest'] ?? null) !== EffectObservation::argumentsDigest($input)
