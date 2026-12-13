@@ -369,7 +369,7 @@ final class CapabilityExercise
         }
 
         return sprintf(
-            'the house ran «%s» on an empty store before closing on it (seq %d) and all %d mutating operations refused on both passes (%s) — at least one mutating operation must accept or create a record on an empty store: fix it with implement',
+            'the house ran «%s» on an empty store before closing on it (seq %d) and all %d mutating operations refused on both passes (%s) — at least one mutating operation must create a record on an empty store instead of requiring pre-seeded rows: fix it with implement',
             \is_string($receipt['subject'] ?? null) ? $receipt['subject'] : '?',
             \is_int($receipt['observation'] ?? null) ? $receipt['observation'] : 0,
             \count($refusals),
