@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.231.0](https://github.com/getmilpa/app-runtime/compare/v0.230.2...v0.231.0) (2026-12-14)
+
+
+### Features
+
+* add milpa/state-machine to offline capability floor ([#870](https://github.com/getmilpa/app-runtime/issues/870)) ([834e19d](https://github.com/getmilpa/app-runtime/commit/834e19d0d19455f016901472353ed960953ab4c8))
+
 ## [0.230.2](https://github.com/getmilpa/app-runtime/compare/v0.230.1...v0.230.2) (2026-12-13)
 
 
