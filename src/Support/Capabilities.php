@@ -170,6 +170,7 @@ final class Capabilities
             'milpa/data' => 'persistence',
             'milpa/devtools' => 'devtools',
             'milpa/mcp-server' => 'mcp',
+            'milpa/state-machine' => 'state-machine',
             'milpa/web-search' => 'web-search',
         ];
     }
@@ -294,6 +295,7 @@ final class Capabilities
             'milpa/data' => 'Persistence with four backends',
             'milpa/devtools' => 'Scaffolding and diagnosis: make, validate, doctor',
             'milpa/mcp-server' => 'The operations, exposed to an MCP client',
+            'milpa/state-machine' => 'Zero-ORM declarative state machine and filtered state queries over milpa/data',
             'milpa/web-search' => 'Search the web through a LAN SearXNG, governed as a tool',
         ];
     }
