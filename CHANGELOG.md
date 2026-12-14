@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.232.0](https://github.com/getmilpa/app-runtime/compare/v0.231.0...v0.232.0) (2026-12-14)
+
+
+### Features
+
+* add milpa/filtered-queries to offline capability floor ([#873](https://github.com/getmilpa/app-runtime/issues/873)) ([6027072](https://github.com/getmilpa/app-runtime/commit/60270725cf7cd74abb702d527cb5103eb248f02b))
+
 ## [0.231.0](https://github.com/getmilpa/app-runtime/compare/v0.230.2...v0.231.0) (2026-12-14)
 
 
