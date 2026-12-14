@@ -635,6 +635,7 @@ final class CapabilitiesTest extends TestCase
 
         self::assertArrayHasKey('milpa/admin', $floor);
         self::assertArrayHasKey('milpa/agent-workspace', $floor);
+        self::assertArrayHasKey('milpa/filtered-queries', $floor);
         self::assertArrayHasKey('milpa/state-machine', $floor);
         self::assertArrayHasKey('milpa/web-search', $floor);
     }
