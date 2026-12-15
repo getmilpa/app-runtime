@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.233.0](https://github.com/getmilpa/app-runtime/compare/v0.232.0...v0.233.0) (2026-12-15)
+
+
+### Features
+
+* **capabilities:** register Ola 1 opt-in capabilities on the offline floor ([#875](https://github.com/getmilpa/app-runtime/issues/875)) ([e9aff0a](https://github.com/getmilpa/app-runtime/commit/e9aff0ada24dcc3d0e58ea30bc27607720ad1a3e))
+
 ## [0.232.0](https://github.com/getmilpa/app-runtime/compare/v0.231.0...v0.232.0) (2026-12-14)
 
 
