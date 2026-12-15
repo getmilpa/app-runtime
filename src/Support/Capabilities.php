@@ -171,7 +171,12 @@ final class Capabilities
             'milpa/devtools' => 'devtools',
             'milpa/filtered-queries' => 'filtered-queries',
             'milpa/mcp-server' => 'mcp',
+            'milpa/openapi' => 'openapi',
+            'milpa/phpstan-rules' => 'phpstan-rules',
+            'milpa/psr14-bridge' => 'psr14-bridge',
             'milpa/state-machine' => 'state-machine',
+            'milpa/telemetry' => 'telemetry',
+            'milpa/testing' => 'testing',
             'milpa/web-search' => 'web-search',
         ];
     }
@@ -297,7 +302,12 @@ final class Capabilities
             'milpa/devtools' => 'Scaffolding and diagnosis: make, validate, doctor',
             'milpa/filtered-queries' => 'Zero-ORM filtered queries, sorting, pagination, and natural-key uniqueness over milpa/data',
             'milpa/mcp-server' => 'The operations, exposed to an MCP client',
+            'milpa/openapi' => 'OpenAPI 3.1 and JSON Schema synthesis with drift detection over explicitly exposed Operations and Routes',
+            'milpa/phpstan-rules' => 'Static PHPStan rules for Operations, effect profiles, authority, plugins, and routes without app boot',
+            'milpa/psr14-bridge' => 'Explicit PSR-14 EventDispatcherInterface and ListenerProviderInterface bridge with zero double-dispatch',
             'milpa/state-machine' => 'Zero-ORM declarative state machine and filtered state queries over milpa/data',
+            'milpa/telemetry' => 'Opt-in HTTP-to-Operation correlation, PSR-3 structured spans, credential redaction, and OTLP export',
+            'milpa/testing' => 'Isolated PHPUnit contract fixtures and fluent HTTP, Operation, and Event assertions over real Kernel',
             'milpa/web-search' => 'Search the web through a LAN SearXNG, governed as a tool',
         ];
     }
