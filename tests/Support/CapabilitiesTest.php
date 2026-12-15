@@ -636,7 +636,12 @@ final class CapabilitiesTest extends TestCase
         self::assertArrayHasKey('milpa/admin', $floor);
         self::assertArrayHasKey('milpa/agent-workspace', $floor);
         self::assertArrayHasKey('milpa/filtered-queries', $floor);
+        self::assertArrayHasKey('milpa/openapi', $floor);
+        self::assertArrayHasKey('milpa/phpstan-rules', $floor);
+        self::assertArrayHasKey('milpa/psr14-bridge', $floor);
         self::assertArrayHasKey('milpa/state-machine', $floor);
+        self::assertArrayHasKey('milpa/telemetry', $floor);
+        self::assertArrayHasKey('milpa/testing', $floor);
         self::assertArrayHasKey('milpa/web-search', $floor);
     }
 
@@ -661,7 +666,7 @@ final class CapabilitiesTest extends TestCase
     public function testTheFloorInvitesAndDoesNotAuthorize(): void
     {
         foreach (Capabilities::knownOptIns() as $package => $whatFor) {
-            self::assertMatchesRegularExpression('#^milpa/[a-z-]+$#', $package);
+            self::assertMatchesRegularExpression('#^milpa/[a-z0-9-]+$#', $package);
             self::assertIsString($whatFor);
             self::assertNotSame('', trim($whatFor), $package . ' is invited with no reason given');
         }
