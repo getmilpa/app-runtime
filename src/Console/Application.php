@@ -18,7 +18,6 @@ use Milpa\AppRuntime\Agent\TrialRunner;
 use Milpa\AppRuntime\Config\Containment;
 use Milpa\AppRuntime\Config\MachineOverlay;
 use Milpa\AppRuntime\Config\SecretFiles;
-use Milpa\AppRuntime\Config\SecretOverlay;
 use Milpa\AppRuntime\Auth\PresentedToken;
 use Milpa\AppRuntime\Identity\FileEnrollmentStore;
 use Milpa\AppRuntime\Identity\SignerAuthority;
@@ -45,7 +44,6 @@ use Milpa\ToolRuntime\Contracts\ToolContext;
 use Milpa\ToolRuntime\PolicyGate;
 use Milpa\Console\Rendering\JsonCliRenderer;
 use Milpa\Console\Rendering\PlainTextCliRenderer;
-use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\AppRuntime\Operations\AgentOperations;
 use Milpa\AppRuntime\Config\AgentEndpoint;
 use Milpa\Runtime\Config;
@@ -832,8 +830,9 @@ final class Application
         // Everything the app declares, not only what the plugins booted — the same catalogue the skeleton's
         // `bin/mcp-server.php` projected, so a client sees the same tools it always saw.
         $operaciones = \Milpa\AppRuntime\Support\Operations::all($kernel, $this->root);
-        (new McpProjector())->projectAll($operaciones, $registro, $kernel->container());
-        $servicio = new \Milpa\McpServer\JsonRpcService($registro);
+        $dispatcher = \Milpa\AppRuntime\Support\AppKernel::dispatcherOf($kernel);
+        (new McpProjector($dispatcher))->projectAll($operaciones, $registro, $kernel->container());
+        $servicio = new \Milpa\McpServer\JsonRpcService($registro, $dispatcher);
         $porHerramienta = [];
         foreach ($operaciones as $operacion) {
             $porHerramienta[McpProjector::toolName($operacion->name)] = $operacion;
@@ -2414,43 +2413,7 @@ final class Application
             return $this->booted;
         }
 
-        /** @var array{container: DIContainerInterface, plugins: list<class-string>} $boot */
-        $boot = require $this->root . '/config/boot.php';
-        /** @var array<string, mixed> $config */
-        $config = require $this->root . '/config/app.php';
-
-        // Y encima, lo que la máquina escribió por el camino gobernado (greenhouse evidence/0145).
-        //
-        // `config/app.php` es del humano: lleva los comentarios y es el archivo que una persona
-        // abre. `.milpa/` es de la máquina — ya guarda la constitución, que un rito escribe y nadie
-        // edita a mano. La configuración que cambió por una operación gobernada aterriza ahí al lado.
-        $config = MachineOverlay::sobre($config, $this->root);
-        // And the machine's secrets on top of that — LAST, because a credential is the most specific
-        // thing anybody declared and the only one that could not have been declared anywhere else.
-        //
-        // Without this line `provider:declare` writes a key nothing reads: the file lands, the
-        // operation answers «declared», and the turn that needs it still finds no credential. The
-        // web half is the front controller's, one line after its sibling (greenhouse decisions/0267).
-        $config = SecretOverlay::sobre($config, $this->root);
-
-        $kernel = Kernel::boot([
-            'root' => $this->root,
-            'plugins' => $boot['plugins'],
-            'config' => $config,
-            'container' => $boot['container'],
-            // El registro de herramientas se arma SIEMPRE, no sólo cuando alguien pide MCP: es lo
-            // que permite que `bin/mcp-server.php` y esta terminal vean exactamente las mismas
-            // operaciones. Un registro que sólo existe en un modo produce dos inventarios.
-            'toolRegistry' => new \Milpa\ToolRuntime\ToolRegistry(new \Psr\Log\NullLogger()),
-        ]);
-
-        // El kernel, en su propio contenedor. Un handler que corre DESPUÉS del arranque —el agente,
-        // por ejemplo— necesita preguntar qué declara esta app, y sin esto tendría que volver a
-        // resolverlo por su cuenta: dos respuestas a la misma pregunta, que es como se llega a que
-        // una superficie ofrezca lo que la otra no.
-        $boot['container']->registerService(Kernel::class, $kernel);
-
-        return $this->booted = $kernel;
+        return $this->booted = \Milpa\AppRuntime\Support\AppKernel::boot($this->root);
     }
 
     /**

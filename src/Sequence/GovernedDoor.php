@@ -67,7 +67,8 @@ final class GovernedDoor
         ?InvocationContext $context = null,
         ?ToolContext $authority = null,
     ): ConsentBridge {
-        $registry = new ToolRegistry(new NullLogger());
+        $dispatcher = \Milpa\AppRuntime\Support\AppKernel::dispatcherOf($kernel);
+        $registry = new ToolRegistry(new NullLogger(), $dispatcher);
         $offered = array_values(array_filter(
             Operations::all($kernel, $root),
             static fn (Operation $op): bool => AgentTable::offers($op),
@@ -77,7 +78,7 @@ final class GovernedDoor
             static fn (Operation $op): bool => $registry->getDefinition(McpProjector::toolName($op->name)) === null,
         ));
         if ($missing !== []) {
-            (new McpProjector())->projectAll($missing, $registry, $kernel->container());
+            (new McpProjector($dispatcher))->projectAll($missing, $registry, $kernel->container());
         }
 
         $provider = PolicyConfig::load($root);
@@ -134,7 +135,7 @@ final class GovernedDoor
                 static fn (Operation $op): bool => AgentTable::offers($op) && $registry->getDefinition(McpProjector::toolName($op->name)) === null,
             ));
             if ($fresh !== []) {
-                (new McpProjector())->projectAll($fresh, $registry, $kernel->container());
+                (new McpProjector(\Milpa\AppRuntime\Support\AppKernel::dispatcherOf($kernel)))->projectAll($fresh, $registry, $kernel->container());
             }
             $gate->sees($all);
         };
