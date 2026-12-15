@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.235.0](https://github.com/getmilpa/app-runtime/compare/v0.234.0...v0.235.0) (2026-12-15)
+
+
+### Features
+
+* **capabilities:** register milpa/forms and milpa/roadrunner on offline floor ([#880](https://github.com/getmilpa/app-runtime/issues/880)) ([d194072](https://github.com/getmilpa/app-runtime/commit/d194072dc4c1fc24c749f92d1eaaa3e20cede110))
+
 ## [0.234.0](https://github.com/getmilpa/app-runtime/compare/v0.233.0...v0.234.0) (2026-12-15)
 
 
