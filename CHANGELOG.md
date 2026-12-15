@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.234.0](https://github.com/getmilpa/app-runtime/compare/v0.233.0...v0.234.0) (2026-12-15)
+
+
+### Features
+
+* **capabilities:** install dev-only capabilities with --dev, wire phpstan.neon, and keep multipart staging open in composable workspaces ([#877](https://github.com/getmilpa/app-runtime/issues/877)) ([79a3a1b](https://github.com/getmilpa/app-runtime/commit/79a3a1b3b36fbe25aa4a53eb8f11f96b618d8b96))
+* **capabilities:** register Wave 2 opt-in capabilities on the offline floor ([#879](https://github.com/getmilpa/app-runtime/issues/879)) ([de515b4](https://github.com/getmilpa/app-runtime/commit/de515b4115a6de58403a72ae687cc2b57814beef))
+
 ## [0.233.0](https://github.com/getmilpa/app-runtime/compare/v0.232.0...v0.233.0) (2026-12-15)
 
 
