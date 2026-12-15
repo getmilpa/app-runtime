@@ -259,7 +259,7 @@ final class APauseTheHouseContinuesIsNotAnEndTest extends TestCase
     }
 
     /** A window so small that what a leg reads fills it within two calls: before the epilogue's budget runs out. */
-    private const SMALL = 3000;
+    private const SMALL = 4500;
 
     /**
      * One invocation of `agent`, with the real loop built anew for each leg. Its model calls a tool that changes
@@ -297,7 +297,7 @@ final class APauseTheHouseContinuesIsNotAnEndTest extends TestCase
                 ExercisedTaller::promoted($this->sessions, self::SESSION, ExercisedTaller::RUNS);
             }
 
-            return $windows === [] ? 'Recorded result' : str_repeat('lorem ipsum ', 400);
+            return $windows === [] ? 'Recorded result' : str_repeat('lorem ipsum ', 600);
         });
         $ops = new PauseFixtureOperations($this->container);
         $ops->model = $llm;
