@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.235.1](https://github.com/getmilpa/app-runtime/compare/v0.235.0...v0.235.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **trial:** refuse promoting unfinished .milpa-part staging files ([#882](https://github.com/getmilpa/app-runtime/issues/882)) ([9316b31](https://github.com/getmilpa/app-runtime/commit/9316b311694c2fdcb82a10bceef8a1b9ea3a3c3a))
+
 ## [0.235.0](https://github.com/getmilpa/app-runtime/compare/v0.234.0...v0.235.0) (2026-12-15)
 
 
