@@ -313,6 +313,106 @@ final class Capabilities
     }
 
     /**
+     * Known dev-only opt-in capabilities installed with `composer require --dev` so production
+     * (`--no-dev`) deployments add zero kilobytes (greenhouse decisions/0649, evidence/1297).
+     *
+     * @return list<string>
+     */
+    public static function knownDevOnly(): array
+    {
+        return [
+            'milpa/phpstan-rules',
+            'milpa/testing',
+        ];
+    }
+
+    /**
+     * Whether `$package` belongs in `require-dev` rather than production `require`.
+     *
+     * @param array<string, mixed>|null $index
+     */
+    public static function isDevOnly(string $package, ?array $index = null): bool
+    {
+        if (($index['capabilities'][$package]['dev'] ?? false) === true) {
+            return true;
+        }
+
+        return \in_array($package, self::knownDevOnly(), true);
+    }
+
+    /**
+     * PHPStan extension NEON paths a capability contributes (relative to app root, under `vendor/`).
+     *
+     * @param array<string, mixed> $manifest
+     *
+     * @return list<string>
+     */
+    public static function phpstanExtensionsFor(string $package, array $manifest): array
+    {
+        $declared = \is_array($manifest['phpstan_extensions'] ?? null)
+            ? $manifest['phpstan_extensions']
+            : ($package === 'milpa/phpstan-rules' ? ['vendor/milpa/phpstan-rules/extension.neon'] : []);
+
+        $valid = [];
+        foreach ($declared as $path) {
+            if (!\is_string($path)) {
+                continue;
+            }
+            $path = ltrim(trim($path), './');
+            if ($path === '' || str_contains($path, '..') || !str_starts_with($path, 'vendor/') || !str_ends_with($path, '.neon')) {
+                continue;
+            }
+            $valid[] = $path;
+        }
+
+        return array_values(array_unique($valid));
+    }
+
+    /**
+     * Idempotently includes static-analysis NEON extensions in the app's `phpstan.neon` when that file exists.
+     *
+     * Never invents `phpstan.neon` when the house does not carry one, and never duplicates an entry already included.
+     *
+     * @param list<string> $extensions relative `vendor/.../*.neon` paths
+     *
+     * @return list<string> the extensions newly written
+     */
+    public static function registerPhpstanExtensions(string $root, array $extensions): array
+    {
+        if ($extensions === []) {
+            return [];
+        }
+
+        $file = rtrim($root, '/') . '/phpstan.neon';
+        if (!is_file($file)) {
+            return [];
+        }
+
+        $src = (string) file_get_contents($file);
+        $toAdd = [];
+        foreach ($extensions as $ext) {
+            if (!str_contains($src, $ext)) {
+                $toAdd[] = $ext;
+            }
+        }
+        if ($toAdd === []) {
+            return [];
+        }
+
+        $lines = implode('', array_map(static fn (string $ext): string => "    - {$ext}\n", $toAdd));
+        if (preg_match('/^includes:[ \t]*\r?\n/m', $src, $match, \PREG_OFFSET_CAPTURE) === 1) {
+            $pos = $match[0][1] + \strlen($match[0][0]);
+            $updated = substr($src, 0, $pos) . $lines . substr($src, $pos);
+        } else {
+            $updated = "includes:\n{$lines}\n" . $src;
+        }
+
+        file_put_contents($file, $updated);
+
+        return $toAdd;
+    }
+
+    /**
      * Widens the caret Composer just wrote for a FIRST-PARTY package into the family's own form.
      *
      * `^0.3.1` becomes `>=0.3.1 <1.0` — the same shape `milpa/framework` uses for every dependency it
@@ -342,11 +442,22 @@ final class Capabilities
         $raw = is_file($path) ? (string) file_get_contents($path) : '';
         $manifest = json_decode($raw, true);
 
-        if (!\is_array($manifest) || !\is_array($manifest['require'] ?? null)) {
+        if (!\is_array($manifest)) {
             return null;
         }
 
-        $current = $manifest['require'][$package] ?? null;
+        $section = null;
+        foreach (['require', 'require-dev'] as $candidate) {
+            if (\is_array($manifest[$candidate] ?? null) && \array_key_exists($package, $manifest[$candidate])) {
+                $section = $candidate;
+                break;
+            }
+        }
+        if ($section === null) {
+            return null;
+        }
+
+        $current = $manifest[$section][$package] ?? null;
 
         // ONLY A CARET ON A 0.x, which is the one Composer writes and the only one that is a minor
         // ceiling. A range somebody chose on purpose is left exactly as they chose it.
@@ -355,7 +466,7 @@ final class Capabilities
         }
 
         $widened = '>=' . substr($current, 1) . ' <1.0';
-        $manifest['require'][$package] = $widened;
+        $manifest[$section][$package] = $widened;
         $encoded = json_encode($manifest, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE);
 
         if ($encoded === false || file_put_contents($path, $encoded . "\n") === false) {
@@ -456,7 +567,7 @@ final class Capabilities
      *                      manifest is identity's and config/app.php does not declare it yet, or
      *                      `passkey.origins` when it declares the id without them (a house from before 0.201)
      */
-    public static function unwired(string $root, array $manifest): array
+    public static function unwired(string $root, array $manifest, ?string $package = null): array
     {
         $root = rtrim($root, '/');
         $missing = [];
@@ -473,6 +584,16 @@ final class Capabilities
             foreach ($classes as $class) {
                 if (!self::names($src, $class)) {
                     $missing[] = $class;
+                }
+            }
+        }
+
+        $phpstanFile = $root . '/phpstan.neon';
+        if ($package !== null && is_file($phpstanFile)) {
+            $neon = (string) file_get_contents($phpstanFile);
+            foreach (self::phpstanExtensionsFor($package, $manifest) as $ext) {
+                if (!str_contains($neon, $ext)) {
+                    $missing[] = $ext;
                 }
             }
         }
@@ -1307,7 +1428,7 @@ final class Capabilities
             // It never runs composer: that is the part that was already true.
             $manifest = self::declaredBy($vendor)[$puesta['package']] ?? [];
             if ($dryRun) {
-                $pending = self::unwired($root ?? self::raizDeLaApp(), $manifest);
+                $pending = self::unwired($root ?? self::raizDeLaApp(), $manifest, (string) $puesta['package']);
 
                 return $pending === []
                     ? ['ok' => true, 'capability' => $puesta['package'], 'hint' => 'already installed and declared — nothing to do']
@@ -1335,8 +1456,9 @@ final class Capabilities
                     + ['hint' => 'it is installed; declaring it would leave this house unable to boot, so nothing was declared'];
             }
             [$registered, $pluginsDeclared, $relyingParty, $requiredWired] = $wrote + [[], [], null, []];
+            $phpstanWired = self::registerPhpstanExtensions($root, self::phpstanExtensionsFor((string) $puesta['package'], $manifest));
             $doorWired = $relyingParty !== null || self::wiresTheDoor($requiredWired);
-            if ($registered === [] && $pluginsDeclared === [] && $relyingParty === null && $requiredWired === []) {
+            if ($registered === [] && $pluginsDeclared === [] && $relyingParty === null && $requiredWired === [] && $phpstanWired === []) {
                 $done = ['ok' => true, 'capability' => $puesta['package'], 'hint' => 'already installed and declared — nothing to do'];
 
                 return $requirements['not_wired'] === [] ? $done : $done + ['not_wired' => $requirements['not_wired']];
@@ -1355,6 +1477,9 @@ final class Capabilities
                     ? 'it was installed but not declared — the passkey door is declared now: run `' . self::cli() . 'serve` and open the first_passkey invitation a signed enable prints (`' . self::cli() . 'identity:invite --sign` mints another)'
                     : 'it was installed but not declared — declared now; run `' . self::cli() . 'list` to see its operations'),
             ] + $boot['said'];
+            if ($phpstanWired !== []) {
+                $wired['phpstan_extensions_wired'] = $phpstanWired;
+            }
             if ($relyingParty !== null) {
                 $wired['relying_party'] = $relyingParty;
             }
@@ -1394,7 +1519,9 @@ final class Capabilities
         // al volver gobernada la del catálogo esta línea se volvió recursiva —`capabilities:enable`
         // ejecutándose a sí misma— hasta que la suite lo cazó. Se arma aquí, del nombre del paquete
         // que ya se resolvió, en vez de heredarse de una entrada que existe para mostrarse.
-        $comando = 'composer require ' . (string) $objetivo['package'];
+        $comando = 'composer require '
+            . (self::isDevOnly((string) $objetivo['package'], $index) ? '--dev ' : '')
+            . (string) $objetivo['package'];
 
         // DRY-RUN SALE AQUÍ y no en la operación, para que la línea que se enseña sea LA MISMA que se
         // ejecutaría. Armarla aparte permitiría que el texto dijera una cosa y el código hiciera otra,
@@ -1485,7 +1612,7 @@ final class Capabilities
         // pasó de 0.19 a 0.23 en un día— así que instalar una capacidad dejaba a la casa fuera de
         // todos sus minors siguientes, en silencio y sin que nada fallara: composer simplemente ya no
         // ofrece la combinación (greenhouse decisions/0252).
-        $ensanchado = self::widenFirstPartyPin((string) $objetivo['package']);
+        $ensanchado = self::widenFirstPartyPin((string) $objetivo['package'], $root);
 
         $llego = self::unlocksOf((string) $objetivo['package'], $vendorAfter);
         $delivered0 = self::declaredBy($vendorAfter)[(string) $objetivo['package']] ?? null;
@@ -1565,6 +1692,7 @@ final class Capabilities
             ] + $boot['said'];
         }
         [$registered, $pluginsDeclared, $arrived, $identityArrived, $relyingParty, $requiredWired] = $wrote + [[], [], [], false, null, []];
+        $phpstanWired = self::registerPhpstanExtensions($root, self::phpstanExtensionsFor((string) $objetivo['package'], $delivered0));
         $doorWired = $deliveredId === 'identity' || $identityArrived || self::wiresTheDoor($requiredWired);
         $okOut = [
             'ok' => true,
@@ -1604,6 +1732,9 @@ final class Capabilities
         }
         if ($requiredWired !== []) {
             $okOut['wired_with_it'] = $requiredWired;
+        }
+        if ($phpstanWired !== []) {
+            $okOut['phpstan_extensions_wired'] = $phpstanWired;
         }
         if ($requirements['not_wired'] !== []) {
             $okOut['not_wired'] = $requirements['not_wired'];

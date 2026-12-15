@@ -184,6 +184,58 @@ final class TrialAwareRegistryTest extends TestCase
         self::assertSame(['implement', 'sandbox_promote', 'source_read'], array_column($offer->getToolSummaries(), 'name'));
     }
 
+    /**
+     * Inside an explicit composable workspace (`workspace="new"` / `workspace="w..."`), staging a multipart
+     * chunk keeps the `.milpa-part` inside that same open trial: the runtime MUST NOT lock the tool catalogue
+     * to `sandbox_promote` or force early promotion of an incomplete `.milpa-part` file (greenhouse evidence/1297).
+     */
+    public function testStagedMultipartPartInsideExplicitComposableWorkspaceDoesNotLockOfferToPromote(): void
+    {
+        $root = $this->root();
+        $sessions = new SessionStore(new InMemoryEventStore());
+        $sessions->start('s-1', 'goal', AutonomyMode::Ask);
+        $inner = new ToolRegistry(new NullLogger());
+        $inner->register('implement', 'stages a part', ['type' => 'object'], static fn (): array => ['unexpected' => true]);
+        $inner->register('sandbox_promote', 'promotes a trial', ['type' => 'object'], static fn (): array => ['ok' => true]);
+        $inner->register('source_read', 'reads source', ['type' => 'object'], static fn (): array => ['ok' => true]);
+        $implement = new Operation(
+            name: 'implement',
+            description: 'stages a part',
+            handler: static fn (): array => ['unexpected' => true],
+            mutating: true,
+            effects: new EffectProfile(
+                mutation: Mutation::Persistent,
+                externality: Externality::None,
+                reversibility: Reversibility::Compensatable,
+                authority: Authority::WriteAsUser,
+                subject: Subject::Executable,
+            ),
+        );
+        $promote = new Operation(
+            name: 'sandbox:promote',
+            description: 'promotes a trial',
+            handler: static fn (): array => ['unexpected' => true],
+            mutating: true,
+        );
+        $router = new TrialRouter(
+            $root,
+            new TrialRunner(bwrap: $this->fakeExecBwrap()),
+            dirname(__DIR__) . '/Fixtures/trial-staged-part-runner.php',
+        );
+        $door = new TrialAwareRegistry($inner, $router, [$implement, $promote], $sessions, 's-1');
+        $offer = new ConsentBridge($door);
+
+        $part = $door->call('implement', ['plugin' => 'Owned', 'class' => 'TodoItemRenderer', 'mode' => 'start', 'workspace' => 'new']);
+        self::assertTrue($part->success, (string) $part->error);
+        self::assertSame(['src/Plugins/Owned/Services/TodoItemRenderer.php.milpa-part' => 'added'], $part->data['changed']);
+        self::assertSame(
+            ['implement', 'sandbox_promote', 'source_read'],
+            array_column($offer->getToolSummaries(), 'name'),
+            'explicit composable workspace stays open for append/finish without forcing sandbox:promote',
+        );
+        self::assertStringContainsString('do NOT call sandbox:promote until mode=finish', (string) $part->data['note']);
+    }
+
     /** @return iterable<string, array{string}> */
     public static function multipartContinuationModes(): iterable
     {
