@@ -751,4 +751,121 @@ final class CapabilitiesTest extends TestCase
         self::assertIsString($answer['source']);
         self::assertIsBool($answer['complete']);
     }
+
+    /**
+     * Dev-only capabilities (`milpa/testing`, `milpa/phpstan-rules`, or any index entry marking `"dev": true`)
+     * install with `composer require --dev` so production `--no-dev` builds stay zero-cost (greenhouse evidence/1297).
+     */
+    public function testDevOnlyCapabilitiesUseComposerRequireDevAndWidenRequireDevPin(): void
+    {
+        $v = $this->vendorCon([]);
+        $dry = Capabilities::install('testing', $v, dryRun: true);
+        self::assertTrue($dry['ok']);
+        self::assertSame('composer require --dev milpa/testing', $dry['command']);
+
+        $dryRules = Capabilities::install('phpstan-rules', $v, dryRun: true);
+        self::assertTrue($dryRules['ok']);
+        self::assertSame('composer require --dev milpa/phpstan-rules', $dryRules['command']);
+
+        $index = [
+            'derived_at' => '2026-12-15',
+            'capabilities' => [
+                'acme/dev-checker' => [
+                    'id' => 'dev-checker',
+                    'title' => 'Dev checker',
+                    'unlocks' => [],
+                    'version' => '0.1.0',
+                    'dev' => true,
+                ],
+            ],
+        ];
+        $dryThirdParty = Capabilities::install('dev-checker', $v, dryRun: true, index: $index);
+        self::assertTrue($dryThirdParty['ok']);
+        self::assertSame('composer require --dev acme/dev-checker', $dryThirdParty['command']);
+
+        $root = sys_get_temp_dir() . '/milpa-cap-devpin-' . bin2hex(random_bytes(4));
+        mkdir($root, 0o775, true);
+        $this->extras[] = $root;
+        file_put_contents($root . '/composer.json', (string) json_encode([
+            'require' => ['php' => '>=8.3'],
+            'require-dev' => ['milpa/testing' => '^0.1.0'],
+        ], \JSON_PRETTY_PRINT));
+
+        $widen = new \ReflectionMethod(Capabilities::class, 'widenFirstPartyPin');
+        self::assertSame('>=0.1.0 <1.0', $widen->invoke(null, 'milpa/testing', $root));
+
+        /** @var array{'require-dev': array<string, string>} $after */
+        $after = json_decode((string) file_get_contents($root . '/composer.json'), true);
+        self::assertSame('>=0.1.0 <1.0', $after['require-dev']['milpa/testing']);
+    }
+
+    /**
+     * Enabling `milpa/phpstan-rules` wires `vendor/milpa/phpstan-rules/extension.neon` into `phpstan.neon`
+     * idempotently when `phpstan.neon` exists, and never invents the file or accepts unsafe paths.
+     */
+    public function testPhpstanExtensionWiringIsIdempotentAndFailClosed(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-cap-neon-' . bin2hex(random_bytes(4));
+        mkdir($root, 0o775, true);
+        $this->extras[] = $root;
+
+        // No phpstan.neon on disk: never invented.
+        self::assertSame([], Capabilities::registerPhpstanExtensions($root, ['vendor/milpa/phpstan-rules/extension.neon']));
+        self::assertFileDoesNotExist($root . '/phpstan.neon');
+
+        // Without existing includes: prepends includes block cleanly.
+        file_put_contents($root . '/phpstan.neon', "parameters:\n    level: 6\n");
+        $wired = Capabilities::registerPhpstanExtensions($root, ['vendor/milpa/phpstan-rules/extension.neon']);
+        self::assertSame(['vendor/milpa/phpstan-rules/extension.neon'], $wired);
+        self::assertSame(
+            "includes:\n    - vendor/milpa/phpstan-rules/extension.neon\n\nparameters:\n    level: 6\n",
+            file_get_contents($root . '/phpstan.neon'),
+        );
+
+        // Idempotent second call writes nothing.
+        self::assertSame([], Capabilities::registerPhpstanExtensions($root, ['vendor/milpa/phpstan-rules/extension.neon']));
+
+        // Unsafe manifest paths are ignored fail-closed.
+        self::assertSame(
+            ['vendor/acme/rules/ext.neon'],
+            Capabilities::phpstanExtensionsFor('acme/rules', [
+                'phpstan_extensions' => [
+                    '../escape.neon',
+                    '/etc/passwd',
+                    'vendor/acme/rules/not-neon.php',
+                    'vendor/acme/rules/ext.neon',
+                ],
+            ]),
+        );
+
+        // Existing includes block gets appended inside includes:.
+        $added = Capabilities::registerPhpstanExtensions($root, ['vendor/acme/rules/ext.neon']);
+        self::assertSame(['vendor/acme/rules/ext.neon'], $added);
+        self::assertStringContainsString("includes:\n    - vendor/acme/rules/ext.neon\n    - vendor/milpa/phpstan-rules/extension.neon\n", (string) file_get_contents($root . '/phpstan.neon'));
+
+        // End-to-end install wiring for milpa/phpstan-rules.
+        $vBefore = $this->vendorCon([]);
+        $vAfter = $this->otroVendorCon([$this->paquete('milpa/phpstan-rules', 'phpstan-rules', 'static-analysis.rules')]);
+        $root2 = sys_get_temp_dir() . '/milpa-cap-neon2-' . bin2hex(random_bytes(4));
+        mkdir($root2, 0o775, true);
+        $this->extras[] = $root2;
+        file_put_contents($root2 . '/phpstan.neon', "parameters:\n    level: 8\n");
+
+        $ran = null;
+        $out = Capabilities::install(
+            'phpstan-rules',
+            vendor: $vBefore,
+            runner: static function (string $cmd) use (&$ran): array {
+                $ran = $cmd;
+
+                return [0, ['ok']];
+            },
+            vendorAfter: $vAfter,
+            root: $root2,
+        );
+        self::assertTrue($out['ok']);
+        self::assertSame('composer require --dev milpa/phpstan-rules', $ran);
+        self::assertSame(['vendor/milpa/phpstan-rules/extension.neon'], $out['phpstan_extensions_wired'] ?? null);
+        self::assertStringContainsString('vendor/milpa/phpstan-rules/extension.neon', (string) file_get_contents($root2 . '/phpstan.neon'));
+    }
 }

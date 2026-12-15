@@ -487,28 +487,40 @@ final class TrialAwareRegistry extends ToolRegistry
 
             return ToolResult::success($data, 'ran inside open trial workspace; pending changes remain unpromoted', $meta);
         }
-        if ($operation->name === 'implement' && in_array($args['mode'] ?? null, ['start', 'append', 'amend', 'reset'], true)
-            && is_string($run->output['file'] ?? null) && is_string($run->output['staging'] ?? null)
+        $isMultipartStage = $operation->name === 'implement'
+            && in_array($args['mode'] ?? null, ['start', 'append', 'amend', 'reset'], true)
+            && is_string($run->output['file'] ?? null)
+            && is_string($run->output['staging'] ?? null)
             && $run->output['staging'] === $run->output['file'] . '.milpa-part'
-            && array_keys($changed) === [$run->output['staging']]) {
+            && array_keys($changed) === [$run->output['staging']];
+        if ($isMultipartStage && !$explicitWorkspace) {
             $this->pendingMultipartPromotion = $ws;
         }
         $data['note'] = $explicitWorkspace
-            ? sprintf(
-                'This ran inside open trial workspace "%s" and is NOT applied to the app yet. '
-                . 'Keep passing workspace="%s" on follow-up authoring, registration, and test calls for this plugin, '
-                . 'then call sandbox:promote with {"workspace":"%s"} ONCE when the whole slice is tested and ready.',
-                $ws,
-                $ws,
-                $ws,
-            )
+            ? ($isMultipartStage
+                ? sprintf(
+                    'The accepted part is staged inside open trial workspace "%s" (%s). '
+                    . 'Continue directly with implement (mode=append, mode=amend, or mode=finish) passing workspace="%s" — '
+                    . 'do NOT call sandbox:promote until mode=finish verifies the complete PHP class.',
+                    $ws,
+                    (string) $run->output['staging'],
+                    $ws,
+                )
+                : sprintf(
+                    'This ran inside open trial workspace "%s" and is NOT applied to the app yet. '
+                    . 'Keep passing workspace="%s" on follow-up authoring, registration, and test calls for this plugin, '
+                    . 'then call sandbox:promote with {"workspace":"%s"} ONCE when the whole slice is tested and ready.',
+                    $ws,
+                    $ws,
+                    $ws,
+                ))
             : sprintf(
                 'This ran in a disposable TRIAL and is NOT applied to the app yet. To apply the change, '
                 . 'call sandbox:promote with {"workspace":"%s"}. To throw it away, call sandbox:discard.',
                 $ws,
             );
 
-        $partial = self::partialTrialNote($executionName, $executionInput, $run->output, $run->report);
+        $partial = $explicitWorkspace ? null : self::partialTrialNote($executionName, $executionInput, $run->output, $run->report);
         // THE HOUSE APPLIES THE VERIFIED TRIAL OF AN OPERATION A PERSON ADMITTED (greenhouse decisions/0586). It says
         // so here and the leg's loop plays the promotion next, through the governed door. The call is no longer the
         // model's to make, so it is not handed one to copy; the trial is still named. A trial that did not verify is
@@ -681,7 +693,9 @@ final class TrialAwareRegistry extends ToolRegistry
             }
             $tool = $event->payload['tool'] ?? null;
             $arguments = is_array($event->payload['arguments'] ?? null) ? $event->payload['arguments'] : [];
-            if ($tool === 'implement' && in_array($arguments['mode'] ?? null, ['start', 'append', 'amend', 'reset'], true)
+            $hasExplicitWorkspace = is_string($arguments['workspace'] ?? null) && trim($arguments['workspace']) !== '';
+            if (!$hasExplicitWorkspace
+                && $tool === 'implement' && in_array($arguments['mode'] ?? null, ['start', 'append', 'amend', 'reset'], true)
                 && ($result['ran_in_trial'] ?? null) === true && ($result['applied'] ?? null) === false
                 && ($result['to_apply']['operation'] ?? null) === 'sandbox:promote'
                 && is_string($result['to_apply']['arguments']['workspace'] ?? null)
