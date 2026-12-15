@@ -543,6 +543,21 @@ final class TrialOperations implements CommandProvider
             return ['ok' => false, 'error' => 'a trial never carries what no copy of the house carries — ' . implode(', ', array_map(static fn (string $rel): string => "«{$rel}»", $carried))
                 . ' is the house\'s own, written by the house and never by a rehearsal; nothing was promoted'];
         }
+        // UNFINISHED MULTIPART STAGING NEVER LANDS ALONGSIDE REAL FILES (greenhouse evidence/1297, Big One v3).
+        // A standalone single-file `.milpa-part` trial remains valid for non-composable multipart handoffs,
+        // and deleting a `.milpa-part` during `mode=finish` cleans up the house; only an added/modified
+        // `.milpa-part` mixed with real files is refused fail-closed.
+        $staging = [];
+        foreach ($diff as $rel => $entry) {
+            if ($entry['status'] !== 'deleted' && str_ends_with(strtolower($rel), '.milpa-part')) {
+                $staging[] = $rel;
+            }
+        }
+        if ($staging !== [] && \count($staging) < \count($diff)) {
+            return ['ok' => false, 'error' => 'a mixed trial never promotes unfinished multipart staging files — '
+                . implode(', ', array_map(static fn (string $rel): string => "«{$rel}»", $staging))
+                . '; finish the multipart write with implement mode=finish (or discard it with mode=reset) before promoting; nothing was promoted'];
+        }
 
         // NO MERGE OF WHAT ACTUALLY COLLIDES (greenhouse decisions/0467, refining 0068). A moved keyed
         // declaration store is judged per key: the keys this trial touched merge into the house when the

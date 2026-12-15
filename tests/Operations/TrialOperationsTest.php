@@ -193,6 +193,22 @@ final class TrialOperationsTest extends TestCase
         self::assertSame('w1', $hechos[0]->payload['workspace']);
     }
 
+    public function testPromoteRefusesUnfinishedMilpaPartStagingFiles(): void
+    {
+        $root = $this->root();
+        $almacen = new SessionStore(new InMemoryEventStore());
+        $ws = TrialWorkspace::materialize($root, 'wpart', $this->stub());
+        file_put_contents($ws->copy . '/src/New.php', "<?php // ok\n");
+        file_put_contents($ws->copy . '/src/New.php.milpa-part', "<?php // partial\n");
+
+        $r = $this->invoke($root, $almacen, 'sandbox:promote', ['workspace' => 'wpart']);
+
+        self::assertFalse($r['ok']);
+        self::assertStringContainsString('.milpa-part', (string) ($r['error'] ?? ''));
+        self::assertFileDoesNotExist($root . '/src/New.php');
+        self::assertFileDoesNotExist($root . '/src/New.php.milpa-part');
+    }
+
     /** @param array<string, mixed> $input @return array<string, mixed> */
     private function invoke(string $root, SessionStore $almacen, string $name, array $input): array
     {
