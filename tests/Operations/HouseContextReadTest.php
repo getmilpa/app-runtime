@@ -72,6 +72,7 @@ final class HouseContextReadTest extends TestCase
         'readings',
         'http',
         'tooling',
+        'proposals',
         'conventions',
     ];
 

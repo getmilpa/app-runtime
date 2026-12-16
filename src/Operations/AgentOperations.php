@@ -585,6 +585,7 @@ class AgentOperations implements CommandProvider
                         'readings' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Names of registered HouseReadings, empty when none'],
                         'http' => ['type' => 'object', 'description' => 'Whether config/http.php exists and declares global middleware'],
                         'tooling' => ['type' => 'object', 'description' => 'Presence of phpstan.neon and phpunit.xml configuration files'],
+                        'proposals' => ['type' => 'object', 'description' => 'Counts and recent open/resolved architectural proposals raised via proposal:raise'],
                         'conventions' => ['type' => 'object', 'description' => 'The layout the generators write to: plugins, entities, controllers, config'],
                         'error' => ['type' => 'string'],
                     ],
@@ -1733,6 +1734,9 @@ class AgentOperations implements CommandProvider
             if ($provides !== []) {
                 $row['provides'] = $provides;
             }
+            if ($meta->aliases !== []) {
+                $row['aliases'] = $meta->aliases;
+            }
             $plugins[] = $row;
         }
 
@@ -1797,6 +1801,7 @@ class AgentOperations implements CommandProvider
                 'phpstan' => is_file($root . '/phpstan.neon') || is_file($root . '/phpstan.neon.dist'),
                 'phpunit' => is_file($root . '/phpunit.xml') || is_file($root . '/phpunit.xml.dist'),
             ],
+            'proposals' => (new \Milpa\AppRuntime\Proposals\ProposalStore($root))->summary(),
             'conventions' => [
                 'plugins' => 'src/Plugins/<Name>/<Name>.php',
                 'entities' => 'src/Plugins/<Name>/Entities',

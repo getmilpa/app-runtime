@@ -1542,6 +1542,14 @@ final class Application
                 }
             }
         }
+        $proposalSummary = (new \Milpa\AppRuntime\Proposals\ProposalStore($this->root))->summary();
+        if ($proposalSummary['open'] > 0) {
+            $doctorWarnings[] = \sprintf(
+                '%d open agent proposal(s) awaiting human review — run: %sproposals:list',
+                $proposalSummary['open'],
+                Capabilities::cli(),
+            );
+        }
         if ($doctorWarnings !== []) {
             foreach ($doctorWarnings as $warning) {
                 $this->line('  ! ' . $warning);

@@ -728,8 +728,8 @@ final class StandingOperations implements CommandProvider
             return "{$operation} requires the signature that names WHO decides; re-run with --sign";
         }
         $signed = $granted->authorization->arguments;
-        ksort($signed);
-        ksort($arguments);
+        ksort($signed, \SORT_STRING);
+        ksort($arguments, \SORT_STRING);
         if ($granted->authorization->operation !== $operation || $signed !== $arguments) {
             return "the granted signature does not cover THIS {$operation}";
         }

@@ -30,6 +30,8 @@ use Milpa\Live\ValueObjects\RenderTarget;
  *
  * It is an app-runtime seam, not a milpa/live contract change: the interface stays as it is, and the
  * page controller depends on {@see ComponentRendererInterface} — this, a plain renderer, or a future one.
+ *
+ * @deprecated Since 0.238.0 (greenhouse decisions/0650): superseded by {@see RegisteredHtmlRenderer}.
  */
 final class DispatchingHtmlRenderer implements ComponentRendererInterface
 {
