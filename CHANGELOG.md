@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.239.0](https://github.com/getmilpa/app-runtime/compare/v0.238.0...v0.239.0) (2026-12-16)
+
+
+### Features
+
+* add ComponentWords v2, SafeThemeMorph operations, and Dynamic UI v2 primitives wiring ([#891](https://github.com/getmilpa/app-runtime/issues/891)) ([1b18d40](https://github.com/getmilpa/app-runtime/commit/1b18d40a7df8e3ad2796df018ab5025d0db71015))
+
 ## [0.238.0](https://github.com/getmilpa/app-runtime/compare/v0.237.0...v0.238.0) (2026-12-16)
 
 
