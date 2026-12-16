@@ -344,6 +344,204 @@ final class DynamicUiV2Test extends TestCase
         self::assertSame('light', ThemeStore::forRoot($root)->current()->mode);
     }
 
+    public function testCoversGraphDepthBudgetThemeStoreEdgeCasesAndWordValidationPaths(): void
+    {
+        // 1. RenderBudget depth, node cap, and counter.
+        $budget = new RenderBudget(maxDepth: 2, maxNodes: 2);
+        $budget->enter(1);
+        $budget->enter(2);
+        self::assertSame(2, $budget->count());
+        try {
+            $budget->enter(3, 'deep');
+            self::fail('Expected maxDepth failure.');
+        } catch (\Milpa\AppRuntime\Web\InvalidScreenTree $e) {
+            self::assertStringContainsString('maximum nesting depth', $e->getMessage());
+        }
+        try {
+            $budget->enter(1, 'wide');
+            self::fail('Expected maxNodes failure.');
+        } catch (\Milpa\AppRuntime\Web\InvalidScreenTree $e) {
+            self::assertStringContainsString('maximum expanded node budget', $e->getMessage());
+        }
+
+        // 2. ComponentWordGraph transitive 3-node cycle witness & MAX_DEPTH overflow.
+        $threeCycle = [
+            'w1' => ['composition' => ['type' => 'stack', 'props' => ['children' => [['type' => 'w2', 'props' => []]]]]],
+            'w2' => ['composition' => ['type' => 'stack', 'props' => ['children' => [['type' => 'w3', 'props' => []]]]]],
+            'w3' => ['composition' => ['type' => 'stack', 'props' => ['children' => [['type' => 'w1', 'props' => []]]]]],
+        ];
+        try {
+            ComponentWordGraph::assertAcyclicAndBounded($threeCycle);
+            self::fail('Expected 3-node cycle refusal.');
+        } catch (\Milpa\AppRuntime\Web\InvalidScreenTree $e) {
+            self::assertStringContainsString('->', $e->getMessage());
+        }
+
+        $deepWords = ['d0' => ['composition' => ['type' => 'badge', 'props' => ['label' => 'x']]]];
+        for ($i = 1; $i <= 17; $i++) {
+            $deepWords['d' . $i] = [
+                'composition' => ['type' => 'stack', 'props' => ['children' => [['type' => 'd' . ($i - 1), 'props' => []]]]],
+            ];
+        }
+        try {
+            ComponentWordGraph::assertAcyclicAndBounded($deepWords);
+            self::fail('Expected MAX_DEPTH refusal.');
+        } catch (\Milpa\AppRuntime\Web\InvalidScreenTree $e) {
+            self::assertStringContainsString('exceeding maximum depth', $e->getMessage());
+        }
+        self::assertContains('d2', ComponentWordGraph::dependentsOf('d0', array_slice($deepWords, 0, 3, true)));
+
+        // 3. ThemeStore edge cases: summary, reset when absent, empty/corrupt file fallback, ui:theme:get.
+        $root = $this->house();
+        $store = ThemeStore::forRoot($root);
+        self::assertFalse($store->reset());
+        self::assertFalse($store->summary()['customized']);
+        mkdir($root . '/config', 0o755, true);
+        file_put_contents($root . '/config/theme.json', '');
+        self::assertSame('dark', $store->current()->mode);
+        file_put_contents($root . '/config/theme.json', '{invalid-json');
+        self::assertSame('dark', $store->current()->mode);
+        unlink($root . '/config/theme.json');
+
+        $session = $this->session($root);
+        $got = $this->call($session, 'ui:theme:get', []);
+        self::assertTrue($got['ok']);
+        self::assertFalse($got['customized']);
+        self::assertArrayHasKey('tuiPalette', $got);
+
+        // 4. ComponentWords validation edge cases: root visibleWhen, bad bindings/formatters/enums/defaults, raw $bind, usedBy.
+        $invalidWords = [
+            [
+                'name' => 'bad-root-vis',
+                'summary' => 'Invalid root visibleWhen.',
+                'inputs' => ['a' => ['type' => 'string']],
+                'composition' => ['type' => 'badge', 'visibleWhen' => ['isEmpty' => ''], 'props' => ['label' => '$a']],
+            ],
+            [
+                'name' => 'bad-enum-empty',
+                'summary' => 'Empty enum.',
+                'inputs' => ['a' => ['type' => 'string', 'enum' => []]],
+                'composition' => ['type' => 'badge', 'props' => ['label' => '$a']],
+            ],
+            [
+                'name' => 'bad-enum-type',
+                'summary' => 'Wrong enum type.',
+                'inputs' => ['a' => ['type' => 'integer', 'enum' => ['str']]],
+                'composition' => ['type' => 'badge', 'props' => ['label' => '$a']],
+            ],
+            [
+                'name' => 'bad-default-type',
+                'summary' => 'Wrong default type.',
+                'inputs' => ['a' => ['type' => 'integer', 'default' => 'nope']],
+                'composition' => ['type' => 'badge', 'props' => ['label' => '$a']],
+            ],
+            [
+                'name' => 'bad-default-enum',
+                'summary' => 'Default outside enum.',
+                'inputs' => ['a' => ['type' => 'string', 'enum' => ['x'], 'default' => 'y']],
+                'composition' => ['type' => 'badge', 'props' => ['label' => '$a']],
+            ],
+            [
+                'name' => 'bad-bind-id',
+                'summary' => 'Bad bind name.',
+                'inputs' => ['a' => ['type' => 'string']],
+                'composition' => ['type' => 'badge', 'props' => ['label' => ['$bind' => '123-bad']]],
+            ],
+            [
+                'name' => 'bad-bind-key',
+                'summary' => 'Unknown bind prop.',
+                'inputs' => ['a' => ['type' => 'string']],
+                'composition' => ['type' => 'badge', 'props' => ['label' => ['$bind' => 'a', 'extra' => 1]]],
+            ],
+            [
+                'name' => 'bad-bind-fmt',
+                'summary' => 'Unknown formatter.',
+                'inputs' => ['a' => ['type' => 'string']],
+                'composition' => ['type' => 'badge', 'props' => ['label' => ['$bind' => 'a', 'format' => 'eval']]],
+            ],
+            [
+                'name' => 'bad-bind-opts',
+                'summary' => 'Options not object.',
+                'inputs' => ['a' => ['type' => 'string']],
+                'composition' => ['type' => 'badge', 'props' => ['label' => ['$bind' => 'a', 'format' => 'upper', 'options' => ['list']]]],
+            ],
+            [
+                'name' => 'bad-vis-pred',
+                'summary' => 'Invalid predicate.',
+                'inputs' => ['a' => ['type' => 'string']],
+                'composition' => [
+                    'type' => 'stack',
+                    'props' => [
+                        'children' => [
+                            ['type' => 'badge', 'visibleWhen' => ['eval' => ['x']], 'props' => ['label' => '$a']],
+                        ],
+                    ],
+                ],
+            ],
+            [
+                'name' => 'bad-vis-shape',
+                'summary' => 'Non-object predicate.',
+                'inputs' => ['a' => ['type' => 'string']],
+                'composition' => [
+                    'type' => 'stack',
+                    'props' => [
+                        'children' => [
+                            ['type' => 'badge', 'visibleWhen' => ['not-assoc'], 'props' => ['label' => '$a']],
+                        ],
+                    ],
+                ],
+            ],
+            [
+                'name' => 'bad-bind-array-prop',
+                'summary' => 'Scalar bind into array prop.',
+                'inputs' => ['a' => ['type' => 'string']],
+                'composition' => ['type' => 'tabs', 'props' => ['tabs' => ['$bind' => 'a']]],
+            ],
+        ];
+
+        foreach ($invalidWords as $bad) {
+            $res = $this->call($session, 'component:define', $bad);
+            self::assertFalse($res['ok'], $bad['name']);
+        }
+
+        // Raw $bind (without format) + numeric enum + usedBy().
+        $rawBind = $this->call($session, 'component:define', [
+            'name' => 'tier-metric',
+            'summary' => 'Metric with raw $bind and numeric enum.',
+            'inputs' => [
+                'title' => ['type' => 'string'],
+                'level' => ['type' => 'number', 'enum' => [1, 2, 3], 'default' => 1],
+            ],
+            'composition' => [
+                'type' => 'metric-card',
+                'props' => [
+                    'title' => ['$bind' => 'title'],
+                    'value' => ['$bind' => 'level'],
+                ],
+            ],
+        ]);
+        self::assertTrue($rawBind['ok'], json_encode($rawBind) ?: '');
+        $compiled = \Milpa\AppRuntime\Web\ComponentWords::forRoot($root)->compile('tier-metric', ['title' => 'Tier', 'level' => 2.0]);
+        self::assertSame(2.0, $compiled['props']['value']);
+        self::assertSame(['words' => [], 'screens' => []], \Milpa\AppRuntime\Web\ComponentWords::forRoot($root)->usedBy('tier-metric'));
+
+        // 5. CompositeHtmlRenderer evaluates live child visibleWhen against layoutState.
+        $declared = $this->call($session, 'screen:declare', [
+            'name' => 'cond-live',
+            'type' => 'stack',
+            'props' => [
+                'children' => [
+                    ['type' => 'badge', 'visibleWhen' => ['eq' => [['var' => 'role'], 'coach']], 'props' => ['label' => 'CoachOnly']],
+                    ['type' => 'badge', 'props' => ['label' => 'AlwaysVisible']],
+                ],
+            ],
+        ]);
+        self::assertTrue($declared['ok'], json_encode($declared) ?: '');
+        $anonHtml = $this->html($session, 'cond-live');
+        self::assertStringContainsString('AlwaysVisible', $anonHtml);
+        self::assertStringNotContainsString('CoachOnly', $anonHtml);
+    }
+
     private function house(): string
     {
         $root = sys_get_temp_dir() . '/milpa-dynamic-ui-v2-' . bin2hex(random_bytes(8));
