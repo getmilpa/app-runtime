@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.237.0](https://github.com/getmilpa/app-runtime/compare/v0.236.0...v0.237.0) (2026-12-16)
+
+
+### Features
+
+* **discoverability:** open SkillRegistry to milpa capability skills, harden CapabilityIndex with stability/marketplace@1, wire doctor warnings, and enrich house:context ([#888](https://github.com/getmilpa/app-runtime/issues/888)) ([53d72ce](https://github.com/getmilpa/app-runtime/commit/53d72ce0edcebd6d6b5576891165c770b71fcb48))
+* **live:** wire all 20 built-in components, previews, renderTargets, nested layoutState/sources, and GovernedActionOperationInvoker ([#886](https://github.com/getmilpa/app-runtime/issues/886)) ([796198d](https://github.com/getmilpa/app-runtime/commit/796198df0522937e75b23eb45cc2ccf02c2fe30f))
+
 ## [0.236.0](https://github.com/getmilpa/app-runtime/compare/v0.235.1...v0.236.0) (2026-12-16)
 
 
