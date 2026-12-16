@@ -1162,6 +1162,14 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
 
                 continue;
             }
+            // The house's parametric visual theme crosses under its dedicated theme authority (decisions/0651).
+            if ($path === \Milpa\AppRuntime\Web\ThemeStore::PATH) {
+                if (!$context->hasScope(\Milpa\AppRuntime\Web\ThemeOperations::SCOPE)) {
+                    throw new MissingPermission(\Milpa\AppRuntime\Web\ThemeOperations::SCOPE, "Missing required permission '" . \Milpa\AppRuntime\Web\ThemeOperations::SCOPE . "' for the house's visual theme.");
+                }
+
+                continue;
+            }
             if (!preg_match('~^(?:src|tests)/Plugins/([A-Za-z_][A-Za-z0-9_]*)/~D', $path, $match)) {
                 throw new \RuntimeException("Export '{$path}' is outside a plugin write set.");
             }

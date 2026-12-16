@@ -7,7 +7,7 @@ namespace Milpa\AppRuntime\Web\Controllers;
 
 use Milpa\AppRuntime\Auth\LivePrincipal;
 use Milpa\AppRuntime\Live\PresentationOverrideStore;
-use Milpa\AppRuntime\Web\{ScreenDrafts,ScreenPreviewRegistry,ScreenBuild,CompositeHtmlRenderer,RegisteredHtmlRenderer,LivePageProvider};
+use Milpa\AppRuntime\Web\{ScreenDrafts,ScreenPreviewRegistry,ScreenBuild,CompositeHtmlRenderer,RegisteredHtmlRenderer,LivePageProvider,ThemeStore};
 use Milpa\Live\Assets\{ComponentAssetOrchestrator,ComponentMessages};
 use Milpa\Live\Security\{SignedXhtmlStateTransferCodec,HmacStateSigner,FileNonceStore,HmacCsrfGuard,ContractInteractionAuthorizer};
 use Milpa\Live\Transport\XhtmlStateTransferCodec;
@@ -18,7 +18,7 @@ use Psr\Http\Message\{ServerRequestInterface,ResponseInterface};
 /** An isolated live wire per immutable revision; production signatures never authorize preview actions or vice versa. */
 final readonly class ScreenPreviewController
 {
-    public function __construct(private ScreenDrafts $drafts, private ScreenPreviewRegistry $previews, private ScreenBuild $build, private string $secret, private string $root, private string $route, private string $locale = ComponentMessages::DEFAULT_LOCALE, private ?PresentationOverrideStore $overrides = null)
+    public function __construct(private ScreenDrafts $drafts, private ScreenPreviewRegistry $previews, private ScreenBuild $build, private string $secret, private string $root, private string $route, private string $locale = ComponentMessages::DEFAULT_LOCALE, private ?PresentationOverrideStore $overrides = null, private ?ThemeStore $themeStore = null)
     {
     }
     /** GET mounts and POST handles the same isolated graph with normal live authorization. */
@@ -67,7 +67,7 @@ final readonly class ScreenPreviewController
                 }
             };
             $renderer = new CompositeHtmlRenderer(new RegisteredHtmlRenderer($env->renderers), fn (string $type, array $props) => $env->components->has($type) ? $env->components->get($type) : null);
-            $page = new LiveComponentPageController($env->components, $renderer, $csrf, $endpointRoute, $provider, locale:$locale, assets:$assets, assetsRoute:$this->route);
+            $page = new LiveComponentPageController($env->components, $renderer, $csrf, $endpointRoute, $provider, locale:$locale, assets:$assets, assetsRoute:$this->route, themeStore:$this->themeStore);
             return $page->show($request->withQueryParams(['component' => $draft['name']]));
         } catch (\DomainException $e) {
             return new Response(409, ['Content-Type' => 'application/json','Cache-Control' => 'no-store'], json_encode(['error' => $e->getMessage()]));

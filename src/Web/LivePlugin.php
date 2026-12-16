@@ -57,6 +57,7 @@ use Milpa\Live\ValueObjects\RenderTarget;
 use Milpa\Live\Rendering\DashboardHtmlRenderer;
 use Milpa\Live\Rendering\FormPrimitiveHtmlRenderer;
 use Milpa\Live\Rendering\ContentHtmlRenderer;
+use Milpa\Live\Rendering\PrimitivesHtmlRenderer;
 use Milpa\Live\Rendering\StateMachineHtmlRenderer;
 use Milpa\Live\Runtime\InMemoryComponentRegistry;
 use Milpa\Live\Security\ContractInteractionAuthorizer;
@@ -228,6 +229,12 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         if (class_exists(ContentHtmlRenderer::class)) {
             $byContract['content'] = new ContentHtmlRenderer($locale);
         }
+        if (class_exists(PrimitivesHtmlRenderer::class)) {
+            $primitivesRenderer = new PrimitivesHtmlRenderer(new AlpineRuntimeAdapter(), $codec, dispatcher: $dispatcher);
+            foreach (PrimitivesHtmlRenderer::SUPPORTED as $primitiveContract) {
+                $byContract[$primitiveContract] = $primitivesRenderer;
+            }
+        }
         $registeredRenderers = $this->container->has(ComponentRendererRegistry::class)
             ? $this->container->get(ComponentRendererRegistry::class)
             : new ComponentRendererRegistry();
@@ -304,6 +311,8 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
             $provider = $declaredScreens;
             $this->container->registerService(LivePageProvider::class, $declaredScreens);
         }
+        $themeStore = $this->themeStore();
+        $this->container->registerService(ThemeStore::class, $themeStore);
         $this->container->registerService(
             LiveComponentPageController::class,
             new LiveComponentPageController(
@@ -318,6 +327,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
                 // translated into it falls back per key rather than per page.
                 $locale,
                 $assets,
+                themeStore: $themeStore,
             ),
         );
         // A DECLARED SCREEN ANSWERS AT THE ROUTE IT NAMES (greenhouse decisions/0567 §3): the same page controller,
@@ -326,7 +336,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         if ($pages instanceof LiveComponentPageController) {
             $this->container->registerService(MountedScreenController::class, new MountedScreenController($this->screenStore(), $pages));
         }
-        ScreenDraftFeature::boot($this->container, $screens, $this->root(), $route, $secret, $this->overrideStore());
+        ScreenDraftFeature::boot($this->container, $screens, $this->root(), $route, $secret, $this->overrideStore(), $themeStore);
         $this->route = $route;
     }
 
@@ -541,11 +551,14 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
                 $this->publicRowsOf(...),
                 $this->statusOfScreenInTheHouse(...),
             ))->operations(),
-            // How the house learns a word (decisions/0465).
+            // How the house learns a word (decisions/0465, 0651).
             ...(new ComponentWordOperations(
                 ComponentWords::forRoot($this->root()),
                 fn (): ?ScreenComponents => $this->container->has(ScreenComponents::class) ? $this->container->get(ScreenComponents::class) : null,
+                $this->screenStore(),
             ))->operations(),
+            // Governed parametric OKLCH/WCAG theme morphing (decisions/0651).
+            ...(new ThemeOperations($this->themeStore()))->operations(),
             ...($this->container->has(ScreenDrafts::class) ? $this->container->get(ScreenDraftOperations::class)->operations() : []),
             ...(new PresentationOverrideOperations($this->overrideStore()))->operations(),
         ];
@@ -593,6 +606,11 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    private function themeStore(): ThemeStore
+    {
+        return ThemeStore::forRoot($this->root());
     }
 
     private function overrideStore(): PresentationOverrideStore

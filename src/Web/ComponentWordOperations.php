@@ -40,6 +40,7 @@ final class ComponentWordOperations implements CommandProvider
         private readonly ComponentWords $words,
         /** @var \Closure(): ?ScreenComponents live registry resolver */
         private readonly \Closure $registry,
+        private readonly ?ScreenStore $screens = null,
     ) {
     }
 
@@ -53,7 +54,7 @@ final class ComponentWordOperations implements CommandProvider
         return [
             new Operation(
                 name: 'component:define',
-                description: 'Add a word to THIS house\'s visual language when no component expresses what you need: a name, what it is for, typed inputs, and a composition of components the house already has (discover them with screen:types) with "$input" where an input goes. It never carries markup. Afterwards any session uses it with screen:declare type: <name>, props: {<inputs>}.',
+                description: 'Add a word to THIS house\'s visual language when no component expresses what you need: a name, what it is for, typed inputs (with optional default and enum), and a composition of components or other house words already registered (discover them with screen:types) with "$input" or {"$bind": "input", "format": "<formatter>", "options": {...}} bindings and optional child visibleWhen predicates. Cycles, exponential expansions, and raw markup are refused.',
                 handler: fn (array $input): array => $this->define($input),
                 inputSchema: [
                     'type' => 'object',
@@ -61,8 +62,8 @@ final class ComponentWordOperations implements CommandProvider
                     'properties' => [
                         'name' => ['type' => 'string', 'description' => 'the new word: a-z, 0-9, dashes; not a component the house already has'],
                         'summary' => ['type' => 'string', 'description' => 'what it expresses — every later session reads this to decide whether to use it'],
-                        'inputs' => ['type' => 'object', 'description' => '{<input>: {type: string|integer|number|boolean, required?: bool, description?: string}}'],
-                        'composition' => ['type' => 'object', 'description' => 'a screen tree of existing components: {type, props}; containers take props.children: [{type, props}]; put "$<input>" as a whole prop value where an input goes'],
+                        'inputs' => ['type' => 'object', 'description' => '{<input>: {type: string|integer|number|boolean, required?: bool, default?: scalar, enum?: list, description?: string}}'],
+                        'composition' => ['type' => 'object', 'description' => 'a screen tree of existing components or house words: {type, props}; containers take props.children: [{type, props, visibleWhen?}]; bind inputs with "$<input>" or {"$bind": "<input>", "format"?: "<formatter>", "options"?: {}}'],
                     ],
                 ],
                 mutating: true,
@@ -77,8 +78,8 @@ final class ComponentWordOperations implements CommandProvider
             ),
             new Operation(
                 name: 'component:forget',
-                description: 'Retire a word from this house\'s visual language. Screens already declared with it keep what they compiled to.',
-                handler: fn (array $input): array => $this->words->forget((string) ($input['name'] ?? '')),
+                description: 'Retire a word from this house\'s visual language and report any dependent words or screens. Screens already declared with it keep what they compiled to.',
+                handler: fn (array $input): array => $this->words->forget((string) ($input['name'] ?? ''), $this->screens),
                 inputSchema: [
                     'type' => 'object',
                     'required' => ['name'],
@@ -119,6 +120,6 @@ final class ComponentWordOperations implements CommandProvider
             }
         }
 
-        return $this->words->define($input, $registry->primitives(), $schemas);
+        return $this->words->define($input, $registry->primitives(), $schemas, $this->screens);
     }
 }

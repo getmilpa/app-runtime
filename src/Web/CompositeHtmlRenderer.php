@@ -61,12 +61,13 @@ final class CompositeHtmlRenderer implements ComponentRendererInterface
     /** Compose a container's declared children into its `childrenHtml`, then render it; pass a leaf through. */
     public function render(ComponentDefinitionInterface $component, RenderRequest $request): RenderResult
     {
-        return $this->renderNode($component, $request, '');
+        return $this->renderNode($component, $request, '', new RenderBudget(), 1);
     }
 
-    /** Render an intact subtree, retaining the resources of every rendered node. */
-    private function renderNode(ComponentDefinitionInterface $component, RenderRequest $request, string $path): RenderResult
+    /** Render an intact subtree under a live {@see RenderBudget}, retaining the resources of every rendered node. */
+    private function renderNode(ComponentDefinitionInterface $component, RenderRequest $request, string $path, RenderBudget $budget, int $depth): RenderResult
     {
+        $budget->enter($depth, $path !== '' ? rtrim($path, '.') : 'root');
         $contract = $component::contract();
         $children = ScreenTree::children($contract->name, $request->props, $path);
         $layoutState = \is_array($request->props['layoutState'] ?? null) ? $request->props['layoutState'] : [];
@@ -76,12 +77,22 @@ final class CompositeHtmlRenderer implements ComponentRendererInterface
         $assets = [];
         $effects = [];
         foreach ($children as $index => $child) {
+            $childPath = $path . 'props.children.' . $index . '.';
+            if (\is_array($child['visibleWhen'] ?? null)) {
+                try {
+                    $visible = \Milpa\Live\Expressions\BoundedPredicate::evaluate($child['visibleWhen'], $layoutState);
+                } catch (\Milpa\Live\Expressions\InvalidPredicateException $error) {
+                    throw new InvalidScreenTree($childPath . 'visibleWhen', $error->getMessage());
+                }
+                if (!$visible) {
+                    continue;
+                }
+            }
             $childProps = $this->applyLayoutState($child['props'] ?? [], $layoutState);
             if ($layoutState !== [] && \in_array($child['type'], ScreenTree::CONTAINERS, true) && !array_key_exists('layoutState', $childProps)) {
                 $childProps['layoutState'] = $layoutState;
             }
             $childComponent = ($this->factory)($child['type'], $childProps);
-            $childPath = $path . 'props.children.' . $index . '.';
             if ($childComponent === null) {
                 throw new InvalidScreenTree($childPath . 'type', 'unknown component type: ' . $child['type']);
             }
@@ -92,7 +103,7 @@ final class CompositeHtmlRenderer implements ComponentRendererInterface
                 $request->context->route,
                 $request->context->meta,
             );
-            $childResult = $this->renderNode($childComponent, new RenderRequest($childContext, $childProps, null, $request->target), $childPath);
+            $childResult = $this->renderNode($childComponent, new RenderRequest($childContext, $childProps, null, $request->target), $childPath, $budget, $depth + 1);
             $childrenHtml .= $childResult->output;
             $contracts = array_merge($contracts, $childResult->assets['componentContracts']);
             $clientAssets = $clientAssets->merge($childResult->clientAssets());
