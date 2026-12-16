@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.238.0](https://github.com/getmilpa/app-runtime/compare/v0.237.0...v0.238.0) (2026-12-16)
+
+
+### Features
+
+* **proposals:** add append-only agent proposal channel (Wave E) and consolidate core support (Wave D) ([#889](https://github.com/getmilpa/app-runtime/issues/889)) ([23cdf85](https://github.com/getmilpa/app-runtime/commit/23cdf85e1c238e4c8965d83bdd7887103e4aae31))
+
 ## [0.237.0](https://github.com/getmilpa/app-runtime/compare/v0.236.0...v0.237.0) (2026-12-16)
 
 
