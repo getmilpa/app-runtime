@@ -62,7 +62,8 @@ final class ScreenDraftFeature
         $container->registerService(ScreenPreviewRegistry::class, $previews);
         $container->registerService(ScreenDrafts::class, $drafts);
         $container->registerService(ScreenDraftOperations::class, new ScreenDraftOperations($drafts, $route));
-        $container->registerService(ScreenPreviewController::class, new ScreenPreviewController($drafts, $previews, $build, $secret, $root, $route, $locale, $overrideStore, $resolvedThemeStore));
+        $embedAuthorization = (bool) ($liveConfig['embed_authorization'] ?? true);
+        $container->registerService(ScreenPreviewController::class, new ScreenPreviewController($drafts, $previews, $build, $secret, $root, $route, $locale, $overrideStore, $resolvedThemeStore, $embedAuthorization));
         $key = hash_hmac('sha256', 'screen-review', $secret);
         $codec = new SignedXhtmlStateTransferCodec(new XhtmlStateTransferCodec(), new HmacStateSigner($key), new FileNonceStore($root . '/var/screen-review/nonces.json'));
         $csrf = new HmacCsrfGuard($key);
@@ -79,7 +80,7 @@ final class ScreenDraftFeature
             }
         };
         $assets = new ComponentAssetOrchestrator(overrides: $overrideStore);
-        $page = new LiveComponentPageController($registry, new RegisteredHtmlRenderer($renderers), $csrf, $wire, $provider, locale:$locale, assets:$assets, assetsRoute:$route);
+        $page = new LiveComponentPageController($registry, new RegisteredHtmlRenderer($renderers), $csrf, $wire, $provider, locale:$locale, assets:$assets, assetsRoute:$route, embedAuthorization:$embedAuthorization);
         $endpoint = new LiveEndpoint($registry, $codec, new ContractInteractionAuthorizer($registry), $csrf, $wire, renderers:$renderers, assetOrchestrator:$assets, locale:$locale);
         $container->registerService(ScreenReviewController::class, new ScreenReviewController($page, new LiveController($endpoint)));
     }

@@ -313,6 +313,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         }
         $themeStore = $this->themeStore();
         $this->container->registerService(ThemeStore::class, $themeStore);
+        $embedAuthorization = (bool) ($live['embed_authorization'] ?? true);
         $this->container->registerService(
             LiveComponentPageController::class,
             new LiveComponentPageController(
@@ -328,6 +329,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
                 $locale,
                 $assets,
                 themeStore: $themeStore,
+                embedAuthorization: $embedAuthorization,
             ),
         );
         // A DECLARED SCREEN ANSWERS AT THE ROUTE IT NAMES (greenhouse decisions/0567 §3): the same page controller,

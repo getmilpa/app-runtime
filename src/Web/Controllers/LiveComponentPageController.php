@@ -61,6 +61,7 @@ final class LiveComponentPageController
         private readonly ComponentAssetOrchestrator $assets = new ComponentAssetOrchestrator(),
         private readonly ?string $assetsRoute = null,
         private readonly ?ThemeStore $themeStore = null,
+        private readonly bool $embedAuthorization = true,
     ) {
     }
 
@@ -127,7 +128,7 @@ final class LiveComponentPageController
             return $this->json(422, ['error' => 'live_screen_invalid', 'path' => $error->path, 'reason' => $error->getMessage()]);
         }
 
-        $authorization = $request->getHeaderLine('Authorization');
+        $authorization = $this->embedAuthorization ? $request->getHeaderLine('Authorization') : '';
         $boot = LiveBoot::issue($this->csrf, $this->route, $authorization !== '' ? $authorization : null);
 
         // A composed screen carries the contracts and client files of every descendant (Greenhouse 0326).

@@ -18,7 +18,7 @@ use Psr\Http\Message\{ServerRequestInterface,ResponseInterface};
 /** An isolated live wire per immutable revision; production signatures never authorize preview actions or vice versa. */
 final readonly class ScreenPreviewController
 {
-    public function __construct(private ScreenDrafts $drafts, private ScreenPreviewRegistry $previews, private ScreenBuild $build, private string $secret, private string $root, private string $route, private string $locale = ComponentMessages::DEFAULT_LOCALE, private ?PresentationOverrideStore $overrides = null, private ?ThemeStore $themeStore = null)
+    public function __construct(private ScreenDrafts $drafts, private ScreenPreviewRegistry $previews, private ScreenBuild $build, private string $secret, private string $root, private string $route, private string $locale = ComponentMessages::DEFAULT_LOCALE, private ?PresentationOverrideStore $overrides = null, private ?ThemeStore $themeStore = null, private bool $embedAuthorization = true)
     {
     }
     /** GET mounts and POST handles the same isolated graph with normal live authorization. */
@@ -67,7 +67,7 @@ final readonly class ScreenPreviewController
                 }
             };
             $renderer = new CompositeHtmlRenderer(new RegisteredHtmlRenderer($env->renderers), fn (string $type, array $props) => $env->components->has($type) ? $env->components->get($type) : null);
-            $page = new LiveComponentPageController($env->components, $renderer, $csrf, $endpointRoute, $provider, locale:$locale, assets:$assets, assetsRoute:$this->route, themeStore:$this->themeStore);
+            $page = new LiveComponentPageController($env->components, $renderer, $csrf, $endpointRoute, $provider, locale:$locale, assets:$assets, assetsRoute:$this->route, themeStore:$this->themeStore, embedAuthorization:$this->embedAuthorization);
             return $page->show($request->withQueryParams(['component' => $draft['name']]));
         } catch (\DomainException $e) {
             return new Response(409, ['Content-Type' => 'application/json','Cache-Control' => 'no-store'], json_encode(['error' => $e->getMessage()]));

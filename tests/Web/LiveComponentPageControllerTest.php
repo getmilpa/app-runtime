@@ -286,4 +286,33 @@ final class LiveComponentPageControllerTest extends TestCase
         $req = (new ServerRequest('GET', '/live/page'))->withQueryParams(['component' => 'metric-card']);
         self::assertSame(404, $this->bootedController($this->dataTableProvider())->show($req)->getStatusCode());
     }
+
+    public function testEmbedAuthorizationCanBeDisabledSoBearerCredentialsNeverEnterBootHtml(): void
+    {
+        $request = $this->asActor('rod')->withHeader('Authorization', 'Bearer secret-bearer-token-999');
+
+        // Default behavior preserves backward-compatible boot forwarding.
+        $defaultHtml = (string) $this->bootedController($this->dataTableProvider())->show($request)->getBody();
+        self::assertStringContainsString('secret-bearer-token-999', $defaultHtml);
+
+        // Hosts managing auth outside the HTML document opt out cleanly via live.embed_authorization=false.
+        $c = new DIContainer();
+        $c->registerService(Config::class, new Config([
+            'live' => [
+                'secret' => str_repeat('k', 32),
+                'embed_authorization' => false,
+            ],
+        ]));
+        $c->registerService(LivePageProvider::class, $this->dataTableProvider());
+        (new LivePlugin($c))->boot();
+
+        $cleanHtml = (string) $c->get(LiveComponentPageController::class)->show($request)->getBody();
+        self::assertStringNotContainsString('secret-bearer-token-999', $cleanHtml);
+        self::assertStringNotContainsString('"authorization"', $cleanHtml);
+
+        // State ownership and principal scopes remain intact even when Authorization is omitted from HTML.
+        preg_match('#>([A-Za-z0-9+/=]+)</milpa-state>#', $cleanHtml, $m);
+        $state = json_decode(base64_decode($m[1] ?? ''), true);
+        self::assertSame('actor:rod', $state['meta']['principal'] ?? null);
+    }
 }
