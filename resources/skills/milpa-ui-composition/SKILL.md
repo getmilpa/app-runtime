@@ -18,7 +18,8 @@ For existing staging, use offered implement(mode=amend, expected_sha256, edits) 
 exact find/replace pairs. Promote the accepted trial, then finish to judge the file.
 For staging read [multipart](references/multipart.md); resolve paths from skill_load's
 base. Other references cover missing contracts; [workflow](references/workflow.md)
-covers new screens.
+covers new screens, and [dynamic-ui-v2](references/dynamic-ui-v2.md) covers house words
+(`component:define`), built-in primitives, and parametric theme morphing (`ui:theme:set`).
 
 After inline rejection, if edit offers source, use the call's session,
 tool-call seq and submitted_sha256 as source.sha256. Without source, edit targets

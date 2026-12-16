@@ -16,7 +16,11 @@ namespace Milpa\AppRuntime\Tests\Proposals;
 
 use Milpa\AppRuntime\Agent\AgentTable;
 use Milpa\AppRuntime\Agent\HouseWork;
+use Milpa\AppRuntime\Agent\PluginAuthoringPolicy;
+use Milpa\AppRuntime\Agent\TrialRouter;
+use Milpa\AppRuntime\Agent\TrialRunner;
 use Milpa\AppRuntime\Config\SecretFiles;
+use Milpa\AppRuntime\Identity\ResidentSeat;
 use Milpa\AppRuntime\Operations\ProposalOperations;
 use Milpa\AppRuntime\Proposals\ProposalStore;
 use Milpa\Command\Effect\Authority;
@@ -24,8 +28,11 @@ use Milpa\Command\Effect\Externality;
 use Milpa\Command\Effect\Subject;
 use Milpa\Command\InvocationContext;
 use Milpa\Command\Operation;
+use Milpa\Console\McpProjector;
 use Milpa\Container\DIContainer;
 use Milpa\Runtime\Support\AppRoot;
+use Milpa\ToolRuntime\Contracts\ToolContext;
+use Milpa\ToolRuntime\ToolDefinition;
 use PHPUnit\Framework\TestCase;
 
 final class WaveEProposalChannelTest extends TestCase
@@ -152,11 +159,26 @@ final class WaveEProposalChannelTest extends TestCase
         $raise = $ops['proposal:raise'];
         self::assertTrue(AgentTable::offers($raise), 'proposal:raise must be offered to the agent');
         self::assertFalse(HouseWork::declaresWork($raise), 'proposal:raise is house self-log, never domain work');
+        self::assertFalse((new TrialRouter($this->root, new TrialRunner(), ''))->eligible($raise), 'proposal:raise appends directly to the house inbox, never into a disposable trial');
+        self::assertSame(['agent:run'], $raise->scopes, 'finite resident seats hold agent:run');
         self::assertFalse($raise->requiresConfirmation);
         self::assertSame(Authority::None, $raise->effectCeiling()->authority);
         self::assertSame(Externality::None, $raise->effectCeiling()->externality);
         self::assertSame(Subject::Data, $raise->effectCeiling()->subject);
         self::assertNotContains('http', $raise->surfaces ?? [], 'proposal:raise must not expose HTTP by default');
+
+        // A seated resident (finite principal, no wildcard) is authorized to raise proposals, never to resolve them.
+        $policy = new PluginAuthoringPolicy($this->root);
+        $seatContext = new ToolContext('key:CCCC3333DDDD4444EEEE5555FFFF6666AAAA7777', 'cli', ResidentSeat::SCOPES);
+        $raiseTool = new ToolDefinition(
+            McpProjector::toolName($raise->name),
+            $raise->description,
+            $raise->inputSchema ?? [],
+            $raise->handler,
+            scopes: $raise->scopes,
+            mutating: $raise->mutating,
+        );
+        self::assertTrue($policy->authorize($seatContext, $raiseTool, [])->allowed, 'seated resident must be allowed to call proposal:raise');
 
         /** @var Operation $list */
         $list = $ops['proposals:list'];
@@ -166,9 +188,19 @@ final class WaveEProposalChannelTest extends TestCase
         /** @var Operation $resolve */
         $resolve = $ops['proposal:resolve'];
         self::assertFalse(AgentTable::offers($resolve), 'proposal:resolve MUST NEVER be offered to the agent');
+        self::assertSame([], $resolve->scopes);
         self::assertSame(['cli'], $resolve->surfaces);
         self::assertSame(Authority::Privileged, $resolve->effectCeiling()->authority);
         self::assertSame('id', $resolve->namedTarget);
+        $resolveTool = new ToolDefinition(
+            McpProjector::toolName($resolve->name),
+            $resolve->description,
+            $resolve->inputSchema ?? [],
+            $resolve->handler,
+            scopes: $resolve->scopes,
+            mutating: $resolve->mutating,
+        );
+        self::assertFalse($policy->authorize($seatContext, $resolveTool, ['id' => 'prop-1'])->allowed, 'seated resident must be refused proposal:resolve');
 
         // Proposals ledger is withheld from trial copies so promotions never overwrite raised proposals.
         self::assertTrue(SecretFiles::withheldFromCopy(ProposalStore::RELATIVE_PATH));

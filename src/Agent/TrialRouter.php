@@ -43,7 +43,7 @@ use Milpa\Command\Operation;
  */
 final class TrialRouter
 {
-    private const HOUSE_PREFIXES = ['agent:', 'session:', 'capabilities:', 'sandbox:', 'foundation:', 'identity:', 'standing:'];
+    private const HOUSE_PREFIXES = ['agent:', 'session:', 'capabilities:', 'sandbox:', 'foundation:', 'identity:', 'standing:', 'proposal:'];
 
     // Screen revisions own their draft/compare-and-swap lifecycle. Rehearsing these operations in a
     // file copy loses the host baseline and leaves their var/ records outside the promotable diff
