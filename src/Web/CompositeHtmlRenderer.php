@@ -77,6 +77,9 @@ final class CompositeHtmlRenderer implements ComponentRendererInterface
         $effects = [];
         foreach ($children as $index => $child) {
             $childProps = $this->applyLayoutState($child['props'] ?? [], $layoutState);
+            if ($layoutState !== [] && \in_array($child['type'], ScreenTree::CONTAINERS, true) && !array_key_exists('layoutState', $childProps)) {
+                $childProps['layoutState'] = $layoutState;
+            }
             $childComponent = ($this->factory)($child['type'], $childProps);
             $childPath = $path . 'props.children.' . $index . '.';
             if ($childComponent === null) {

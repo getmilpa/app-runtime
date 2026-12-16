@@ -21,6 +21,8 @@ use Milpa\Live\Components\Library;
 use Milpa\Live\Components\WebLibrary;
 use Milpa\Live\Contracts\Component\ComponentDefinitionInterface;
 use Milpa\Live\Contracts\Component\DeclaresComponents;
+use Milpa\Live\Rendering\ComponentRendererRegistry;
+use Milpa\Live\ValueObjects\RenderTarget;
 
 /**
  * Gathers what every booted host DECLARES about its live components.
@@ -226,7 +228,7 @@ final class ComponentDeclarations
             'dataSources' => $contract->dataSources ?? [],
             'designContract' => $contract->designContract ?? null,
             'defaultTemplate' => $contract->defaultTemplate ?? null,
-            'renderTargets' => $this->renderTargets(),
+            'renderTargets' => $this->renderTargets((string) $contract->name),
             'declaredBy' => $declarer,
         ];
 
@@ -277,18 +279,30 @@ final class ComponentDeclarations
     }
 
     /**
-     * Which render targets can paint a component — unanswerable today, and it says so.
-     *
-     * Nothing binds a renderer registry in the container, and `resolveFor()` lives on the concrete
-     * registry rather than on `ComponentRendererRegistryInterface`, so there is no contract to ask.
-     * Returning `[]` puts `renderTargets` in every row's `cannotSay`, which is the honest answer:
-     * inventing «html» because most components are HTML would be a claim nobody made.
+     * Which render targets can paint `$componentName`, read from the container's
+     * {@see ComponentRendererRegistry} when bound by {@see LivePlugin}; returns `[]` (leaving
+     * `renderTargets` in `cannotSay`) when no renderer registry has booted (greenhouse decisions/0650).
      *
      * @return list<string>
      */
-    private function renderTargets(): array
+    private function renderTargets(string $componentName): array
     {
-        return [];
+        if (!$this->container->getContainer()->has(ComponentRendererRegistry::class)) {
+            return [];
+        }
+        $registry = $this->container->get(ComponentRendererRegistry::class);
+        if (!$registry instanceof ComponentRendererRegistry) {
+            return [];
+        }
+
+        $targets = [];
+        foreach ([RenderTarget::HTML, RenderTarget::TUI] as $target) {
+            if ($registry->resolveFor($componentName, $target) !== null) {
+                $targets[] = $target->value;
+            }
+        }
+
+        return $targets;
     }
 
     /**
@@ -327,6 +341,9 @@ final class ComponentDeclarations
             }
             if ($action->scopeBy !== null) {
                 $row['scopeBy'] = $action->scopeBy;
+            }
+            if ($action->invokes !== null && $action->invokes !== '') {
+                $row['invokes'] = $action->invokes;
             }
 
             $normalised[$name] = $row;

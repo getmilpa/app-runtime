@@ -56,10 +56,24 @@ final class DeclaredScreensPageProvider implements LivePageProvider
             return null;
         }
 
-        // The stored props pass through verbatim — a data-table's columns/rows, a state-machine's `machine`
-        // spec, whatever the component's contract declares. The type is fixed at registration (LivePlugin
-        // registers the screen under the class for its type); here the framework only supplies the data.
-        $props = $screen['props'];
+        $props = $this->resolveProps($screen['props'], $request);
+        if (\is_array($props['children'] ?? null) && array_is_list($props['children'])) {
+            $props['children'] = $this->resolveChildren($props['children'], $request);
+        }
+
+        return $props;
+    }
+
+    /**
+     * Resolves a single component node's declared `source` binding (reading, entity count, or public rows)
+     * without touching string `source` props such as autocomplete data-source names.
+     *
+     * @param array<string, mixed> $props
+     *
+     * @return array<string, mixed>
+     */
+    private function resolveProps(array $props, ServerRequestInterface $request): array
+    {
         // A binding is an OBJECT; a string `source` is the component's own prop (autocomplete's data
         // source name), passed through untouched (greenhouse decisions/0464).
         if (! \is_array($props['source'] ?? null)) {
@@ -107,5 +121,34 @@ final class DeclaredScreensPageProvider implements LivePageProvider
         $props['rows'] = PublicSource::rows($source, $service);
 
         return $props;
+    }
+
+    /**
+     * Recursively resolves `source` bindings inside container children so nested layouts (grid/panel/shell)
+     * can compose bound metric cards, data tables, and content nodes (greenhouse decisions/0650).
+     *
+     * @param list<mixed> $children
+     *
+     * @return list<mixed>
+     */
+    private function resolveChildren(array $children, ServerRequestInterface $request): array
+    {
+        $resolved = [];
+        foreach ($children as $child) {
+            if (! \is_array($child)) {
+                $resolved[] = $child;
+                continue;
+            }
+            if (\is_array($child['props'] ?? null)) {
+                $childProps = $this->resolveProps($child['props'], $request);
+                if (\is_array($childProps['children'] ?? null) && array_is_list($childProps['children'])) {
+                    $childProps['children'] = $this->resolveChildren($childProps['children'], $request);
+                }
+                $child['props'] = $childProps;
+            }
+            $resolved[] = $child;
+        }
+
+        return $resolved;
     }
 }
