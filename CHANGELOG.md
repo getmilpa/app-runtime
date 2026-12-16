@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.239.2](https://github.com/getmilpa/app-runtime/compare/v0.239.1...v0.239.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* harden outbound mutation consent, pause redaction, admission cards, and UI scope predicates ([#895](https://github.com/getmilpa/app-runtime/issues/895)) ([663da95](https://github.com/getmilpa/app-runtime/commit/663da955df5c92aaa107e7f5aecbd94943ae62ba))
+
 ## [0.239.1](https://github.com/getmilpa/app-runtime/compare/v0.239.0...v0.239.1) (2026-12-16)
 
 
