@@ -1278,13 +1278,17 @@ final class Capabilities
 
         $puestas = [];
         foreach ($declarado as $package => $cap) {
-            $puestas[] = [
+            $row = [
                 'id' => $cap['id'],
                 'package' => $package,
                 'title' => \is_string($cap['title'] ?? null) ? $cap['title'] : '',
                 'unlocks' => \is_array($cap['unlocks'] ?? null) ? array_values($cap['unlocks']) : [],
                 'provides' => \is_array($cap['provides'] ?? null) ? array_values($cap['provides']) : [],
             ];
+            if (\is_string($cap['briefing'] ?? null) && $cap['briefing'] !== '') {
+                $row['briefing'] = $cap['briefing'];
+            }
+            $puestas[] = $row;
         }
 
         $fromIndex = \is_array($index['capabilities'] ?? null) ? $index['capabilities'] : [];
@@ -1294,7 +1298,7 @@ final class Capabilities
             if (isset($declarado[$package]) || !\is_array($cap)) {
                 continue;
             }
-            $faltantes[] = [
+            $row = [
                 'id' => \is_string($cap['id'] ?? null) ? $cap['id'] : (self::knownIds()[$package] ?? null),
                 'package' => $package,
                 'title' => \is_string($cap['title'] ?? null) ? $cap['title'] : '',
@@ -1311,6 +1315,10 @@ final class Capabilities
                 // a command that does not run.
                 'command' => self::enableCommand() . $package . ' --sign',
             ];
+            if (\is_string($cap['briefing'] ?? null) && $cap['briefing'] !== '') {
+                $row['briefing'] = $cap['briefing'];
+            }
+            $faltantes[] = $row;
         }
 
         foreach (self::knownOptIns() as $paquete => $para) {

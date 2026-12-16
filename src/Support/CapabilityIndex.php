@@ -110,7 +110,7 @@ final class CapabilityIndex
             $p2 = $fetch(self::P2_BASE . $name . '.json');
             $doc = $p2 === null ? null : json_decode($p2, true);
             $versions = \is_array($doc) ? ($doc['packages'][$name] ?? null) : null;
-            $newest = \is_array($versions) ? ($versions[0] ?? null) : null;
+            $newest = \is_array($versions) ? self::newestStable($versions) : null;
 
             if (!\is_array($newest)) {
                 // COULD NOT READ IT — the fetch failed, or what came back is not a p2 document. That
@@ -129,7 +129,7 @@ final class CapabilityIndex
                 continue;
             }
 
-            $capabilities[$name] = [
+            $entry = [
                 'id' => $cap['id'],
                 'title' => \is_string($cap['title'] ?? null) ? $cap['title'] : '',
                 'unlocks' => \is_array($cap['unlocks'] ?? null) ? array_values($cap['unlocks']) : [],
@@ -137,6 +137,15 @@ final class CapabilityIndex
                 'briefing' => \is_string($cap['briefing'] ?? null) ? $cap['briefing'] : '',
                 'version' => \is_string($newest['version'] ?? null) ? $newest['version'] : '',
             ];
+            foreach (['contracts', 'operations', 'plugins', 'operator_scopes', 'phpstan_extensions'] as $optionalArray) {
+                if (\is_array($cap[$optionalArray] ?? null) && $cap[$optionalArray] !== []) {
+                    $entry[$optionalArray] = $cap[$optionalArray];
+                }
+            }
+            if (\is_bool($cap['dev'] ?? null)) {
+                $entry['dev'] = $cap['dev'];
+            }
+            $capabilities[$name] = $entry;
         }
 
         ksort($capabilities);
@@ -216,19 +225,124 @@ final class CapabilityIndex
     /**
      * The dated artifact, or `null` when none exists — never an empty index that looks derived.
      *
+     * Accepts both `var/capability-index.json` (native derived shape) and `var/marketplace/index.json`
+     * (`milpahq/index@1` schema, normalized via {@see self::fromMarketplace()}) so a house carrying the
+     * curated marketplace index benefits immediately (greenhouse decisions/0650).
+     *
      * @return array<string, mixed>|null
      */
     public static function read(?string $root = null): ?array
     {
         $root ??= Capabilities::raizDeLaApp();
         $file = $root . '/var/capability-index.json';
-        if (!is_file($file)) {
+        if (is_file($file)) {
+            $json = json_decode((string) file_get_contents($file), true);
+            if (\is_array($json)) {
+                if (($json['schema'] ?? null) === 'milpahq/index@1') {
+                    return self::fromMarketplace($json);
+                }
+                if (\is_string($json['derived_at'] ?? null)) {
+                    return $json;
+                }
+            }
+        }
+
+        $marketplace = $root . '/var/marketplace/index.json';
+        if (is_file($marketplace)) {
+            $json = json_decode((string) file_get_contents($marketplace), true);
+            if (\is_array($json) && ($json['schema'] ?? null) === 'milpahq/index@1') {
+                return self::fromMarketplace($json);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Normalizes a `milpahq/index@1` marketplace index document into the capability-index shape
+     * consumed by {@see Capabilities::state()} (greenhouse decisions/0650).
+     *
+     * @param array<string, mixed> $doc
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function fromMarketplace(array $doc): ?array
+    {
+        if (($doc['schema'] ?? null) !== 'milpahq/index@1' || !\is_array($doc['entries'] ?? null)) {
             return null;
         }
 
-        $json = json_decode((string) file_get_contents($file), true);
+        $capabilities = [];
+        foreach ($doc['entries'] as $entry) {
+            if (!\is_array($entry) || ($entry['kind'] ?? null) !== 'capability') {
+                continue;
+            }
+            $package = $entry['package'] ?? null;
+            $cap = $entry['capability'] ?? null;
+            if (!\is_string($package) || $package === '' || !\is_array($cap) || !\is_string($cap['id'] ?? null)) {
+                continue;
+            }
+            $versions = \is_array($entry['versions'] ?? null) ? $entry['versions'] : [];
+            $version = \is_string($versions['graduated'] ?? null)
+                ? $versions['graduated']
+                : (\is_string($versions['latest'] ?? null) ? $versions['latest'] : '');
 
-        return \is_array($json) && \is_string($json['derived_at'] ?? null) ? $json : null;
+            $row = [
+                'id' => $cap['id'],
+                'title' => \is_string($cap['title'] ?? null) ? $cap['title'] : '',
+                'unlocks' => \is_array($cap['unlocks'] ?? null) ? array_values($cap['unlocks']) : [],
+                'provides' => \is_array($cap['provides'] ?? null) ? array_values($cap['provides']) : [],
+                'briefing' => \is_string($cap['briefing'] ?? null) ? $cap['briefing'] : '',
+                'version' => $version,
+            ];
+            foreach (['contracts', 'operations', 'plugins', 'operator_scopes', 'phpstan_extensions'] as $optionalArray) {
+                if (\is_array($cap[$optionalArray] ?? null) && $cap[$optionalArray] !== []) {
+                    $row[$optionalArray] = $cap[$optionalArray];
+                }
+            }
+            if (\is_bool($cap['dev'] ?? null)) {
+                $row['dev'] = $cap['dev'];
+            }
+            $capabilities[$package] = $row;
+        }
+
+        ksort($capabilities);
+
+        return [
+            'derived_at' => \is_string($doc['generatedAt'] ?? null) ? $doc['generatedAt'] : '',
+            'source' => 'milpahq/index@1',
+            'capabilities' => $capabilities,
+            'undeclared' => [],
+            'unreadable' => [],
+        ];
+    }
+
+    /**
+     * Picks the newest stable release from a Packagist p2 version list, skipping pre-releases
+     * (`dev-*`, `*-alpha*`, `*-beta*`, `*-rc*`, `*-dev*`) unless no stable version exists
+     * (greenhouse decisions/0650).
+     *
+     * @param array<int|string, mixed> $versions
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function newestStable(array $versions): ?array
+    {
+        $first = null;
+        foreach ($versions as $entry) {
+            if (!\is_array($entry)) {
+                continue;
+            }
+            $first ??= $entry;
+            $version = \is_string($entry['version'] ?? null) ? strtolower($entry['version']) : '';
+            if ($version !== ''
+                && !str_starts_with($version, 'dev-')
+                && preg_match('/-(?:dev|alpha|beta|rc)/i', $version) !== 1) {
+                return $entry;
+            }
+        }
+
+        return $first;
     }
 
     /**

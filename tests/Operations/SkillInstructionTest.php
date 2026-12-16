@@ -73,7 +73,7 @@ final class SkillInstructionTest extends TestCase
     {
         $prompt = $this->prompt($offer);
         self::assertStringNotContainsString('<available_skills>', $prompt);
-        self::assertStringNotContainsString('call `skill:load`', $prompt);
+        self::assertStringNotContainsString('call `skill_load`', $prompt);
         self::assertStringContainsString('Use the tools to answer; do not invent results.', $prompt);
     }
 
@@ -85,7 +85,7 @@ final class SkillInstructionTest extends TestCase
         self::assertStringContainsString('- alpha: Compose an interface.', $prompt);
         self::assertStringContainsString('- lore: Background knowledge.', $prompt);
         self::assertStringNotContainsString('- deploy:', $prompt);
-        self::assertStringContainsString('call `skill:load`', $prompt);
+        self::assertStringContainsString('call `skill_load`', $prompt);
     }
 
     /** Reusing the operations instance cannot retain a loading instruction across changed offers. */
