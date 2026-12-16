@@ -152,10 +152,10 @@ final readonly class ProposalOperations implements CommandProvider
                     'additionalProperties' => false,
                     'required' => ['id', 'status', 'reason'],
                     'properties' => [
-                        'id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64, 'description' => 'Proposal id (e.g. prop-a1b2c3d4e5f6)'],
+                        'id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64, 'description' => 'Proposal id returned by proposals:list'],
                         'status' => ['type' => 'string', 'enum' => ProposalStore::RESOLUTION_STATUSES, 'description' => 'Human decision: accepted, deferred, or declined'],
                         'reason' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 1000, 'description' => 'One-line architectural rationale visible to future agents'],
-                        'reference' => ['type' => 'string', 'maxLength' => 240, 'description' => 'Optional acta, issue, or PR reference (e.g. decisions/0651)'],
+                        'reference' => ['type' => 'string', 'maxLength' => 240, 'description' => 'Optional acta, issue, or PR reference'],
                     ],
                 ],
                 outputSchema: [
