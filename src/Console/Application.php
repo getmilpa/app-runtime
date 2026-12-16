@@ -331,7 +331,7 @@ final class Application
         if ($comando === 'doctor' && !Capabilities::installed('devtools')) {
             return $this->faltaCapability(
                 '`doctor` lives in the dev tools, and this app does not have them yet.',
-                'composer require milpa/devtools',
+                Capabilities::enableCommand() . 'milpa/devtools --sign',
             );
         }
 
@@ -364,7 +364,7 @@ final class Application
         if ($comando === 'update' && !Capabilities::installed('devtools')) {
             return $this->faltaCapability(
                 '`update` lives in the dev tools, and this app does not have them yet.',
-                'composer require milpa/devtools',
+                Capabilities::enableCommand() . 'milpa/devtools --sign',
             );
         }
 
@@ -375,7 +375,7 @@ final class Application
         if ($comando === 'repair' && !Capabilities::installed('devtools')) {
             return $this->faltaCapability(
                 '`repair` lives in the dev tools, and this app does not have them yet.',
-                'composer require milpa/devtools',
+                Capabilities::enableCommand() . 'milpa/devtools --sign',
             );
         }
 
@@ -476,7 +476,7 @@ final class Application
         if ($comando === 'chat' && !Capabilities::installed('agent')) {
             return $this->faltaCapability(
                 '`chat` needs the agent, and this app does not have it yet.',
-                'composer require milpa/agent milpa/ai-gateway milpa/tool-runtime',
+                Capabilities::enableCommand() . 'milpa/agent --sign',
             );
         }
 
@@ -1522,6 +1522,33 @@ final class Application
             $this->line('  ✗ ' . $ilegible);
         }
 
+        // Surface AppDoctor disk warnings (invalid screens/components JSON, unwired phpstan-rules/testing,
+        // unregistered plugins) and installed-but-unwired capabilities (greenhouse decisions/0650).
+        /** @var list<string> $doctorWarnings */
+        $rawWarnings = get_object_vars($reporte)['warnings'] ?? [];
+        $doctorWarnings = \is_array($rawWarnings)
+            ? array_values(array_filter($rawWarnings, 'is_string'))
+            : [];
+        $vendorDir = $this->root . '/vendor';
+        if (is_dir($vendorDir)) {
+            foreach (Capabilities::declaredBy($vendorDir) as $package => $manifest) {
+                $missingWiring = Capabilities::unwired($this->root, $manifest, $package);
+                if ($missingWiring !== []) {
+                    $doctorWarnings[] = \sprintf(
+                        'Capability %s is installed but unwired: %s',
+                        $package,
+                        implode(', ', $missingWiring),
+                    );
+                }
+            }
+        }
+        if ($doctorWarnings !== []) {
+            foreach ($doctorWarnings as $warning) {
+                $this->line('  ! ' . $warning);
+            }
+            $this->line('');
+        }
+
         foreach ($reporte->plugins as $plugin) {
             $provee = $plugin['provides'] === [] ? '—' : implode(', ', $plugin['provides']);
             $pide = $plugin['requires'] === [] ? '—' : implode(', ', $plugin['requires']);
@@ -1689,6 +1716,11 @@ final class Application
         $also = [];
         if (Capabilities::installed('devtools')) {
             $also[] = ['doctor', 'doctor', 'Explain the architectural state of this app WITHOUT booting it'];
+            $also[] = ['repair', 'repair <package>', 'Install a package that `coa doctor` recommended and verify boot'];
+            $also[] = ['update', 'update [--dry-run]', 'Update `milpa/*` packages and verify the app still boots'];
+        }
+        if (Capabilities::installed('mcp-server')) {
+            $also[] = ['mcp', 'mcp', 'Serve this app\'s operations over MCP stdio'];
         }
         $also[] = ['shell', 'shell', 'Every operation, on one screen'];
         // `panel` only with the admin: it is what puts sections in the terminal. Without it the screen

@@ -580,6 +580,11 @@ class AgentOperations implements CommandProvider
                         'capabilities' => ['type' => 'object', 'description' => 'The capability registry\'s own answer: installed, available, ports'],
                         'operations' => ['type' => 'object', 'description' => 'count and names of the assembled catalogue — Operations::all'],
                         'sessionTools' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'The session notebook\'s names; empty when this app stores no sessions'],
+                        'skills' => ['type' => 'object', 'description' => 'count and names of the skills discovered by SkillRegistry'],
+                        'components' => ['type' => 'object', 'description' => 'count and names of declared live components from ComponentDeclarations'],
+                        'readings' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Names of registered HouseReadings, empty when none'],
+                        'http' => ['type' => 'object', 'description' => 'Whether config/http.php exists and declares global middleware'],
+                        'tooling' => ['type' => 'object', 'description' => 'Presence of phpstan.neon and phpunit.xml configuration files'],
                         'conventions' => ['type' => 'object', 'description' => 'The layout the generators write to: plugins, entities, controllers, config'],
                         'error' => ['type' => 'string'],
                     ],
@@ -844,6 +849,8 @@ class AgentOperations implements CommandProvider
                                     'modelInvocable' => ['type' => 'boolean', 'description' => 'The agent may reach for it on its own'],
                                     'userInvocable' => ['type' => 'boolean', 'description' => 'The human may invoke it directly'],
                                     'bodyChars' => ['type' => 'integer', 'description' => 'Size of the full instructions loaded on demand'],
+                                    'origin' => ['type' => 'string', 'description' => 'Where this skill came from: house or package name'],
+                                    'requires' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Tool names that must be offered before this skill is advertised'],
                                 ],
                             ],
                         ],
@@ -1752,6 +1759,21 @@ class AgentOperations implements CommandProvider
 
         $appName = $config?->get('app.name');
 
+        $skillNames = array_map(static fn (Skill $s): string => $s->name, $this->skillsOf($root)->all());
+        $componentRows = (new \Milpa\AppRuntime\Web\ComponentDeclarations($this->container))->catalogue()->components;
+        $componentNames = array_map(static fn (array $row): string => (string) ($row['name'] ?? ''), $componentRows);
+        $readings = $this->container->has(\Milpa\AppRuntime\Web\HouseReadings::class)
+            ? $this->container->get(\Milpa\AppRuntime\Web\HouseReadings::class)
+            : null;
+        $readingNames = $readings instanceof \Milpa\AppRuntime\Web\HouseReadings
+            ? array_map(static fn (array $r): string => $r['name'], $readings->catalogue())
+            : [];
+        $httpConfigPath = $root . '/config/http.php';
+        $httpConfig = is_file($httpConfigPath) ? @include $httpConfigPath : null;
+        $httpMiddlewareCount = \is_array($httpConfig) && \is_array($httpConfig['middleware'] ?? null)
+            ? \count($httpConfig['middleware'])
+            : 0;
+
         return [
             'ok' => true,
             'app' => [
@@ -1767,6 +1789,14 @@ class AgentOperations implements CommandProvider
             'capabilities' => Capabilities::answer(),
             'operations' => ['count' => \count($names), 'names' => $names],
             'sessionTools' => $sessionTools,
+            'skills' => ['count' => \count($skillNames), 'names' => $skillNames],
+            'components' => ['count' => \count($componentNames), 'names' => $componentNames],
+            'readings' => $readingNames,
+            'http' => ['configPresent' => is_file($httpConfigPath), 'middlewareCount' => $httpMiddlewareCount],
+            'tooling' => [
+                'phpstan' => is_file($root . '/phpstan.neon') || is_file($root . '/phpstan.neon.dist'),
+                'phpunit' => is_file($root . '/phpunit.xml') || is_file($root . '/phpunit.xml.dist'),
+            ],
             'conventions' => [
                 'plugins' => 'src/Plugins/<Name>/<Name>.php',
                 'entities' => 'src/Plugins/<Name>/Entities',

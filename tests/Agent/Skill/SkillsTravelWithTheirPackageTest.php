@@ -132,7 +132,7 @@ final class SkillsTravelWithTheirPackageTest extends TestCase
 
         $plain = $registry->announcement(['skill_load']);
         self::assertStringContainsString("<available_skills>\n- local: Of this house.\n- manual: The operating manual.\n</available_skills>", $plain);
-        self::assertStringContainsString('call `skill:load`', $plain);
+        self::assertStringContainsString('call `skill_load`', $plain);
         self::assertStringNotContainsString('authoring', $plain);
 
         self::assertStringContainsString('- authoring: Write code.', $registry->announcement(['skill_load', 'make', 'implement']));

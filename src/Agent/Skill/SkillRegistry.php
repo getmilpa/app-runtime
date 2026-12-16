@@ -57,11 +57,22 @@ final class SkillRegistry
      */
     public function __construct(string $root, ?\Closure $installed = null)
     {
+        $useCustomLookup = $installed !== null;
         $installed ??= self::installPath(...);
-        foreach (self::PACKAGES as $package) {
+        $packages = self::PACKAGES;
+        if (!$useCustomLookup) {
+            foreach (self::installedMilpaCapabilities($root) as $package) {
+                if (!\in_array($package, $packages, true)) {
+                    $packages[] = $package;
+                }
+            }
+        }
+        foreach ($packages as $package) {
             $path = $installed($package);
             if (\is_string($path) && $path !== '') {
-                $this->read(rtrim($path, '/') . '/resources/skills', $package);
+                $base = rtrim($path, '/');
+                $this->read($base . '/resources/skills', $package);
+                $this->read($base . '/skills', $package);
             }
         }
         // The house last: a name it repeats replaces the package's, whole.
@@ -122,7 +133,7 @@ final class SkillRegistry
             . "The following skills are available in this session:\n<available_skills>\n"
             . implode("\n", array_map(static fn (Skill $s): string => "- {$s->name}: {$s->description}", $skills))
             . "\n</available_skills>\n"
-            . 'When a skill matches the task, call `skill:load` with its name, read its instructions, '
+            . 'When a skill matches the task, call `skill_load` with its name, read its instructions, '
             . 'and follow them before you act. </system-reminder>';
     }
 
@@ -190,6 +201,51 @@ final class SkillRegistry
                 $this->skills[$skill->name] = $skill;
             }
         }
+    }
+
+    /**
+     * Installed first-party `milpa/*` packages declaring `type: milpa-capability` (read from
+     * `$root/vendor/composer/installed.json` and Composer's runtime metadata). Third-party packages
+     * outside `milpa/` remain excluded so arbitrary dependencies cannot inject instructions into the
+     * system prompt (greenhouse decisions/0592, 0650).
+     *
+     * @return list<string>
+     */
+    private static function installedMilpaCapabilities(string $root): array
+    {
+        $found = [];
+        $file = rtrim($root, '/') . '/vendor/composer/installed.json';
+        if (is_file($file)) {
+            $json = json_decode((string) @file_get_contents($file), true);
+            $packages = \is_array($json) ? (\is_array($json['packages'] ?? null) ? $json['packages'] : $json) : [];
+            foreach ($packages as $entry) {
+                if (!\is_array($entry)) {
+                    continue;
+                }
+                $name = $entry['name'] ?? null;
+                $type = $entry['type'] ?? null;
+                if (\is_string($name) && str_starts_with($name, 'milpa/') && $type === 'milpa-capability') {
+                    $found[$name] = true;
+                }
+            }
+        }
+
+        try {
+            if (class_exists(\Composer\InstalledVersions::class)) {
+                foreach (\Composer\InstalledVersions::getInstalledPackagesByType('milpa-capability') as $name) {
+                    if (str_starts_with($name, 'milpa/')) {
+                        $found[$name] = true;
+                    }
+                }
+            }
+        } catch (\Throwable) {
+            // Runtime metadata unavailable outside Composer bootstrap.
+        }
+
+        $names = array_keys($found);
+        sort($names);
+
+        return $names;
     }
 
     /**
