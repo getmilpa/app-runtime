@@ -284,9 +284,13 @@ final class DynamicUiV2Test extends TestCase
         ]);
         self::assertTrue($declared['ok'], json_encode($declared) ?: '');
 
-        // Default page: data-theme="dark", zero theme morph style tag.
+        // Default page: canonical <html> theme attributes, zero theme morph style tag.
         $defaultHtml = $this->html($session, 'showcase');
         self::assertStringContainsString('data-theme="dark"', $defaultHtml);
+        self::assertStringContainsString('data-density="comfortable"', $defaultHtml);
+        self::assertStringContainsString('data-contrast="standard"', $defaultHtml);
+        self::assertStringContainsString('data-nav-style="sidebar"', $defaultHtml);
+        self::assertStringContainsString('data-reduced-motion="false"', $defaultHtml);
         self::assertStringNotContainsString('id="milpa-theme-morph"', $defaultHtml);
         self::assertStringContainsString('role="progressbar"', $defaultHtml);
         self::assertStringContainsString('role="tablist"', $defaultHtml);
@@ -297,7 +301,7 @@ final class DynamicUiV2Test extends TestCase
             'density' => 'compact',
             'contrast' => 'high',
             'palette' => ['accentHue' => 150, 'accentChroma' => 'vivid'],
-            'chrome' => ['reducedMotion' => true],
+            'chrome' => ['navStyle' => 'rail', 'reducedMotion' => true],
         ]);
         self::assertTrue($morphed['ok'], json_encode($morphed) ?: '');
         self::assertFileExists($root . '/' . ThemeStore::PATH);
@@ -305,11 +309,16 @@ final class DynamicUiV2Test extends TestCase
             self::assertTrue($pair['passes']);
         }
 
-        // Live page immediately renders light mode + layered WCAG-verified tokens.
+        // Live page immediately renders light mode + all five <html> attributes + layered WCAG-verified tokens.
         $morphedHtml = $this->html($session, 'showcase');
         self::assertStringContainsString('data-theme="light"', $morphedHtml);
+        self::assertStringContainsString('data-density="compact"', $morphedHtml);
+        self::assertStringContainsString('data-contrast="high"', $morphedHtml);
+        self::assertStringContainsString('data-nav-style="rail"', $morphedHtml);
+        self::assertStringContainsString('data-reduced-motion="true"', $morphedHtml);
         self::assertStringContainsString('<style id="milpa-theme-morph">@layer milpa.tokens {', $morphedHtml);
         self::assertStringContainsString('--dur-base: 0ms;', $morphedHtml);
+        self::assertStringContainsString('--stagger-base: 0ms;', $morphedHtml);
 
         // Raw CSS injection via unknown key is refused.
         $refused = $this->call($session, 'ui:theme:set', ['rawCss' => 'body{background:red}']);
