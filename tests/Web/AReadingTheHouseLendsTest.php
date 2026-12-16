@@ -163,6 +163,43 @@ final class AReadingTheHouseLendsTest extends TestCase
         self::assertSame(422, $this->show(['live:act'])->getStatusCode());
     }
 
+    public function testAReadingBoundWordEvaluatesVisibleWhenHasScopeAgainstTheRequestPrincipal(): void
+    {
+        $this->define([
+            'name' => 'scoped-balance-card',
+            'summary' => 'Shows an extra audit badge only to principals holding claims:audit.',
+            'inputs' => ['label' => ['type' => 'string'], 'value' => ['type' => 'string']],
+            'composition' => [
+                'type' => 'stack',
+                'props' => [
+                    'children' => [
+                        ['type' => 'metric-card', 'props' => ['title' => '$label', 'value' => '$value']],
+                        [
+                            'type' => 'badge',
+                            'visibleWhen' => ['hasScope' => 'claims:audit'],
+                            'props' => ['label' => 'AuditVisible', 'tone' => 'warning'],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+        $declared = $this->declare([
+            'name' => 'h-balance',
+            'type' => 'scoped-balance-card',
+            'props' => ['label' => 'Supporting'],
+            'source' => ['reading' => 'claim-balance', 'arguments' => ['claim' => 'h-1']],
+        ]);
+        self::assertTrue($declared['ok'], json_encode($declared) ?: '');
+
+        $memberHtml = (string) $this->show(['live:act'])->getBody();
+        self::assertStringContainsString('41', $memberHtml);
+        self::assertStringNotContainsString('AuditVisible', $memberHtml);
+
+        $auditorHtml = (string) $this->show(['live:act', 'claims:audit'])->getBody();
+        self::assertStringContainsString('41', $auditorHtml);
+        self::assertStringContainsString('AuditVisible', $auditorHtml);
+    }
+
     /**
      * A reading's name is checked as it is written: `$` also matched before a final newline, so "rows\n" was registered
      * as a kebab-case name (greenhouse decisions/0624, point 3).

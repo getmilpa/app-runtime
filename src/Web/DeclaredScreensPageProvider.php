@@ -92,10 +92,11 @@ final class DeclaredScreensPageProvider implements LivePageProvider
             $word = \is_array($source['word'] ?? null) ? $source['word'] : null;
             unset($source['word']);
             $readings = $service(HouseReadings::class);
+            $principal = LivePrincipal::fromRequest($request);
             $values = ReadingSource::fill(
                 $source,
                 $readings instanceof HouseReadings ? $readings : null,
-                LivePrincipal::fromRequest($request),
+                $principal,
             );
             if ($word === null) {
                 return [...$props, ...$values];
@@ -108,7 +109,11 @@ final class DeclaredScreensPageProvider implements LivePageProvider
             if ($current === null || (int) $current['version'] !== (int) ($word['version'] ?? 0)) {
                 throw new InvalidScreenTree('type', "the word «{$name}» this screen was declared with has changed or is gone; declare the screen again");
             }
-            $compiled = $this->words->compile($name, [...(\is_array($word['inputs'] ?? null) ? $word['inputs'] : []), ...$values]);
+            $compiled = $this->words->compile(
+                $name,
+                [...(\is_array($word['inputs'] ?? null) ? $word['inputs'] : []), ...$values],
+                $principal !== null ? array_values($principal->scopes) : [],
+            );
 
             return [...$props, ...$compiled['props']];
         }

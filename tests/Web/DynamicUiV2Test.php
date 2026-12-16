@@ -530,13 +530,14 @@ final class DynamicUiV2Test extends TestCase
         self::assertSame(2.0, $compiled['props']['value']);
         self::assertSame(['words' => [], 'screens' => []], \Milpa\AppRuntime\Web\ComponentWords::forRoot($root)->usedBy('tier-metric'));
 
-        // 5. CompositeHtmlRenderer evaluates live child visibleWhen against layoutState.
+        // 5. CompositeHtmlRenderer evaluates live child visibleWhen against layoutState and request principal scopes.
         $declared = $this->call($session, 'screen:declare', [
             'name' => 'cond-live',
             'type' => 'stack',
             'props' => [
                 'children' => [
                     ['type' => 'badge', 'visibleWhen' => ['eq' => [['var' => 'role'], 'coach']], 'props' => ['label' => 'CoachOnly']],
+                    ['type' => 'badge', 'visibleWhen' => ['hasScope' => 'billing:admin'], 'props' => ['label' => 'AdminScopeOnly']],
                     ['type' => 'badge', 'props' => ['label' => 'AlwaysVisible']],
                 ],
             ],
@@ -545,6 +546,18 @@ final class DynamicUiV2Test extends TestCase
         $anonHtml = $this->html($session, 'cond-live');
         self::assertStringContainsString('AlwaysVisible', $anonHtml);
         self::assertStringNotContainsString('CoachOnly', $anonHtml);
+        self::assertStringNotContainsString('AdminScopeOnly', $anonHtml);
+
+        if (class_exists(\Milpa\Auth\AuthContext::class)) {
+            $controller = $session->get(LiveComponentPageController::class);
+            self::assertInstanceOf(LiveComponentPageController::class, $controller);
+            $adminRequest = (new ServerRequest('GET', '/live/page?component=cond-live'))
+                ->withQueryParams(['component' => 'cond-live'])
+                ->withAttribute('milpa.auth', \Milpa\Auth\AuthContext::authenticated(new \Milpa\Auth\Actor('admin-1', \Milpa\Auth\ActorType::User, ['billing:admin'])));
+            $adminHtml = (string) $controller->show($adminRequest)->getBody();
+            self::assertStringContainsString('AlwaysVisible', $adminHtml);
+            self::assertStringContainsString('AdminScopeOnly', $adminHtml);
+        }
     }
 
     public function testResidentSeatHoldsWordAndThemeScopesAndCanPromoteBothTrials(): void

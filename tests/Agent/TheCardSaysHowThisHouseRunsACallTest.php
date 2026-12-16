@@ -132,6 +132,36 @@ final class TheCardSaysHowThisHouseRunsACallTest extends TestCase
         );
     }
 
+    /** A non-work verb that reaches outside the house or requires confirmation cannot run in a trial: the card says `open`. */
+    public function testAVerbThatCannotBeConfinedInATrialSaysOpenInsteadOfTrial(): void
+    {
+        $root = $this->root();
+        $thirdParty = new EffectProfile(Mutation::Persistent, Externality::ThirdParty, Reversibility::Irreversible, Authority::WriteAsUser, subject: Subject::Data);
+        $local = new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::ManualRecovery, Authority::WriteAsUser, subject: Subject::Executable);
+        $plugin = $this->capability($root, 'Pagos', [
+            $this->verb('pagos.cobrar', ['pagos:write'], mutating: true, effects: $thirdParty),
+            new \Milpa\Command\Operation(
+                name: 'pagos.confirmar',
+                description: 'Requires confirmation.',
+                handler: static fn (array $in): array => ['ok' => true],
+                mutating: true,
+                requiresConfirmation: true,
+                scopes: ['pagos:write'],
+                effects: $local,
+            ),
+        ]);
+        $built = BuiltCapabilities::of($this->kernel($root, [$plugin]));
+
+        $charge = $built->runs($built->verb('pagos_cobrar'));
+        self::assertSame('open', $charge['how']);
+        self::assertStringContainsString('third_party', $charge['why'] ?? '');
+        self::assertStringContainsString('no disposable trial confines it', $charge['why'] ?? '');
+
+        $confirm = $built->runs($built->verb('pagos_confirmar'));
+        self::assertSame('open', $confirm['how']);
+        self::assertStringContainsString('requires confirmation', $confirm['why'] ?? '');
+    }
+
     /**
      * The course's capability, with one verb that is not work in the domain, in a house configured as given.
      *
