@@ -143,7 +143,11 @@ final class LiveComponentPageController
         $themeStyle = ($this->themeStore !== null && $this->themeStore->isCustomized())
             ? '<style id="milpa-theme-morph">' . $theme->toCss() . '</style>'
             : '';
-        $document = '<!doctype html><html lang="' . Html::escape($this->locale) . '" data-theme="' . Html::escape($theme->mode) . '"><head>'
+        $htmlAttrs = Html::attrs(array_merge(
+            ['lang' => $this->locale],
+            $theme->htmlAttributes(),
+        ));
+        $document = '<!doctype html><html ' . $htmlAttrs . '><head>'
             . '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
             . '<title>' . Html::escape($name) . '</title>'
             . DesignTokens::iconLink($urls[DesignTokens::APP_ICON])
