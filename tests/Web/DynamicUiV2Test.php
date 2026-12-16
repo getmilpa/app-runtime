@@ -14,10 +14,14 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Web;
 
+use Milpa\AppRuntime\Agent\PluginAuthoringPolicy;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
+use Milpa\AppRuntime\Identity\ResidentSeat;
 use Milpa\AppRuntime\Operations\TrialOperations;
 use Milpa\AppRuntime\Tests\Fixtures\ApprovedPromotion;
 use Milpa\AppRuntime\Web\ComponentWordGraph;
+use Milpa\AppRuntime\Web\ComponentWordOperations;
+use Milpa\AppRuntime\Web\ComponentWords;
 use Milpa\AppRuntime\Web\Controllers\LiveComponentPageController;
 use Milpa\AppRuntime\Web\LivePlugin;
 use Milpa\AppRuntime\Web\RenderBudget;
@@ -27,6 +31,7 @@ use Milpa\Command\Operation;
 use Milpa\Container\DIContainer;
 use Milpa\Runtime\Kernel;
 use Milpa\ToolRuntime\Contracts\ToolContext;
+use Milpa\ToolRuntime\ToolDefinition;
 use Nyholm\Psr7\ServerRequest;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
@@ -540,6 +545,56 @@ final class DynamicUiV2Test extends TestCase
         $anonHtml = $this->html($session, 'cond-live');
         self::assertStringContainsString('AlwaysVisible', $anonHtml);
         self::assertStringNotContainsString('CoachOnly', $anonHtml);
+    }
+
+    public function testResidentSeatHoldsWordAndThemeScopesAndCanPromoteBothTrials(): void
+    {
+        self::assertContains(ComponentWordOperations::SCOPE, ResidentSeat::SCOPES);
+        self::assertContains(ThemeOperations::SCOPE, ResidentSeat::SCOPES);
+
+        $root = $this->house();
+        $seatContext = new ToolContext('key:CCCC3333DDDD4444EEEE5555FFFF6666AAAA7777', 'cli', ResidentSeat::SCOPES);
+        $policy = new PluginAuthoringPolicy($root);
+
+        foreach ([
+            ['component_define', [ComponentWordOperations::SCOPE]],
+            ['component_forget', [ComponentWordOperations::SCOPE]],
+            ['ui_theme_set', [ThemeOperations::SCOPE]],
+            ['ui_theme_reset', [ThemeOperations::SCOPE]],
+        ] as [$toolName, $scopes]) {
+            $tool = new ToolDefinition($toolName, 'Dynamic UI v2 tool', [], static fn (): array => ['ok' => true], scopes: $scopes, mutating: true);
+            self::assertTrue($policy->authorize($seatContext, $tool, [])->allowed, "{$toolName} must be allowed for a seated resident");
+        }
+
+        // Rehearse a house word + theme morph in trials and promote both using ONLY ResidentSeat::SCOPES.
+        $wordTrial = TrialWorkspace::materialize($root, 'seatword', \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
+        $this->call($this->session($wordTrial->copy), 'component:define', [
+            'name' => 'seat-badge',
+            'summary' => 'Badge defined by seated resident.',
+            'inputs' => ['label' => ['type' => 'string']],
+            'composition' => ['type' => 'badge', 'props' => ['label' => '$label', 'tone' => 'accent']],
+        ]);
+        self::assertSame([ComponentWords::PATH], array_keys($wordTrial->diff()));
+
+        $promote = (new TrialOperations(new DIContainer(), root: $root))->operations()[0];
+        $wordPromoted = ($promote->handler)(
+            ['workspace' => $wordTrial->id],
+            null,
+            ApprovedPromotion::of($seatContext, $root, $wordTrial->id),
+        );
+        self::assertTrue($wordPromoted['ok'], json_encode($wordPromoted) ?: '');
+
+        $themeTrial = TrialWorkspace::materialize($root, 'seattheme', \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
+        $this->call($this->session($themeTrial->copy), 'ui:theme:set', ['mode' => 'light', 'palette' => ['accentHue' => 195]]);
+        self::assertSame([ThemeStore::PATH], array_keys($themeTrial->diff()));
+
+        $themePromoted = ($promote->handler)(
+            ['workspace' => $themeTrial->id],
+            null,
+            ApprovedPromotion::of($seatContext, $root, $themeTrial->id),
+        );
+        self::assertTrue($themePromoted['ok'], json_encode($themePromoted) ?: '');
+        self::assertSame('light', ThemeStore::forRoot($root)->current()->mode);
     }
 
     private function house(): string

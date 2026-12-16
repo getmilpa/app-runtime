@@ -95,6 +95,7 @@ final readonly class ProposalOperations implements CommandProvider
                     'required' => ['ok'],
                 ],
                 mutating: true,
+                scopes: ['agent:run'],
                 effects: new EffectProfile(
                     mutation: Mutation::Persistent,
                     externality: Externality::None,
