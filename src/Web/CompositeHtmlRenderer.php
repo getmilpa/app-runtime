@@ -80,7 +80,10 @@ final class CompositeHtmlRenderer implements ComponentRendererInterface
             $childPath = $path . 'props.children.' . $index . '.';
             if (\is_array($child['visibleWhen'] ?? null)) {
                 try {
-                    $visible = \Milpa\Live\Expressions\BoundedPredicate::evaluate($child['visibleWhen'], $layoutState);
+                    $scopes = \is_array($request->context->meta['milpa.scopes'] ?? null)
+                        ? array_values(array_filter($request->context->meta['milpa.scopes'], 'is_string'))
+                        : [];
+                    $visible = \Milpa\Live\Expressions\BoundedPredicate::evaluate($child['visibleWhen'], $layoutState, $scopes);
                 } catch (\Milpa\Live\Expressions\InvalidPredicateException $error) {
                     throw new InvalidScreenTree($childPath . 'visibleWhen', $error->getMessage());
                 }

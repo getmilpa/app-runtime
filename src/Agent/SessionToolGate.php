@@ -519,6 +519,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             // admits this call was recorded for OTHER arguments, the human is asked again — for these.
             PolicyDecision::Allow => $this->aRecordedYesCoversTheseArguments($operacion, $arguments)
                 && ! $this->nobodyConsentedToWhatTheOtherDoorDemands($operacion, $arguments, $composicion)
+                && ! $this->outboundMutationWaitsOnAPerson($operacion, $composicion)
                 && ! $this->workWaitsOnAPerson($work, $operacion, $arguments)
                 ? null
                 : $this->askUnlessAConfirmedIntentAdmits($operacion, $arguments, $composicion, $work?->asks),
@@ -796,12 +797,14 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             }
         }
 
+        $keptArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
+
         return new \Milpa\Agent\PendingQuestion(
             id: 'intent-' . substr(sha1($operacion->name . '|' . $valor), 0, 12),
             question: "The request does not name «{$valor}». Confirm {$operacion->name} on «{$valor}»?" . $this->whatAYesDoes(),
             options: AffirmativeAnswer::OPTIONS,
             why: json_encode(
-                ['operation' => $operacion->name, 'arguments' => $arguments],
+                ['operation' => $operacion->name, 'arguments' => \is_array($keptArguments) ? $keptArguments : $arguments],
                 \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES,
             ) ?: null,
             expiresAt: $this->vence()?->format(\DateTimeInterface::ATOM),
@@ -1117,7 +1120,9 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
      */
     private function aRecordedYesCoversTheseArguments(Operation $operacion, array $arguments): bool
     {
-        if (! Consent::demanded($operacion) || ! \in_array($operacion->name, $this->session->permissions, true)) {
+        $requiresExactArguments = Consent::demanded($operacion)
+            || ($operacion->mutating && self::crossesOutboundMutationPerimeter($operacion->effectCeiling()));
+        if (! $requiresExactArguments || ! \in_array($operacion->name, $this->session->permissions, true)) {
             return true;
         }
 
@@ -1650,7 +1655,8 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         ?string $because = null,
         ?array $promotion = null,
     ): \Milpa\Agent\PendingQuestion {
-        $hecho = ['operation' => $operacion, 'arguments' => $arguments];
+        $keptArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
+        $hecho = ['operation' => $operacion, 'arguments' => \is_array($keptArguments) ? $keptArguments : $arguments];
         // What a promotion lands, beside the arguments like `cambios` (greenhouse decisions/0628): the digest the
         // yes is bound to, each changed file as the person reads it, and what the house recorded of the trial.
         if ($promotion !== null) {
@@ -1689,6 +1695,21 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
 
     private function pause(\Milpa\Agent\PendingQuestion $pregunta): string
     {
+        $redactedQuestion = \Milpa\AppRuntime\Config\SecretRedaction::inText($pregunta->question, $this->houseRoot);
+        $redactedWhy = $pregunta->why !== null
+            ? \Milpa\AppRuntime\Config\SecretRedaction::inText($pregunta->why, $this->houseRoot)
+            : null;
+        if ($redactedQuestion !== $pregunta->question || $redactedWhy !== $pregunta->why) {
+            $pregunta = new \Milpa\Agent\PendingQuestion(
+                id: $pregunta->id,
+                question: $redactedQuestion,
+                options: $pregunta->options,
+                why: $redactedWhy,
+                expiresAt: $pregunta->expiresAt,
+                reason: $pregunta->reason,
+            );
+        }
+
         $this->sessions->ask($this->session->id, $pregunta);
 
         $linea = $pregunta->question;
@@ -1707,6 +1728,35 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         // La pregunta y sus opciones son del dominio; **cómo se contesta es de cada superficie**. La
         // CLI lo pone en su `hint`, que es el campo que existe para eso; el TUI pinta su widget.
         return $linea;
+    }
+
+    /**
+     * Defense-in-depth companion to {@see SessionPolicy::decide()} when paired with an older
+     * `milpa/agent` release: an outbound third-party or durable public/unknown mutation never
+     * passes unattended under `auto`/`acknowledge` without an explicit grant in this session.
+     */
+    private function outboundMutationWaitsOnAPerson(Operation $operacion, ?ProfileComposition $composicion): bool
+    {
+        if (! $operacion->mutating || ($composicion !== null && $composicion->confinedByTrial())) {
+            return false;
+        }
+        $effective = $composicion !== null ? $composicion->effective : $operacion->effectCeiling();
+
+        return self::crossesOutboundMutationPerimeter($effective)
+            && ! $this->session->allows($operacion->name, $effective);
+    }
+
+    /**
+     * Whether a mutating call crosses the external house perimeter in a way where a session yes
+     * must stay bound to the exact arguments shown to the human.
+     */
+    private static function crossesOutboundMutationPerimeter(EffectProfile $profile): bool
+    {
+        return match ($profile->externality) {
+            Externality::ThirdParty => true,
+            Externality::Public => $profile->mutation !== Mutation::Ephemeral,
+            default => false,
+        };
     }
 
     /** Si esta herramienta es la contabilidad de la propia sesión — plan y pendientes. */

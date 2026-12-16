@@ -104,7 +104,14 @@ final class LiveComponentPageController
 
         // OWNERSHIP is the framework's half: the state is born owned by the request's verified actor, the same
         // `actor:<id>` the endpoint verifies on the action — never a hand-written string (decisions/0091, the trap).
-        $context = LiveRender::contextForRequest($request, componentId: $name, route: $this->route, locale: $this->locale);
+        $principal = \Milpa\AppRuntime\Auth\LivePrincipal::fromRequest($request);
+        $context = LiveRender::contextForRequest(
+            $request,
+            componentId: $name,
+            route: $this->route,
+            locale: $this->locale,
+            meta: $principal !== null ? ['milpa.scopes' => array_values($principal->scopes)] : [],
+        );
 
         $component = $this->registry->get($name);
         try {

@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Command\CommandProvider;
+use Milpa\Command\Effect\Externality;
 use Milpa\Command\Operation;
 use Milpa\Console\McpProjector;
 use Milpa\Runtime\Config;
@@ -158,11 +159,37 @@ final class BuiltCapabilities
         return match (true) {
             $plan !== null && $plan->refused !== null => ['how' => 'refused', 'why' => $plan->refused],
             $open === self::SWITCHED_OFF => ['how' => 'open', 'why' => $open],
-            $plan === null => ['how' => 'trial'],
+            $plan === null => $this->nonWorkExecution($verb->operation),
             $open !== null => ['how' => 'open', 'why' => $open],
             $plan->asks !== null => ['how' => 'asks', 'why' => $plan->asks],
             default => ['how' => 'house', 'pre_image' => $plan->preImage],
         };
+    }
+
+    /**
+     * Honest execution mode for a mutating verb that is not domain work handled by {@see HouseWork}:
+     * only an operation eligible for a disposable trial runs in one ({@see TrialRouter::eligible()});
+     * one that reaches outside the house or requires confirmation runs in the host process instead.
+     *
+     * @return array{how: 'trial'|'open', why?: string}
+     */
+    private function nonWorkExecution(Operation $operation): array
+    {
+        $externality = $operation->effectCeiling()->externality;
+        if ($externality !== Externality::None) {
+            return [
+                'how' => 'open',
+                'why' => "reaches outside the house ({$externality->value}), so no disposable trial confines it",
+            ];
+        }
+        if ($operation->requiresConfirmation) {
+            return [
+                'how' => 'open',
+                'why' => 'requires confirmation and runs in the host process, not in a disposable trial',
+            ];
+        }
+
+        return ['how' => 'trial'];
     }
 
     /** The `storage` block of the house's config, or null: it declares none, or the kernel cannot be asked. */
