@@ -128,7 +128,7 @@ final class OperationPin
             $units[$unit['name']] = $unit['state'];
         }
         sort($code);
-        ksort($units);
+        ksort($units, \SORT_STRING);
         $effects = $operation->effectCeiling();
         $scopes = $operation->scopes;
         sort($scopes);

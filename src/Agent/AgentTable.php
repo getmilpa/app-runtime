@@ -57,7 +57,7 @@ final class AgentTable
      * would be the bar `skill:load` honours, handed back as a tool — the invoker comes from the
      * surface, never from an argument the model fills.
      */
-    private const ADJUDICAN = ['agent:answer', 'agent:mode', 'agent:goal', 'agent:discard', 'skill:invoke'];
+    private const ADJUDICAN = ['agent:answer', 'agent:mode', 'agent:goal', 'agent:discard', 'skill:invoke', 'proposal:resolve'];
 
     /**
      * ¿Esta operación llega a la mesa del agente?

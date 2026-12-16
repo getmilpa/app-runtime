@@ -689,8 +689,8 @@ final class StandingBook
             return false;
         }
         $given = $signed['authorization']->arguments;
-        ksort($given);
-        ksort($arguments);
+        ksort($given, \SORT_STRING);
+        ksort($arguments, \SORT_STRING);
 
         return $given === $arguments && $this->notAPersonFor($signed['signer']->fingerprint, $grant->to) === null;
     }

@@ -51,11 +51,11 @@ final class HouseWork
     public const PRE_IMAGE_LIMIT = 8 * 1024 * 1024;
 
     /** The house's own operations are never work, whatever they declare: the same names a trial never rehearses. */
-    private const HOUSE_PREFIXES = ['agent:', 'session:', 'capabilities:', 'sandbox:', 'foundation:', 'identity:', 'standing:', 'config:', 'screen:', 'work:'];
+    private const HOUSE_PREFIXES = ['agent:', 'session:', 'capabilities:', 'sandbox:', 'foundation:', 'identity:', 'standing:', 'config:', 'screen:', 'work:', 'proposal:'];
 
     /** Where state never lives: code, configuration, dependencies, the record of decisions, authority, the house's own records. */
     private const NEVER_UNDER = [
-        'src', 'config', 'vendor', '.milpa', 'storage/identity', 'var/trials', 'var/work', 'var/passkey',
+        'src', 'config', 'vendor', '.milpa', 'storage/identity', 'storage/proposals', 'var/trials', 'var/work', 'var/passkey',
         'public', 'bin', 'tests', 'resources', '.git', 'node_modules',
     ];
 
