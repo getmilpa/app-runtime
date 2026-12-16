@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.239.1](https://github.com/getmilpa/app-runtime/compare/v0.239.0...v0.239.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **resident:** seat Dynamic UI v2 scopes and allow resident proposal:raise ([#893](https://github.com/getmilpa/app-runtime/issues/893)) ([559455d](https://github.com/getmilpa/app-runtime/commit/559455d82c81d2a6b50fa5dfe3f2f4f3f52764e3))
+
 ## [0.239.0](https://github.com/getmilpa/app-runtime/compare/v0.238.0...v0.239.0) (2026-12-16)
 
 
