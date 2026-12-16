@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.236.0](https://github.com/getmilpa/app-runtime/compare/v0.235.1...v0.236.0) (2026-12-16)
+
+
+### Features
+
+* **app-runtime:** add AppKernel unified boot/HTTP pipeline and wire dispatcher across all surfaces ([#884](https://github.com/getmilpa/app-runtime/issues/884)) ([e94ef8d](https://github.com/getmilpa/app-runtime/commit/e94ef8db6a680689a1a94f628ccf779cd8096d42))
+
 ## [0.235.1](https://github.com/getmilpa/app-runtime/compare/v0.235.0...v0.235.1) (2026-12-15)
 
 
