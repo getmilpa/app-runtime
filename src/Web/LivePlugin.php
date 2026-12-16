@@ -27,18 +27,15 @@ use Milpa\Http\HttpMethod;
 use Milpa\Http\Routing\HandlerReference;
 use Milpa\Http\Routing\Route;
 use Milpa\Interfaces\Di\DIContainerInterface;
+use Milpa\Interfaces\Event\MilpaEventDispatcherInterface;
 use Milpa\Interfaces\Plugin\PluginInterface;
 use Milpa\Live\Adapters\Alpine\AlpineRuntimeAdapter;
 use Milpa\Live\Components\Autocomplete\AutocompleteComponent;
-use Milpa\Live\Components\Form\CheckboxComponent;
-use Milpa\Live\Components\Form\InputComponent;
-use Milpa\Live\Components\Form\SelectComponent;
-use Milpa\Live\Components\Form\TextareaComponent;
-use Milpa\Live\Components\Dashboard\DashboardGridComponent;
 use Milpa\Live\Components\Dashboard\DataTableComponent;
-use Milpa\Live\Components\ContentComponent;
-use Milpa\Live\Components\StateMachineComponent;
 use Milpa\Live\Components\Dashboard\MetricCardComponent;
+use Milpa\Live\Components\Library;
+use Milpa\Live\Components\StateMachineComponent;
+use Milpa\Live\Components\WebLibrary;
 use Milpa\Live\Contracts\Component\ComponentDefinitionInterface;
 use Milpa\Live\Contracts\Data\DataSourceRegistryInterface;
 use Milpa\Live\DataSource\ArrayDataSource;
@@ -53,6 +50,8 @@ use Milpa\Live\Assets\ComponentAssetOrchestrator;
 use Milpa\Live\Assets\ComponentMessages;
 use Milpa\Live\Http\LiveEndpoint;
 use Milpa\Live\Rendering\AutocompleteHtmlRenderer;
+use Milpa\Live\Rendering\BrandMarkHtmlRenderer;
+use Milpa\Live\Rendering\CodeBlockHtmlRenderer;
 use Milpa\Live\Rendering\ComponentRendererRegistry;
 use Milpa\Live\ValueObjects\RenderTarget;
 use Milpa\Live\Rendering\DashboardHtmlRenderer;
@@ -124,23 +123,31 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
     ];
 
     /**
-     * Default component definitions shipped with the live door. These populate the same mutable registry
-     * an app extends with constructed objects; they are not an exclusive list of screen types (0327).
-     * The built-in autocomplete uses inline options collected from stored declarations (0165).
+     * All built-in component definitions shipped by `milpa/live` and `milpa/live-web`, derived from
+     * their {@see \Milpa\Live\Contracts\Component\DeclaresComponents} libraries so `LivePlugin`,
+     * `ScreenOperations`, and `ScreenDraftFeature` share a single source of truth (greenhouse
+     * decisions/0327, 0650).
+     *
+     * @return array<string, class-string<ComponentDefinitionInterface>>
      */
-    private const DECLARABLE_TYPES = [
-        'data-table' => DataTableComponent::class,
-        'metric-card' => MetricCardComponent::class,
-        'state-machine' => StateMachineComponent::class,
-        'autocomplete' => AutocompleteComponent::class,
-        'input' => InputComponent::class,
-        'textarea' => TextareaComponent::class,
-        'select' => SelectComponent::class,
-        'checkbox' => CheckboxComponent::class,
-        'dashboard-grid' => DashboardGridComponent::class,
-        // Readable entries (greenhouse decisions/0464) — registered only where live-web ships it (≥ 0.31).
-        'content' => ContentComponent::class,
-    ];
+    public static function declarableTypes(): array
+    {
+        $types = [];
+        foreach ((new Library())->declaredComponents() as $class) {
+            if (class_exists($class) && is_subclass_of($class, ComponentDefinitionInterface::class)) {
+                $types[$class::contract()->name] = $class;
+            }
+        }
+        if (class_exists(WebLibrary::class)) {
+            foreach ((new WebLibrary())->declaredComponents() as $class) {
+                if (class_exists($class) && is_subclass_of($class, ComponentDefinitionInterface::class)) {
+                    $types[$class::contract()->name] = $class;
+                }
+            }
+        }
+
+        return $types;
+    }
 
     private ?string $route = null;
 
@@ -174,18 +181,29 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         $noncePath = str_starts_with($noncePath, '/') ? $noncePath : $this->root() . '/' . $noncePath;
         @mkdir(\dirname($noncePath), 0o777, true);
 
+        // GET and POST are one live wire. They must resolve presentation through the same authorized
+        // override ledger and language, otherwise the first action silently reverts the page's look or words.
+        $locale = \is_string($live['locale'] ?? null) ? (string) $live['locale'] : ComponentMessages::DEFAULT_LOCALE;
+        $dispatcher = $this->container->getContainer()->has(MilpaEventDispatcherInterface::class)
+            ? $this->container->get(MilpaEventDispatcherInterface::class)
+            : null;
+        $dispatcher = $dispatcher instanceof MilpaEventDispatcherInterface ? $dispatcher : null;
+
+        // Ensure the shared readings registry exists before any later plugin registers into it (decisions/0484, 0650).
+        HouseReadings::in($this->container);
+
         $codec = new SignedXhtmlStateTransferCodec(new XhtmlStateTransferCodec(), new HmacStateSigner($secret), new FileNonceStore($noncePath));
         $csrf = new HmacCsrfGuard($secret);
         $components = $this->components($live);
-        $dashboard = new DashboardHtmlRenderer(new AlpineRuntimeAdapter(), $codec);
-        $autocomplete = new AutocompleteHtmlRenderer(new AlpineRuntimeAdapter(), $codec);
-        $form = new FormPrimitiveHtmlRenderer(new AlpineRuntimeAdapter(), $codec);
+        $dashboard = new DashboardHtmlRenderer(new AlpineRuntimeAdapter(), $codec, dispatcher: $dispatcher, locale: $locale);
+        $autocomplete = new AutocompleteHtmlRenderer(new AlpineRuntimeAdapter(), $codec, dispatcher: $dispatcher, locale: $locale);
+        $form = new FormPrimitiveHtmlRenderer(new AlpineRuntimeAdapter(), $codec, dispatcher: $dispatcher);
         // `StateMachineHtmlRenderer` ships in milpa/live-web only from the version that added it (decisions/0164);
         // guard its use so a newer app-runtime still BOOTS against an older live-web instead of a hard fatal —
         // graceful degradation, a state-machine screen simply has no renderer there. The dashboard, autocomplete
         // and form renderers predate it, so they are unconditional.
         $stateMachine = class_exists(StateMachineHtmlRenderer::class)
-            ? new StateMachineHtmlRenderer(new AlpineRuntimeAdapter(), $codec)
+            ? new StateMachineHtmlRenderer(new AlpineRuntimeAdapter(), $codec, locale: $locale)
             : null;
         // Dispatch to a renderer by the component's contract type (greenhouse decisions/0164): the shipped
         // renderers are each single-family and throw for the rest, so the page controller cannot hold one for
@@ -199,9 +217,12 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         if ($stateMachine !== null) {
             $byContract['state-machine'] = $stateMachine;
         }
-        // GET and POST are one live wire. They must resolve presentation through the same authorized
-        // override ledger and language, otherwise the first action silently reverts the page's look or words.
-        $locale = \is_string($live['locale'] ?? null) ? (string) $live['locale'] : ComponentMessages::DEFAULT_LOCALE;
+        if (class_exists(BrandMarkHtmlRenderer::class)) {
+            $byContract['brand-mark'] = new BrandMarkHtmlRenderer();
+        }
+        if (class_exists(CodeBlockHtmlRenderer::class)) {
+            $byContract['code-block'] = new CodeBlockHtmlRenderer();
+        }
         // `content` ships in milpa/live-web from 0.31 (decisions/0464); an older live-web still boots, and a
         // content screen simply has no renderer there — the same degradation as state-machine above.
         if (class_exists(ContentHtmlRenderer::class)) {
@@ -247,8 +268,10 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
             route: $route,
             renderers: $registeredRenderers,
             renderProps: $renderProps,
+            dispatcher: $dispatcher,
             assetOrchestrator: $assets,
             locale: $locale,
+            operationInvoker: new GovernedActionOperationInvoker($this->container),
         );
 
         $this->container->registerService(StateTransferCodecInterface::class, $codec);
@@ -303,7 +326,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         if ($pages instanceof LiveComponentPageController) {
             $this->container->registerService(MountedScreenController::class, new MountedScreenController($this->screenStore(), $pages));
         }
-        ScreenDraftFeature::boot($this->container, $screens, $this->root(), $route, $secret);
+        ScreenDraftFeature::boot($this->container, $screens, $this->root(), $route, $secret, $this->overrideStore());
         $this->route = $route;
     }
 
@@ -505,7 +528,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         return [
             ...(new ScreenOperations(
                 $this->screenStore(),
-                array_keys(self::DECLARABLE_TYPES),
+                array_keys(self::declarableTypes()),
                 $this->layoutStateStore(),
                 fn (): ?ScreenComponents => $this->container->has(ScreenComponents::class) ? $this->container->get(ScreenComponents::class) : null,
                 $this->whyUnmounted(...),
@@ -601,7 +624,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         if (! $registry instanceof ComponentRegistryInterface) {
             throw new \LogicException('LivePlugin requires a component registry');
         }
-        $declared = array_merge(self::DECLARABLE_TYPES, \is_array($live['components'] ?? null) ? $live['components'] : [
+        $declared = array_merge(self::declarableTypes(), \is_array($live['components'] ?? null) ? $live['components'] : [
             'data-table' => DataTableComponent::class,
             'metric-card' => MetricCardComponent::class,
             'state-machine' => StateMachineComponent::class,
@@ -656,7 +679,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
      */
     private function collectSources(string $type, array $props, InMemoryDataSourceRegistry $sources): void
     {
-        $class = self::DECLARABLE_TYPES[$type] ?? null;
+        $class = self::declarableTypes()[$type] ?? null;
         if ($class === AutocompleteComponent::class) {
             $source = \is_string($props['source'] ?? null) ? $props['source'] : '';
             $options = \is_array($props['options'] ?? null) ? array_values(array_filter($props['options'], 'is_array')) : [];

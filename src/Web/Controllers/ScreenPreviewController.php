@@ -6,6 +6,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Web\Controllers;
 
 use Milpa\AppRuntime\Auth\LivePrincipal;
+use Milpa\AppRuntime\Live\PresentationOverrideStore;
 use Milpa\AppRuntime\Web\{ScreenDrafts,ScreenPreviewRegistry,ScreenBuild,CompositeHtmlRenderer,RegisteredHtmlRenderer,LivePageProvider};
 use Milpa\Live\Assets\{ComponentAssetOrchestrator,ComponentMessages};
 use Milpa\Live\Security\{SignedXhtmlStateTransferCodec,HmacStateSigner,FileNonceStore,HmacCsrfGuard,ContractInteractionAuthorizer};
@@ -17,7 +18,7 @@ use Psr\Http\Message\{ServerRequestInterface,ResponseInterface};
 /** An isolated live wire per immutable revision; production signatures never authorize preview actions or vice versa. */
 final readonly class ScreenPreviewController
 {
-    public function __construct(private ScreenDrafts $drafts, private ScreenPreviewRegistry $previews, private ScreenBuild $build, private string $secret, private string $root, private string $route, private string $locale = ComponentMessages::DEFAULT_LOCALE)
+    public function __construct(private ScreenDrafts $drafts, private ScreenPreviewRegistry $previews, private ScreenBuild $build, private string $secret, private string $root, private string $route, private string $locale = ComponentMessages::DEFAULT_LOCALE, private ?PresentationOverrideStore $overrides = null)
     {
     }
     /** GET mounts and POST handles the same isolated graph with normal live authorization. */
@@ -50,7 +51,7 @@ final readonly class ScreenPreviewController
             $locale = is_string($definition['props']['locale'] ?? null) && $definition['props']['locale'] !== ''
                 ? $definition['props']['locale']
                 : $this->locale;
-            $assets = new ComponentAssetOrchestrator();
+            $assets = new ComponentAssetOrchestrator(overrides: $this->overrides);
             if ($request->getMethod() === 'POST') {
                 $endpoint = new LiveEndpoint($env->components, $codec, new ContractInteractionAuthorizer($env->components), $csrf, $endpointRoute, renderers:$env->renderers, assetOrchestrator:$assets, locale:$locale);
                 return (new LiveController($endpoint))->handle($request);
