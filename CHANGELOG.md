@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.240.0](https://github.com/getmilpa/app-runtime/compare/v0.239.2...v0.240.0) (2026-12-16)
+
+
+### Features
+
+* emit full SafeThemeMorph HTML attributes for @milpa/design 0.10.0 ([#897](https://github.com/getmilpa/app-runtime/issues/897)) ([266c07a](https://github.com/getmilpa/app-runtime/commit/266c07aa5a82098b9a892af1f3ee119838d4ffec))
+
 ## [0.239.2](https://github.com/getmilpa/app-runtime/compare/v0.239.1...v0.239.2) (2026-12-16)
 
 
