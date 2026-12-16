@@ -64,6 +64,8 @@ final class Operations
     {
         self::authoringBoundary($container, $root);
         $operaciones = [];
+        /** @var list<array{0: CatalogueBorrower, 1: list<string>}> $prestatarios */
+        $prestatarios = [];
 
         foreach ($declared as $clase) {
             if (!class_exists($clase) || !is_a($clase, CommandProvider::class, true)) {
@@ -71,8 +73,13 @@ final class Operations
             }
             /** @var CommandProvider $instancia */
             $instancia = new $clase($container);
+            $suyas = [];
             foreach ($instancia->operations() as $operacion) {
                 $operaciones[] = $operacion;
+                $suyas[] = $operacion->name;
+            }
+            if ($instancia instanceof CatalogueBorrower) {
+                $prestatarios[] = [$instancia, $suyas];
             }
         }
 
@@ -82,8 +89,13 @@ final class Operations
             $instancia = ($reflexion->getConstructor()?->getNumberOfParameters() ?? 0) > 0
                 ? $reflexion->newInstance($container)
                 : $reflexion->newInstance();
+            $suyas = [];
             foreach ($instancia->operations() as $operacion) {
                 $operaciones[] = $operacion;
+                $suyas[] = $operacion->name;
+            }
+            if ($instancia instanceof CatalogueBorrower) {
+                $prestatarios[] = [$instancia, $suyas];
             }
         }
 
@@ -95,7 +107,8 @@ final class Operations
         // THE BOUNDARY IS TOLD WHAT IT WILL BE ASKED TO RUN (greenhouse decisions/0615, the fifth review, 5-M3). This
         // installed it and returned: only the terminal and the agent's catalogue told it anything, so the boundary
         // of a web process knew no operation by name — and its judge of standing grants was not asked.
-        return \Milpa\AppRuntime\Agent\PluginAuthoringPolicy::catalogue($container, array_map(\Milpa\AppRuntime\Agent\RecordedEdit::operation(...), $operaciones));
+        // Run borrowed ceiling resolution identically to Operations::all() (greenhouse decisions/0650).
+        return \Milpa\AppRuntime\Agent\PluginAuthoringPolicy::catalogue($container, array_map(\Milpa\AppRuntime\Agent\RecordedEdit::operation(...), self::withBorrowedCeilings($operaciones, $prestatarios)));
     }
 
     /**

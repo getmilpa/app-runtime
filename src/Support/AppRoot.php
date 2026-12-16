@@ -15,7 +15,9 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Support;
 
 use Milpa\Interfaces\Di\DIContainerInterface;
+use Milpa\Plugin\Contracts\AppRoot as PluginAppRoot;
 use Milpa\Runtime\Kernel;
+use Milpa\Runtime\Support\AppRoot as RuntimeAppRoot;
 use Milpa\Runtime\Support\RootResolver;
 
 /**
@@ -60,11 +62,29 @@ final class AppRoot
      */
     public static function of(DIContainerInterface $container, string $who): string
     {
-        if ($container->getContainer()->has(Kernel::class)) {
+        $psr11 = $container->getContainer();
+
+        if ($psr11->has(Kernel::class)) {
             $kernel = $container->get(Kernel::class);
 
             if ($kernel instanceof Kernel) {
                 return $kernel->root();
+            }
+        }
+
+        if ($psr11->has(RuntimeAppRoot::class)) {
+            $runtimeRoot = $container->get(RuntimeAppRoot::class);
+
+            if ($runtimeRoot instanceof RuntimeAppRoot && trim($runtimeRoot->path) !== '') {
+                return $runtimeRoot->path;
+            }
+        }
+
+        if ($psr11->has(PluginAppRoot::class)) {
+            $pluginRoot = $container->get(PluginAppRoot::class);
+
+            if ($pluginRoot instanceof PluginAppRoot && trim($pluginRoot->path) !== '') {
+                return $pluginRoot->path;
             }
         }
 

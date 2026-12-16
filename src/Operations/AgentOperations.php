@@ -4036,7 +4036,7 @@ class AgentOperations implements CommandProvider
                 static fn (Operation $op): bool => AgentTable::offers($op) && $registry->getDefinition(McpProjector::toolName($op->name)) === null,
             ));
             if ($fresh !== []) {
-                (new McpProjector())->projectAll($fresh, $registry, $kernel->container());
+                (new McpProjector(\Milpa\AppRuntime\Support\AppKernel::dispatcherOf($kernel)))->projectAll($fresh, $registry, $kernel->container());
             }
             if ($gate instanceof SessionToolGate) {
                 $gate->sees($all);
@@ -6496,7 +6496,7 @@ class AgentOperations implements CommandProvider
         ));
 
         if ($faltantes !== []) {
-            (new McpProjector())->projectAll($faltantes, $registry, $kernel->container());
+            (new McpProjector(\Milpa\AppRuntime\Support\AppKernel::dispatcherOf($kernel)))->projectAll($faltantes, $registry, $kernel->container());
         }
 
         // A SEAT'S CALL TO A BUILT VERB IS JUDGED BY THE HOUSE'S POLICY, NOT BY THE WORD THE VERB DECLARES
