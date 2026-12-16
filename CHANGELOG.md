@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.241.0](https://github.com/getmilpa/app-runtime/compare/v0.240.0...v0.241.0) (2026-12-16)
+
+
+### Features
+
+* allow disabling Authorization embedding in live boot HTML ([#899](https://github.com/getmilpa/app-runtime/issues/899)) ([adf3d44](https://github.com/getmilpa/app-runtime/commit/adf3d444bd6652c789e534c2119f612c2408268f))
+
 ## [0.240.0](https://github.com/getmilpa/app-runtime/compare/v0.239.2...v0.240.0) (2026-12-16)
 
 
