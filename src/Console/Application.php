@@ -1716,7 +1716,7 @@ final class Application
         $also = [];
         if (Capabilities::installed('devtools')) {
             $also[] = ['doctor', 'doctor', 'Explain the architectural state of this app WITHOUT booting it'];
-            $also[] = ['repair', 'repair <package>', 'Install a package that `coa doctor` recommended and verify boot'];
+            $also[] = ['repair', 'repair <package>', 'Install a package recommended by `' . Capabilities::cli() . 'doctor` and verify boot'];
             $also[] = ['update', 'update [--dry-run]', 'Update `milpa/*` packages and verify the app still boots'];
         }
         if (Capabilities::installed('mcp-server')) {
