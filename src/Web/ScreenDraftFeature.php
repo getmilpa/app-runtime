@@ -12,7 +12,7 @@ use Milpa\Live\Adapters\Alpine\AlpineRuntimeAdapter;
 use Milpa\Live\Assets\{ComponentAssetOrchestrator,ComponentMessages};
 use Milpa\Live\Components\Autocomplete\AutocompleteComponent;
 use Milpa\Live\DataSource\InMemoryDataSourceRegistry;
-use Milpa\Live\Rendering\{AutocompleteHtmlRenderer,BrandMarkHtmlRenderer,CodeBlockHtmlRenderer,ComponentRendererRegistry,ContentHtmlRenderer,DashboardHtmlRenderer,FormPrimitiveHtmlRenderer,StateMachineHtmlRenderer};
+use Milpa\Live\Rendering\{AutocompleteHtmlRenderer,BrandMarkHtmlRenderer,CodeBlockHtmlRenderer,ComponentRendererRegistry,ContentHtmlRenderer,DashboardHtmlRenderer,FormPrimitiveHtmlRenderer,PrimitivesHtmlRenderer,StateMachineHtmlRenderer};
 use Milpa\Live\Security\{SignedXhtmlStateTransferCodec,HmacStateSigner,FileNonceStore,HmacCsrfGuard,ContractInteractionAuthorizer};
 use Milpa\Live\Transport\XhtmlStateTransferCodec;
 use Milpa\Live\Runtime\InMemoryComponentRegistry;
@@ -30,6 +30,7 @@ final class ScreenDraftFeature
         string $route,
         string $secret,
         ?PresentationOverrideStore $overrides = null,
+        ?ThemeStore $themeStore = null,
     ): void {
         $previews = new ScreenPreviewRegistry();
         $build = new ScreenBuild($root);
@@ -37,6 +38,7 @@ final class ScreenDraftFeature
         $liveConfig = is_array($live) ? $live : [];
         $locale = is_string($liveConfig['locale'] ?? null) ? (string) $liveConfig['locale'] : ComponentMessages::DEFAULT_LOCALE;
         $overrideStore = $overrides ?? PresentationOverrideStore::fromConfig($liveConfig, $root);
+        $resolvedThemeStore = $themeStore ?? ThemeStore::forRoot($root);
         self::registerBuiltinPreviews($previews, $locale);
         $drafts = new ScreenDrafts(
             ScreenStore::fromConfig($liveConfig, $root),
@@ -60,7 +62,7 @@ final class ScreenDraftFeature
         $container->registerService(ScreenPreviewRegistry::class, $previews);
         $container->registerService(ScreenDrafts::class, $drafts);
         $container->registerService(ScreenDraftOperations::class, new ScreenDraftOperations($drafts, $route));
-        $container->registerService(ScreenPreviewController::class, new ScreenPreviewController($drafts, $previews, $build, $secret, $root, $route, $locale, $overrideStore));
+        $container->registerService(ScreenPreviewController::class, new ScreenPreviewController($drafts, $previews, $build, $secret, $root, $route, $locale, $overrideStore, $resolvedThemeStore));
         $key = hash_hmac('sha256', 'screen-review', $secret);
         $codec = new SignedXhtmlStateTransferCodec(new XhtmlStateTransferCodec(), new HmacStateSigner($key), new FileNonceStore($root . '/var/screen-review/nonces.json'));
         $csrf = new HmacCsrfGuard($key);
@@ -102,6 +104,7 @@ final class ScreenDraftFeature
                     'brand-mark' => new BrandMarkHtmlRenderer(),
                     'code-block' => new CodeBlockHtmlRenderer(),
                     'content' => new ContentHtmlRenderer($locale),
+                    'stack', 'badge', 'callout', 'progress', 'tabs', 'disclosure' => new PrimitivesHtmlRenderer(new AlpineRuntimeAdapter(), $env->codec),
                     default => new DashboardHtmlRenderer(new AlpineRuntimeAdapter(), $env->codec, locale: $locale),
                 };
                 $env->renderers->registerFor($type, $renderer);

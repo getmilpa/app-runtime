@@ -19,6 +19,8 @@ use Milpa\AppRuntime\Web\LivePageProvider;
 use Milpa\AppRuntime\Web\LiveRender;
 use Milpa\AppRuntime\Web\InvalidScreenTree;
 use Milpa\AppRuntime\Web\ReadingDenied;
+use Milpa\AppRuntime\Web\ThemeStore;
+use Milpa\Live\Theme\SafeThemeMorph;
 use Milpa\Live\Support\DesignTokens;
 use Milpa\Live\Support\ComponentStyles;
 use Milpa\Live\Support\Html;
@@ -58,6 +60,7 @@ final class LiveComponentPageController
         private readonly string $locale = ComponentMessages::DEFAULT_LOCALE,
         private readonly ComponentAssetOrchestrator $assets = new ComponentAssetOrchestrator(),
         private readonly ?string $assetsRoute = null,
+        private readonly ?ThemeStore $themeStore = null,
     ) {
     }
 
@@ -129,11 +132,16 @@ final class LiveComponentPageController
             $urls[DesignTokens::FONTS],
             ComponentStyles::url(($this->assetsRoute ?? $this->route) . '/assets'),
         ]))->merge($rendered->clientAssets());
-        $document = '<!doctype html><html lang="' . Html::escape($this->locale) . '" data-theme="dark"><head>'
+        $theme = $this->themeStore?->current() ?? SafeThemeMorph::defaults();
+        $themeStyle = ($this->themeStore !== null && $this->themeStore->isCustomized())
+            ? '<style id="milpa-theme-morph">' . $theme->toCss() . '</style>'
+            : '';
+        $document = '<!doctype html><html lang="' . Html::escape($this->locale) . '" data-theme="' . Html::escape($theme->mode) . '"><head>'
             . '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
             . '<title>' . Html::escape($name) . '</title>'
             . DesignTokens::iconLink($urls[DesignTokens::APP_ICON])
             . $boot->html(clientAssets: $clientAssets)
+            . $themeStyle
             . '<style>body{margin:0;padding:var(--space-4);background:var(--bg);color:var(--text);font-family:var(--font-body)}[x-cloak]{display:none!important}</style>'
             . $declared->styleTag()
             . '</head><body>' . $rendered->output . "\n" . $declared->messagesTag() . $declared->scriptTag()

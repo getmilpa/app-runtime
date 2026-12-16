@@ -106,10 +106,10 @@ final class WaveBLiveWiringTest extends TestCase
         ]);
         $container->registerService(Kernel::class, $kernel);
 
-        // 1. All 20 built-in types from Library + WebLibrary are declarable and rendered.
+        // 1. All 26 built-in types from Library + WebLibrary (including Dynamic UI v2 primitives) are declarable and rendered.
         $declarable = LivePlugin::declarableTypes();
-        self::assertCount(20, $declarable);
-        foreach ([...ScreenTree::CONTAINERS, 'brand-mark', 'code-block', 'content', 'state-machine'] as $type) {
+        self::assertCount(26, $declarable);
+        foreach ([...ScreenTree::CONTAINERS, 'brand-mark', 'code-block', 'content', 'state-machine', 'badge', 'callout', 'progress', 'tabs'] as $type) {
             self::assertArrayHasKey($type, $declarable);
         }
 

@@ -14,32 +14,31 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Web;
 
+use Milpa\Live\Expressions\BoundedPredicate;
+use Milpa\Live\Expressions\InvalidPredicateException;
+use Milpa\Live\Formatting\FormatterId;
+use Milpa\Live\Formatting\ValueFormatter;
+
 /**
- * The words a HOUSE added to its visual language (greenhouse decisions/0465).
+ * The words a HOUSE added to its visual language (greenhouse decisions/0465, 0651).
  *
- * Milpa brings a base vocabulary (`data-table`, `content`, `metric-card`, …). A house whose domain
- * thinks in other terms — hypotheses, evidence, contradictions — can name a new expression, and every
- * later session can discover it and use it without the framework changing and without the context of
- * whoever made it.
- *
- * ── WHAT A WORD IS ──────────────────────────────────────────────────────────────────────────────
- *
- * Only what is actually new about it: a NAME, a PURPOSE (`summary`, what discovery shows), typed
- * INPUTS, and a COMPOSITION — a screen tree of components this house already registers, with `"$input"`
- * where an input goes. Painting, escaping, layout, words in the page's language, signed state and
- * serving all exist already; the word only says how its inputs map onto them.
+ * Milpa brings a base vocabulary (`data-table`, `content`, `metric-card`, `stack`, `badge`, …).
+ * A house whose domain thinks in higher-level terms can define named, typed, composable words
+ * built from registered primitives AND other house words — with typed defaults/enums, closed
+ * value formatters (`{"$bind": "input", "format": "currency"}`), and bounded `visibleWhen`
+ * predicates — verified at define time by Tarjan SCC cycle detection and saturating expansion
+ * budgets (anti-Billion-Laughs).
  *
  * ── THE RED LINE ────────────────────────────────────────────────────────────────────────────────
  *
- * A word can never carry markup. The composition names registered types and their props, and any key
- * called `html` or ending in `Html`, at any depth, is refused — the same as an unknown type, a `$name`
- * that is not an input, an input nothing reads, or a name the framework already uses. «Agent, write
- * frontend» is exactly what this store exists not to be.
+ * A word can never carry raw markup. Any key called `html` or ending in `Html`, at any depth, is
+ * refused — alongside unknown types, cycles, exponential expansion bombs, unknown formatters,
+ * invalid predicates, stray/unused inputs, or names the framework already registers.
  *
  * ── WHERE IT LIVES ──────────────────────────────────────────────────────────────────────────────
  *
- * `config/components.json`, in the versioned tree: a word is rehearsed in a trial and promoted like any
- * other work (decisions/0463), and it belongs to THIS house — another house does not know it.
+ * `config/components.json`, in the versioned tree: rehearsed in a trial and promoted with
+ * `milpa:component:define`.
  */
 final class ComponentWords
 {
@@ -91,30 +90,34 @@ final class ComponentWords
     }
 
     /**
-     * Add a word — or a new version of it — after checking every rule; refused by name and path.
+     * Add a word — or a new version of it — after checking every rule, cycle freedom, and
+     * expansion budget; refused by name and path.
      *
      * @param array<string, mixed>                $input      name, summary, inputs, composition
      * @param list<string>                        $primitives the component types this house registers
-     * @param array<string, array<string, mixed>> $schemas    each primitive's propsSchema, when known:
-     *                                                        what lets a word be judged against its root
+     * @param array<string, array<string, mixed>> $schemas    each primitive's propsSchema, when known
      *
      * @return array<string, mixed>
      */
-    public function define(array $input, array $primitives, array $schemas = []): array
+    public function define(array $input, array $primitives, array $schemas = [], ?ScreenStore $screens = null): array
     {
-        try {
-            $word = self::validate($input, $primitives, $schemas);
-        } catch (InvalidScreenTree $error) {
-            return ['ok' => false, 'error' => 'invalid word', 'path' => $error->path, 'reason' => $error->getMessage()];
-        }
-
         $lock = $this->lock();
         try {
             $all = $this->all();
+            try {
+                $word = self::validate($input, $primitives, $schemas, $all);
+                $candidateAll = $all;
+                $candidateAll[$word['name']] = $word + ['version' => (int) ($all[$word['name']]['version'] ?? 0) + 1];
+                $metrics = ComponentWordGraph::assertAcyclicAndBounded($candidateAll);
+            } catch (InvalidScreenTree $error) {
+                return ['ok' => false, 'error' => 'invalid word', 'path' => $error->path, 'reason' => $error->getMessage()];
+            }
+
             $word['version'] = (int) ($all[$word['name']]['version'] ?? 0) + 1;
             $all[$word['name']] = $word;
             ksort($all);
             $this->write($all);
+            $usedBy = self::computeUsedBy($word['name'], $all, $screens);
         } finally {
             fclose($lock);
         }
@@ -123,16 +126,20 @@ final class ComponentWords
             'ok' => true,
             'word' => $word['name'],
             'version' => $word['version'],
+            'metrics' => $metrics[$word['name']] ?? ['depth' => 1, 'expandedNodes' => 1],
+            'usedBy' => $usedBy,
             'use' => ['operation' => 'screen:declare', 'arguments' => ['name' => '<screen>', 'type' => $word['name'], 'props' => array_fill_keys(array_keys($word['inputs']), '<value>')]],
         ];
     }
 
     /**
-     * Retire a word. Screens already declared with it keep what they compiled to.
+     * Retire a word and report its blast radius (dependent words and screens).
+     *
+     * Screens already declared with it keep what they compiled to.
      *
      * @return array<string, mixed>
      */
-    public function forget(string $name): array
+    public function forget(string $name, ?ScreenStore $screens = null): array
     {
         $lock = $this->lock();
         try {
@@ -140,71 +147,62 @@ final class ComponentWords
             if (! isset($all[$name])) {
                 return ['ok' => false, 'error' => "this house has no word «{$name}»"];
             }
+            $usedBy = self::computeUsedBy($name, $all, $screens);
             unset($all[$name]);
             $this->write($all);
         } finally {
             fclose($lock);
         }
 
-        return ['ok' => true, 'forgotten' => $name];
+        return ['ok' => true, 'forgotten' => $name, 'usedBy' => $usedBy];
     }
 
     /**
-     * Compile a use of a word into the screen tree it stands for: the root type, its props with every
-     * `"$input"` replaced by the given value, and which word and version produced it.
+     * Reports every house word and declared screen that depends directly or transitively on `$name`.
+     *
+     * @return array{words: list<string>, screens: list<string>}
+     */
+    public function usedBy(string $name, ?ScreenStore $screens = null): array
+    {
+        return self::computeUsedBy($name, $this->all(), $screens);
+    }
+
+    /**
+     * Compile a use of a word into a pure primitive screen tree: resolves typed inputs (applying
+     * defaults and validating enums), applies formatted `$bind` values, evaluates `visibleWhen`
+     * predicates, and recursively expands nested house words under a live {@see RenderBudget}.
      *
      * @param array<string, mixed> $props
+     * @param list<string>         $scopes Principal scopes available to `hasScope` predicates.
      *
      * @return array{type: string, props: array<string, mixed>, word: array{name: string, version: int, inputs: array<string, mixed>}}
      */
-    public function compile(string $name, array $props): array
+    public function compile(string $name, array $props, array $scopes = []): array
     {
-        $word = $this->word($name) ?? throw new InvalidScreenTree('type', "this house has no word «{$name}»");
-        $given = [];
-        foreach ($word['inputs'] as $input => $spec) {
-            if (! \array_key_exists($input, $props)) {
-                if (($spec['required'] ?? true) === true) {
-                    throw new InvalidScreenTree('props.' . $input, "«{$name}» needs «{$input}» ({$spec['type']})");
-                }
-                $given[$input] = null;
-                continue;
-            }
-            if (! self::isOfType($props[$input], (string) $spec['type'])) {
-                throw new InvalidScreenTree('props.' . $input, "«{$input}» must be {$spec['type']}");
-            }
-            $given[$input] = $props[$input];
-        }
-        foreach (array_keys($props) as $extra) {
-            if (! \array_key_exists((string) $extra, $word['inputs'])) {
-                throw new InvalidScreenTree('props.' . $extra, "«{$name}» has no input «{$extra}»; its inputs are: " . implode(', ', array_keys($word['inputs'])));
-            }
-        }
+        $all = $this->all();
+        $budget = new RenderBudget();
 
-        $tree = self::substitute($word['composition'], $given);
-
-        return [
-            'type' => (string) $tree['type'],
-            'props' => \is_array($tree['props'] ?? null) ? $tree['props'] : [],
-            'word' => ['name' => $name, 'version' => (int) $word['version'], 'inputs' => $given],
-        ];
+        return $this->compileFromGraph($name, $props, $all, $scopes, $budget, 1, 'props');
     }
 
     /**
-     * What discovery shows for each word: its purpose, its inputs, what it composes, who provides it.
+     * What discovery shows for each word: its purpose, its inputs, the primitives it transitively
+     * composes, direct nested words, and who provides it.
      *
      * @return list<array<string, mixed>>
      */
     public function catalogue(): array
     {
+        $all = $this->all();
         $rows = [];
-        foreach ($this->all() as $word) {
+        foreach ($all as $word) {
             $rows[] = [
                 'name' => $word['name'],
                 'contractVersion' => 'house-' . $word['version'],
                 'providedBy' => 'house',
                 'summary' => $word['summary'],
                 'inputs' => $word['inputs'],
-                'composes' => array_values(array_unique(self::types($word['composition']))),
+                'composes' => ComponentWordGraph::transitivePrimitives($word['name'], $all),
             ];
         }
 
@@ -212,13 +210,150 @@ final class ComponentWords
     }
 
     /**
+     * @param array<string, mixed>                                                                                                                              $props
+     * @param array<string, array{name: string, summary: string, inputs: array<string, array<string, mixed>>, composition: array<string, mixed>, version: int}> $all
+     * @param list<string>                                                                                                                                      $scopes
+     *
+     * @return array{type: string, props: array<string, mixed>, word: array{name: string, version: int, inputs: array<string, mixed>}}
+     */
+    private function compileFromGraph(
+        string $name,
+        array $props,
+        array $all,
+        array $scopes,
+        RenderBudget $budget,
+        int $depth,
+        string $pathPrefix,
+    ): array {
+        $word = $all[$name] ?? throw new InvalidScreenTree('type', "this house has no word «{$name}»");
+        $budget->enter($depth, $pathPrefix);
+
+        $given = self::bindInputs($name, $word['inputs'], $props, $pathPrefix);
+        $tree = self::substitute($word['composition'], $given);
+        $expanded = $this->expandNode($tree, $all, $given, $scopes, $budget, $depth, $pathPrefix);
+
+        return [
+            'type' => (string) $expanded['type'],
+            'props' => \is_array($expanded['props'] ?? null) ? $expanded['props'] : [],
+            'word' => ['name' => $name, 'version' => (int) $word['version'], 'inputs' => $given],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed>                                                                                                                              $node
+     * @param array<string, array{name: string, summary: string, inputs: array<string, array<string, mixed>>, composition: array<string, mixed>, version: int}> $all
+     * @param array<string, mixed>                                                                                                                              $given
+     * @param list<string>                                                                                                                                      $scopes
+     *
+     * @return array<string, mixed>
+     */
+    private function expandNode(
+        array $node,
+        array $all,
+        array $given,
+        array $scopes,
+        RenderBudget $budget,
+        int $depth,
+        string $path,
+    ): array {
+        unset($node['visibleWhen']);
+        $type = (string) ($node['type'] ?? '');
+        $props = \is_array($node['props'] ?? null) ? $node['props'] : [];
+
+        if (isset($all[$type])) {
+            $compiled = $this->compileFromGraph($type, $props, $all, $scopes, $budget, $depth + 1, $path);
+
+            return ['type' => $compiled['type'], 'props' => $compiled['props']];
+        }
+
+        if (\is_array($props['children'] ?? null) && array_is_list($props['children'])) {
+            $expandedChildren = [];
+            foreach ($props['children'] as $index => $child) {
+                if (!\is_array($child)) {
+                    continue;
+                }
+                if (\is_array($child['visibleWhen'] ?? null)) {
+                    try {
+                        $visible = BoundedPredicate::evaluate($child['visibleWhen'], $given, $scopes);
+                    } catch (InvalidPredicateException $error) {
+                        throw new InvalidScreenTree($path . '.children.' . $index . '.visibleWhen', $error->getMessage());
+                    }
+                    if (!$visible) {
+                        continue;
+                    }
+                }
+                $budget->enter($depth + 1, $path . '.children.' . $index);
+                $expandedChildren[] = $this->expandNode(
+                    $child,
+                    $all,
+                    $given,
+                    $scopes,
+                    $budget,
+                    $depth + 1,
+                    $path . '.children.' . $index,
+                );
+            }
+            $props['children'] = $expandedChildren;
+        }
+
+        $node['props'] = $props;
+
+        return $node;
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $inputSpecs
+     * @param array<string, mixed>                $props
+     *
+     * @return array<string, mixed>
+     */
+    private static function bindInputs(string $wordName, array $inputSpecs, array $props, string $pathPrefix): array
+    {
+        $given = [];
+        foreach ($inputSpecs as $input => $spec) {
+            if (! \array_key_exists($input, $props)) {
+                if (\array_key_exists('default', $spec)) {
+                    $given[$input] = $spec['default'];
+                    continue;
+                }
+                if (($spec['required'] ?? true) === true) {
+                    throw new InvalidScreenTree($pathPrefix . '.' . $input, "«{$wordName}» needs «{$input}» ({$spec['type']})");
+                }
+                $given[$input] = null;
+                continue;
+            }
+            if (! self::isOfType($props[$input], (string) $spec['type'])) {
+                throw new InvalidScreenTree($pathPrefix . '.' . $input, "«{$input}» must be {$spec['type']}");
+            }
+            if (\is_array($spec['enum'] ?? null) && !self::inEnum($props[$input], $spec['enum'])) {
+                throw new InvalidScreenTree(
+                    $pathPrefix . '.' . $input,
+                    "«{$input}» must be one of: " . implode(', ', array_map(static fn (mixed $v): string => (string) $v, $spec['enum'])),
+                );
+            }
+            $given[$input] = $props[$input];
+        }
+        foreach (array_keys($props) as $extra) {
+            if (! \array_key_exists((string) $extra, $inputSpecs)) {
+                throw new InvalidScreenTree(
+                    $pathPrefix . '.' . $extra,
+                    "«{$wordName}» has no input «{$extra}»; its inputs are: " . implode(', ', array_keys($inputSpecs)),
+                );
+            }
+        }
+
+        return $given;
+    }
+
+    /**
      * @param array<string, mixed>                $input
      * @param list<string>                        $primitives
      * @param array<string, array<string, mixed>> $schemas
+     * @param array<string, array<string, mixed>> $existingWords
      *
      * @return array{name: string, summary: string, inputs: array<string, array<string, mixed>>, composition: array<string, mixed>}
      */
-    private static function validate(array $input, array $primitives, array $schemas = []): array
+    private static function validate(array $input, array $primitives, array $schemas = [], array $existingWords = []): array
     {
         $name = trim((string) ($input['name'] ?? ''));
         if (! preg_match(self::NAME, $name)) {
@@ -234,7 +369,7 @@ final class ComponentWords
 
         $inputs = $input['inputs'] ?? null;
         if (! \is_array($inputs) || $inputs === [] || array_is_list($inputs)) {
-            throw new InvalidScreenTree('inputs', 'inputs is an object of named inputs: {name: {type, required?, description?}}');
+            throw new InvalidScreenTree('inputs', 'inputs is an object of named inputs: {name: {type, required?, default?, enum?, description?}}');
         }
         $clean = [];
         foreach ($inputs as $inputName => $spec) {
@@ -245,11 +380,37 @@ final class ComponentWords
             if (! \is_array($spec) || ! \in_array($spec['type'] ?? null, self::INPUT_TYPES, true)) {
                 throw new InvalidScreenTree('inputs.' . $inputName . '.type', 'an input type is one of: ' . implode(', ', self::INPUT_TYPES));
             }
-            $clean[$inputName] = array_filter([
-                'type' => $spec['type'],
-                'required' => ($spec['required'] ?? true) !== false,
-                'description' => \is_string($spec['description'] ?? null) ? $spec['description'] : null,
-            ], static fn ($value): bool => $value !== null);
+            $type = (string) $spec['type'];
+            $entry = [
+                'type' => $type,
+                'required' => \array_key_exists('required', $spec)
+                    ? $spec['required'] !== false
+                    : !\array_key_exists('default', $spec),
+            ];
+            if (\array_key_exists('enum', $spec)) {
+                if (!\is_array($spec['enum']) || !array_is_list($spec['enum']) || $spec['enum'] === []) {
+                    throw new InvalidScreenTree('inputs.' . $inputName . '.enum', 'enum must be a non-empty list of allowed values');
+                }
+                foreach ($spec['enum'] as $allowed) {
+                    if (!self::isOfType($allowed, $type)) {
+                        throw new InvalidScreenTree('inputs.' . $inputName . '.enum', "every enum item must match input type {$type}");
+                    }
+                }
+                $entry['enum'] = $spec['enum'];
+            }
+            if (\array_key_exists('default', $spec)) {
+                if (!self::isOfType($spec['default'], $type)) {
+                    throw new InvalidScreenTree('inputs.' . $inputName . '.default', "default value must match input type {$type}");
+                }
+                if (isset($entry['enum']) && !self::inEnum($spec['default'], $entry['enum'])) {
+                    throw new InvalidScreenTree('inputs.' . $inputName . '.default', 'default value must be included in enum');
+                }
+                $entry['default'] = $spec['default'];
+            }
+            if (\is_string($spec['description'] ?? null)) {
+                $entry['description'] = $spec['description'];
+            }
+            $clean[$inputName] = $entry;
         }
 
         $composition = $input['composition'] ?? null;
@@ -257,16 +418,30 @@ final class ComponentWords
             throw new InvalidScreenTree('composition', 'composition is a screen tree: {type, props}');
         }
         self::refuseMarkup($composition, 'composition');
+
+        if (\array_key_exists('visibleWhen', $composition)) {
+            throw new InvalidScreenTree('composition.visibleWhen', 'visibleWhen may only be declared on child nodes, never on the root of a word');
+        }
+
+        $knownWordNames = array_keys($existingWords);
+        $allowedTypes = array_values(array_unique([...$primitives, ...$knownWordNames, $name]));
         foreach (self::types($composition) as $type) {
-            if (! \in_array($type, $primitives, true)) {
-                throw new InvalidScreenTree('composition', "«{$type}» is not a component this house registers; a word composes only those: " . implode(', ', $primitives));
+            if (! \in_array($type, $allowedTypes, true)) {
+                throw new InvalidScreenTree('composition', "«{$type}» is not a component this house registers; a word composes only those: " . implode(', ', [...$primitives, ...$knownWordNames]));
             }
         }
-        ScreenTree::validate($composition['type'], \is_array($composition['props'] ?? null) ? $composition['props'] : [], $primitives, 'composition.');
-        // The same contract judge as screen:declare, root and children (greenhouse decisions/0479): an input
-        // fills its prop, and the root's rows or value may be bound where the word is used.
-        if ($schemas !== []) {
-            ContractJudge::judge($composition, $schemas, ['rows', 'value'], 'composition.props');
+        ScreenTree::validate($composition['type'], \is_array($composition['props'] ?? null) ? $composition['props'] : [], $allowedTypes, 'composition.');
+        self::validateBindingsAndPredicates($composition, 'composition');
+
+        // Merge primitive schemas with existing word input schemas so nested word usages are also judged.
+        $allSchemas = $schemas;
+        foreach ($existingWords as $wordName => $existingWord) {
+            if (!isset($allSchemas[$wordName]) && \is_array($existingWord['inputs'] ?? null)) {
+                $allSchemas[$wordName] = $existingWord['inputs'];
+            }
+        }
+        if ($allSchemas !== []) {
+            ContractJudge::judge($composition, $allSchemas, ['rows', 'value'], 'composition.props');
         }
 
         $used = self::references($composition);
@@ -280,21 +455,68 @@ final class ComponentWords
                 throw new InvalidScreenTree('inputs.' . $inputName, "nothing in the composition reads «\${$inputName}»; an input the word ignores is a contract that lies");
             }
         }
-        self::refuseWhatTheRootCannotReceive($composition, 'composition', $clean, $schemas);
+        self::refuseWhatTheRootCannotReceive($composition, 'composition', $clean, $allSchemas);
 
         return ['name' => $name, 'summary' => $summary, 'inputs' => $clean, 'composition' => $composition];
     }
 
     /**
-     * An input placed where its component takes a list or an object is a contract that lies too
-     * (greenhouse decisions/0470): an input is one scalar value, so it can never fill that prop. Measured
-     * in evidence/1006 — a word put `$rows (string)` where `content` takes its rows as an array, was
-     * accepted, and every later session that used it was refused at use and rebuilt the page by hand.
+     * Validates every structured `{"$bind": ..., "format"?: ..., "options"?: ...}` binding and
+     * every child `visibleWhen` predicate inside a composition tree.
      *
-     * Only scalar against list/object is judged. Between scalars a component converts (`metric-card`
-     * takes `value` as a string and is given integers by words that already live), and a prop the
-     * contract gives no type, or an input nested inside an object prop, says nothing to judge by.
-     *
+     * @param array<array-key, mixed> $node
+     */
+    private static function validateBindingsAndPredicates(array $node, string $path): void
+    {
+        if (\array_key_exists('$bind', $node)) {
+            $bindTarget = $node['$bind'];
+            if (!\is_string($bindTarget) || !preg_match(self::INPUT, $bindTarget)) {
+                throw new InvalidScreenTree($path . '.$bind', '$bind must name a declared input identifier');
+            }
+            $allowedKeys = ['$bind', 'format', 'options'];
+            foreach (array_keys($node) as $k) {
+                if (!\in_array((string) $k, $allowedKeys, true)) {
+                    throw new InvalidScreenTree($path . '.' . $k, "unknown binding property «{$k}»; allowed: \$bind, format, options");
+                }
+            }
+            if (\array_key_exists('format', $node)) {
+                if (!\is_string($node['format']) || FormatterId::tryFrom($node['format']) === null) {
+                    throw new InvalidScreenTree(
+                        $path . '.format',
+                        'unknown formatter; allowed formatters: ' . implode(', ', FormatterId::names()),
+                    );
+                }
+            }
+            if (\array_key_exists('options', $node) && (!\is_array($node['options']) || ($node['options'] !== [] && array_is_list($node['options'])))) {
+                throw new InvalidScreenTree($path . '.options', 'formatter options must be an object');
+            }
+
+            return;
+        }
+
+        if (\array_key_exists('visibleWhen', $node)) {
+            $pred = $node['visibleWhen'];
+            if (!\is_array($pred) || array_is_list($pred)) {
+                throw new InvalidScreenTree($path . '.visibleWhen', 'visibleWhen must be a bounded predicate object');
+            }
+            try {
+                BoundedPredicate::validate($pred);
+            } catch (InvalidPredicateException $error) {
+                throw new InvalidScreenTree($path . '.visibleWhen', $error->getMessage());
+            }
+        }
+
+        foreach ($node as $key => $value) {
+            if ($key === 'visibleWhen') {
+                continue;
+            }
+            if (\is_array($value)) {
+                self::validateBindingsAndPredicates($value, $path . '.' . $key);
+            }
+        }
+    }
+
+    /**
      * @param array<array-key, mixed>             $node
      * @param array<string, array<string, mixed>> $inputs
      * @param array<string, array<string, mixed>> $schemas
@@ -304,7 +526,13 @@ final class ComponentWords
         $type = (string) ($node['type'] ?? '');
         $props = \is_array($node['props'] ?? null) ? $node['props'] : [];
         foreach ($props as $prop => $value) {
-            if (! \is_string($value) || ! preg_match('/\A\$([a-zA-Z0-9_]+)\z/', $value, $match) || ! isset($inputs[$match[1]])) {
+            $inputRef = null;
+            if (\is_string($value) && preg_match('/\A\$([a-zA-Z0-9_]+)\z/', $value, $match)) {
+                $inputRef = $match[1];
+            } elseif (\is_array($value) && \is_string($value['$bind'] ?? null)) {
+                $inputRef = $value['$bind'];
+            }
+            if ($inputRef === null || !isset($inputs[$inputRef])) {
                 continue;
             }
             $declared = \is_string($schemas[$type][$prop]['type'] ?? null) ? $schemas[$type][$prop]['type'] : '';
@@ -312,13 +540,12 @@ final class ComponentWords
             if ($kinds === [] || array_diff($kinds, ['array', 'object']) !== []) {
                 continue;
             }
-            // Only the ROOT is bound at use; a nested list has no source to arrive through.
             $way = $prop === 'rows' && $path === 'composition'
                 ? "a word's rows arrive where it is used: leave «rows» out of the word and bind it with source in screen:declare"
                 : 'put that value in the composition itself';
             throw new InvalidScreenTree(
                 "{$path}.props.{$prop}",
-                "«\${$match[1]}» is a {$inputs[$match[1]]['type']}, but «{$type}» takes «{$prop}» as {$declared}: an input is one value and can never fill it; {$way}",
+                "«\${$inputRef}» is a {$inputs[$inputRef]['type']}, but «{$type}» takes «{$prop}» as {$declared}: an input is one value and can never fill it; {$way}",
             );
         }
         foreach (\is_array($props['children'] ?? null) ? $props['children'] : [] as $index => $child) {
@@ -333,7 +560,6 @@ final class ComponentWords
     {
         foreach ($node as $key => $value) {
             $at = $path . '.' . $key;
-            // A REFUSAL: `\n?\z` keeps refusing "html\n" as `$` did; a bare `\z` would let it through (greenhouse decisions/0624).
             if (\is_string($key) && preg_match('/(^html\n?\z|Html\n?\z)/i', $key)) {
                 throw new InvalidScreenTree($at, 'a word composes components; it never carries markup');
             }
@@ -363,7 +589,8 @@ final class ComponentWords
     }
 
     /**
-     * The inputs a composition reads, each with the first path that reads it.
+     * The inputs a composition reads (via `"$input"`, `{"$bind": "input"}`, or `visibleWhen`
+     * `{"var": "input"}` references), each with the first path that reads it.
      *
      * @param array<array-key, mixed> $node
      *
@@ -371,13 +598,44 @@ final class ComponentWords
      */
     private static function references(array $node, string $path = 'composition'): array
     {
+        if (\array_key_exists('$bind', $node) && \is_string($node['$bind'])) {
+            return [$node['$bind'] => $path];
+        }
+
         $found = [];
         foreach ($node as $key => $value) {
             $at = $path . '.' . $key;
+            if ($key === 'visibleWhen' && \is_array($value)) {
+                $found += self::predicateVarReferences($value, $at);
+                continue;
+            }
             if (\is_string($value) && preg_match('/\A\$([a-zA-Z0-9_]+)\z/', $value, $match)) {
                 $found[$match[1]] ??= $at;
             } elseif (\is_array($value)) {
                 $found += self::references($value, $at);
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * @param array<array-key, mixed> $expr
+     *
+     * @return array<string, string>
+     */
+    private static function predicateVarReferences(array $expr, string $path): array
+    {
+        if (\count($expr) === 1 && \array_key_exists('var', $expr) && \is_string($expr['var'])) {
+            $root = explode('.', $expr['var'], 2)[0];
+
+            return $root !== '' ? [$root => $path] : [];
+        }
+
+        $found = [];
+        foreach ($expr as $key => $value) {
+            if (\is_array($value)) {
+                $found += self::predicateVarReferences($value, $path . '.' . $key);
             }
         }
 
@@ -393,14 +651,52 @@ final class ComponentWords
     private static function substitute(array $node, array $given): array
     {
         foreach ($node as $key => $value) {
+            if ($key === 'visibleWhen') {
+                continue;
+            }
             if (\is_string($value) && preg_match('/\A\$([a-zA-Z0-9_]+)\z/', $value, $match) && \array_key_exists($match[1], $given)) {
                 $node[$key] = $given[$match[1]];
+            } elseif (\is_array($value) && \array_key_exists('$bind', $value) && \is_string($value['$bind'])) {
+                $raw = $given[$value['$bind']] ?? null;
+                if (\is_string($value['format'] ?? null)) {
+                    $options = \is_array($value['options'] ?? null) ? $value['options'] : [];
+                    $node[$key] = ValueFormatter::format($raw, $value['format'], $options);
+                } else {
+                    $node[$key] = $raw;
+                }
             } elseif (\is_array($value)) {
                 $node[$key] = self::substitute($value, $given);
             }
         }
 
         return $node;
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $all
+     *
+     * @return array{words: list<string>, screens: list<string>}
+     */
+    private static function computeUsedBy(string $name, array $all, ?ScreenStore $screens): array
+    {
+        $dependentWords = ComponentWordGraph::dependentsOf($name, $all);
+        $affectedWords = array_fill_keys([$name, ...$dependentWords], true);
+        $dependentScreens = [];
+
+        if ($screens !== null) {
+            foreach ($screens->catalogue() as $screen) {
+                $word = $screen['word'] ?? null;
+                if (\is_string($word) && isset($affectedWords[$word])) {
+                    $dependentScreens[] = (string) $screen['name'];
+                }
+            }
+            sort($dependentScreens);
+        }
+
+        return [
+            'words' => $dependentWords,
+            'screens' => $dependentScreens,
+        ];
     }
 
     private static function isOfType(mixed $value, string $type): bool
@@ -412,6 +708,26 @@ final class ComponentWords
             'boolean' => \is_bool($value),
             default => false,
         };
+    }
+
+    /**
+     * @param list<mixed> $allowed
+     */
+    private static function inEnum(mixed $value, array $allowed): bool
+    {
+        foreach ($allowed as $candidate) {
+            if ((\is_int($value) || \is_float($value)) && (\is_int($candidate) || \is_float($candidate))) {
+                if ((float) $value === (float) $candidate) {
+                    return true;
+                }
+                continue;
+            }
+            if ($value === $candidate) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @return resource */

@@ -146,7 +146,7 @@ final class ScreenStore
      * A summary of every declared screen — name, component type, where it is served, and how many props it
      * carries — in declaration order. The readonly view `screen:list` projects.
      *
-     * @return list<array{name: string, type: string, servedAt: string, props: int}>
+     * @return list<array{name: string, type: string, servedAt: string, props: int, route?: string, word?: string, wordVersion?: int}>
      */
     public function catalogue(): array
     {

@@ -17,7 +17,7 @@ namespace Milpa\AppRuntime\Web;
 /** The tree grammar shared by declaration and rendering; no malformed child is silently discarded. */
 final class ScreenTree
 {
-    public const CONTAINERS = ['dashboard-grid', 'dashboard-panel', 'dashboard-main', 'dashboard-shell'];
+    public const CONTAINERS = ['dashboard-grid', 'dashboard-panel', 'dashboard-main', 'dashboard-shell', 'stack', 'disclosure'];
 
     /**
      * Validate every node before the store receives a write. An empty type list leaves type lookup to the host.
@@ -40,7 +40,7 @@ final class ScreenTree
      *
      * @param array<string, mixed> $props
      *
-     * @return list<array{type: string, props?: array<string, mixed>}>
+     * @return list<array{type: string, props?: array<string, mixed>, visibleWhen?: array<string, mixed>}>
      */
     public static function children(string $type, array $props, string $path = ''): array
     {
