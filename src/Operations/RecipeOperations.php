@@ -52,8 +52,7 @@ final class RecipeOperations implements CommandProvider
     }
 
     /**
-     * The one operation this group contributes: `recipe:apply`, declared at the ceiling of what it
-     * can originate.
+     * The operations this group contributes: `recipe:apply`, `recipe:plan`, and `recipe:list`.
      *
      * @return list<Operation>
      */
@@ -148,6 +147,18 @@ final class RecipeOperations implements CommandProvider
                 // which packages are missing, which is a map of what this app is not yet — read by a
                 // stranger it is a hint about the host, so it stays where `recipe:apply` stays.
                 scopes: ['recipe:plan'],
+                surfaces: ['cli', 'tui', 'mcp'],
+            ),
+            new Operation(
+                name: 'recipe:list',
+                effects: EffectProfile::readOnly(),
+                description: 'List every declared starter recipe under recipes/*.json with its domain, required capabilities, and readiness — free, before any signature',
+                handler: fn (array $input): array => $this->listRecipes(),
+                inputSchema: [
+                    'type' => 'object',
+                    'properties' => new \stdClass(),
+                ],
+                scopes: ['recipe:list'],
                 surfaces: ['cli', 'tui', 'mcp'],
             ),
         ];
@@ -267,6 +278,66 @@ final class RecipeOperations implements CommandProvider
         }
 
         return Recipe::fromArray($name, $decoded);
+    }
+
+    /**
+     * `recipe:list` — every declared recipe under `recipes/*.json` with readiness and missing capabilities.
+     *
+     * @return array<string, mixed>
+     */
+    private function listRecipes(): array
+    {
+        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
+        if (! $kernel instanceof Kernel) {
+            return ['ok' => false, 'error' => 'no kernel: recipe:list needs a booted app'];
+        }
+        $root = $kernel->root();
+        $files = glob(rtrim($root, '/') . '/recipes/*.json') ?: [];
+        sort($files, \SORT_STRING);
+
+        $manifests = Capabilities::declaredBy();
+        $recipes = [];
+        foreach ($files as $file) {
+            $name = basename($file, '.json');
+            $loaded = $this->load($name, $root);
+            if (! $loaded instanceof Recipe) {
+                $recipes[] = [
+                    'name' => $name,
+                    'valid' => false,
+                    'error' => \is_string($loaded['error'] ?? null) ? $loaded['error'] : 'invalid recipe',
+                ];
+                continue;
+            }
+
+            $missing = [];
+            foreach ($loaded->capabilities as $package) {
+                $installed = class_exists(\Composer\InstalledVersions::class)
+                    && \Composer\InstalledVersions::isInstalled($package);
+                $undeclared = $installed ? Capabilities::unwired($root, $manifests[$package] ?? []) : [];
+                if (! $installed || $undeclared !== []) {
+                    $missing[] = $package;
+                }
+            }
+
+            $recipes[] = [
+                'name' => $loaded->name,
+                'valid' => true,
+                'domain' => $loaded->foundation['domain'] ?? null,
+                'objective' => $loaded->foundation['objective'] ?? null,
+                'capabilities' => $loaded->capabilities,
+                'missing' => $missing,
+                'ready' => $missing === [],
+                'workCount' => \count($loaded->work),
+                'planCommand' => Capabilities::cli() . 'recipe:plan --recipe=' . $loaded->name,
+                'applyCommand' => Capabilities::cli() . 'recipe:apply --recipe=' . $loaded->name . ' --sign',
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'total' => \count($recipes),
+            'recipes' => $recipes,
+        ];
     }
 
     /**

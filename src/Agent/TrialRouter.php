@@ -57,11 +57,20 @@ final class TrialRouter
     public const KEEP = 24;
 
     /**
-     * Authoring operations that may compose sequentially inside one open trial copy before a single
-     * `sandbox:promote` (greenhouse evidence/1285). When `workspace` is omitted each call behaves
-     * identically to a standalone trial.
+     * Authoring and Dynamic UI operations that may compose sequentially inside one open trial copy
+     * before a single `sandbox:promote` (greenhouse evidence/1285, Sprint DX-2). When `workspace` is
+     * omitted each call behaves identically to a standalone trial.
      */
-    public const COMPOSABLE = ['make', 'implement', 'edit', 'test', 'plugins.register'];
+    public const COMPOSABLE = [
+        'make',
+        'implement',
+        'edit',
+        'test',
+        'plugins.register',
+        'component:define',
+        'screen:declare',
+        'ui:theme:set',
+    ];
 
     /** Canonical shape of an open trial workspace identifier materialized by {@see planFor()}. */
     public const WORKSPACE_PATTERN = '/^w[a-f0-9]{12,32}$/D';
