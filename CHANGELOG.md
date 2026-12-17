@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.241.1](https://github.com/getmilpa/app-runtime/compare/v0.241.0...v0.241.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* emit JSON error document on boot failures when --json is passed ([#901](https://github.com/getmilpa/app-runtime/issues/901)) ([59b8c82](https://github.com/getmilpa/app-runtime/commit/59b8c82ec5dd2fb091bd5988e52b137a246c81a5))
+
 ## [0.241.0](https://github.com/getmilpa/app-runtime/compare/v0.240.0...v0.241.0) (2026-12-16)
 
 
