@@ -1,6 +1,18 @@
 # Changelog
 
 
+## [0.242.0](https://github.com/getmilpa/app-runtime/compare/v0.241.0...v0.242.0) (2026-12-17)
+
+
+### Features
+
+* add recipe:list, parent word re-validation, and composable UI trials ([#903](https://github.com/getmilpa/app-runtime/issues/903)) ([d249bf6](https://github.com/getmilpa/app-runtime/commit/d249bf6710dc98a08344f936409cb83f70ddbd69))
+
+
+### Bug Fixes
+
+* emit JSON error document on boot failures when --json is passed ([#901](https://github.com/getmilpa/app-runtime/issues/901)) ([59b8c82](https://github.com/getmilpa/app-runtime/commit/59b8c82ec5dd2fb091bd5988e52b137a246c81a5))
+
 ## [0.241.0](https://github.com/getmilpa/app-runtime/compare/v0.240.0...v0.241.0) (2026-12-16)
 
 
