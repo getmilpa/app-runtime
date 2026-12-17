@@ -282,6 +282,14 @@ final class Application
             // pide algo que nadie provee— tiene un mensaje que dice qué arreglar. Sin este catch ese
             // mensaje sale enterrado bajo una traza, y el error se lee como un defecto del framework
             // en vez de como una configuración por corregir.
+            if (\in_array('--json', $argv, true)) {
+                $this->line(json_encode([
+                    'ok' => false,
+                    'error' => $e->getMessage(),
+                ], \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR));
+
+                return 1;
+            }
             $this->line('✗ ' . $e->getMessage());
 
             return 1;
