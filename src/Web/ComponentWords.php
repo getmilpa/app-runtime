@@ -109,6 +109,22 @@ final class ComponentWords
                 $candidateAll = $all;
                 $candidateAll[$word['name']] = $word + ['version' => (int) ($all[$word['name']]['version'] ?? 0) + 1];
                 $metrics = ComponentWordGraph::assertAcyclicAndBounded($candidateAll);
+                if (isset($all[$word['name']])) {
+                    $dependents = self::computeUsedBy($word['name'], $candidateAll, null)['words'];
+                    foreach ($dependents as $parentName) {
+                        if (!isset($candidateAll[$parentName])) {
+                            continue;
+                        }
+                        try {
+                            self::validate($candidateAll[$parentName], $primitives, $schemas, $candidateAll);
+                        } catch (InvalidScreenTree $depError) {
+                            throw new InvalidScreenTree(
+                                'dependent.' . $parentName . '.' . $depError->path,
+                                "redefining «{$word['name']}» breaks dependent word «{$parentName}»: " . $depError->getMessage(),
+                            );
+                        }
+                    }
+                }
             } catch (InvalidScreenTree $error) {
                 return ['ok' => false, 'error' => 'invalid word', 'path' => $error->path, 'reason' => $error->getMessage()];
             }
@@ -456,8 +472,106 @@ final class ComponentWords
             }
         }
         self::refuseWhatTheRootCannotReceive($composition, 'composition', $clean, $allSchemas);
+        self::validateNestedWordCalls($composition, $clean, $existingWords, 'composition');
 
         return ['name' => $name, 'summary' => $summary, 'inputs' => $clean, 'composition' => $composition];
+    }
+
+    /**
+     * Strictly validates every invocation of a nested house word inside `$node` against that word's
+     * closed input schema (required inputs, unknown extra props, scalar types, and literal enum values)
+     * so both initial definitions and Day-2 child-word redefinitions fail closed before write.
+     *
+     * @param array<array-key, mixed>                                                                                                                            $node
+     * @param array<string, array<string, mixed>>                                                                                                                $parentInputs
+     * @param array<string, array{name: string, summary: string, inputs: array<string, array<string, mixed>>, composition: array<string, mixed>, version?: int}> $knownWords
+     */
+    private static function validateNestedWordCalls(array $node, array $parentInputs, array $knownWords, string $path): void
+    {
+        $type = \is_string($node['type'] ?? null) ? $node['type'] : '';
+        $props = \is_array($node['props'] ?? null) ? $node['props'] : [];
+
+        if ($type !== '' && isset($knownWords[$type])) {
+            $childInputs = $knownWords[$type]['inputs'];
+            foreach ($childInputs as $inputName => $spec) {
+                $required = ($spec['required'] ?? true) === true && !\array_key_exists('default', $spec);
+                if ($required && !\array_key_exists($inputName, $props)) {
+                    throw new InvalidScreenTree(
+                        "{$path}.props.{$inputName}",
+                        "«{$type}» needs required input «{$inputName}» ({$spec['type']})",
+                    );
+                }
+            }
+
+            foreach ($props as $propName => $value) {
+                $propKey = (string) $propName;
+                if (!\array_key_exists($propKey, $childInputs)) {
+                    throw new InvalidScreenTree(
+                        "{$path}.props.{$propKey}",
+                        "«{$type}» has no input «{$propKey}»; its inputs are: " . implode(', ', array_keys($childInputs)),
+                    );
+                }
+
+                $targetSpec = $childInputs[$propKey];
+                $targetType = (string) $targetSpec['type'];
+
+                if (\is_string($value) && preg_match('/\A\$([a-zA-Z0-9_]+)\z/', $value, $match) === 1) {
+                    $ref = $match[1];
+                    if (isset($parentInputs[$ref])) {
+                        $sourceType = (string) $parentInputs[$ref]['type'];
+                        if (!self::isCompatibleInputType($sourceType, $targetType)) {
+                            throw new InvalidScreenTree(
+                                "{$path}.props.{$propKey}",
+                                "«\${$ref}» is {$sourceType}, but «{$type}» expects «{$propKey}» as {$targetType}",
+                            );
+                        }
+                    }
+                    continue;
+                }
+
+                if (\is_array($value) && \array_key_exists('$bind', $value) && \is_string($value['$bind'])) {
+                    $formatted = \is_string($value['format'] ?? null);
+                    $sourceType = $formatted
+                        ? 'string'
+                        : (isset($parentInputs[$value['$bind']]) ? (string) $parentInputs[$value['$bind']]['type'] : null);
+                    if ($sourceType !== null && !self::isCompatibleInputType($sourceType, $targetType)) {
+                        throw new InvalidScreenTree(
+                            "{$path}.props.{$propKey}",
+                            "bound «{$value['$bind']}» resolves to {$sourceType}, but «{$type}» expects «{$propKey}» as {$targetType}",
+                        );
+                    }
+                    continue;
+                }
+
+                if (!self::isOfType($value, $targetType)) {
+                    throw new InvalidScreenTree(
+                        "{$path}.props.{$propKey}",
+                        "«{$propKey}» on «{$type}» must be {$targetType}",
+                    );
+                }
+                if (\is_array($targetSpec['enum'] ?? null) && !self::inEnum($value, $targetSpec['enum'])) {
+                    throw new InvalidScreenTree(
+                        "{$path}.props.{$propKey}",
+                        "«{$propKey}» on «{$type}» must be one of: " . implode(', ', array_map(static fn (mixed $v): string => (string) $v, $targetSpec['enum'])),
+                    );
+                }
+            }
+        }
+
+        foreach (\is_array($props['children'] ?? null) ? $props['children'] : [] as $index => $child) {
+            if (\is_array($child)) {
+                self::validateNestedWordCalls($child, $parentInputs, $knownWords, "{$path}.props.children.{$index}");
+            }
+        }
+    }
+
+    private static function isCompatibleInputType(string $sourceType, string $targetType): bool
+    {
+        if ($sourceType === $targetType) {
+            return true;
+        }
+
+        return $sourceType === 'integer' && $targetType === 'number';
     }
 
     /**

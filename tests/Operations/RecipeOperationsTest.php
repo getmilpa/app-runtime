@@ -43,9 +43,9 @@ final class RecipeOperationsTest extends TestCase
     private function byName(string $name): Operation
     {
         $ops = $this->provider()->operations();
-        // BOTH DOORS, NAMED — and still counted, so a third one cannot arrive unnoticed: this file
+        // ALL THREE DOORS, NAMED — and still counted, so a fourth one cannot arrive unnoticed: this file
         // pins what a reader of `coa list` depends on.
-        self::assertSame(['recipe:apply', 'recipe:plan'], array_map(static fn (Operation $o): string => $o->name, $ops));
+        self::assertSame(['recipe:apply', 'recipe:plan', 'recipe:list'], array_map(static fn (Operation $o): string => $o->name, $ops));
 
         foreach ($ops as $op) {
             if ($op->name === $name) {
@@ -160,5 +160,68 @@ final class RecipeOperationsTest extends TestCase
         self::assertSame(['recipe'], $schema['required']);
         self::assertArrayHasKey('recipe', $schema['properties']);
         self::assertSame('string', $schema['properties']['recipe']['type']);
+    }
+
+    public function testRecipeListIsReadOnlyAndListsDeclaredRecipesDeterministically(): void
+    {
+        $list = $this->byName('recipe:list');
+        $ceiling = $list->ceilingForCall([]);
+        self::assertSame(Mutation::None, $ceiling->mutation);
+        self::assertSame(Authority::Read, $ceiling->authority);
+        self::assertSame(Subject::None, $ceiling->subject);
+        self::assertFalse($list->mutating);
+        self::assertSame(['cli', 'tui', 'mcp'], $list->surfaces);
+        self::assertSame(['recipe:list'], $list->scopes);
+
+        $root = sys_get_temp_dir() . '/milpa-recipe-list-' . bin2hex(random_bytes(5));
+        mkdir($root . '/recipes', 0o775, true);
+
+        try {
+            file_put_contents($root . '/recipes/alpha.json', json_encode([
+                'foundation' => [
+                    'domain' => 'Alpha API',
+                    'objective' => 'Manage items',
+                ],
+                'requires' => [
+                    'capabilities' => ['milpa/nonexistent-test-cap'],
+                ],
+                'work' => [
+                    ['op' => 'make', 'args' => ['what' => 'plugin', 'plugin' => 'Items', 'name' => 'Items']],
+                ],
+            ], \JSON_THROW_ON_ERROR));
+            file_put_contents($root . '/recipes/broken.json', '{invalid-json');
+
+            $container = new \Milpa\Container\DIContainer();
+            $kernel = \Milpa\Runtime\Kernel::boot([
+                'root' => $root,
+                'plugins' => [],
+                'config' => [],
+                'container' => $container,
+            ]);
+            $container->registerService(\Milpa\Runtime\Kernel::class, $kernel);
+
+            $ops = (new RecipeOperations($container))->operations();
+            $handler = $ops[2]->handler;
+            self::assertIsCallable($handler);
+            $result = $handler([]);
+
+            self::assertTrue($result['ok']);
+            self::assertSame(2, $result['total']);
+            self::assertSame('alpha', $result['recipes'][0]['name']);
+            self::assertTrue($result['recipes'][0]['valid']);
+            self::assertSame('Alpha API', $result['recipes'][0]['domain']);
+            self::assertFalse($result['recipes'][0]['ready']);
+            self::assertSame(['milpa/nonexistent-test-cap'], $result['recipes'][0]['missing']);
+            self::assertSame(1, $result['recipes'][0]['workCount']);
+
+            self::assertSame('broken', $result['recipes'][1]['name']);
+            self::assertFalse($result['recipes'][1]['valid']);
+            self::assertStringContainsString('not valid JSON', (string) $result['recipes'][1]['error']);
+        } finally {
+            @unlink($root . '/recipes/alpha.json');
+            @unlink($root . '/recipes/broken.json');
+            @rmdir($root . '/recipes');
+            @rmdir($root);
+        }
     }
 }
