@@ -800,6 +800,81 @@ final class CapabilitiesTest extends TestCase
     }
 
     /**
+     * Widening a first-party 0.x pin after `composer require` MUST keep `composer.lock`'s
+     * `content-hash` synchronized so `composer validate --strict` stays green without touching
+     * any locked package entry.
+     */
+    public function testWideningFirstPartyPinSynchronizesComposerLockContentHash(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-cap-lockhash-' . bin2hex(random_bytes(4));
+        mkdir($root, 0o775, true);
+        $this->extras[] = $root;
+
+        $manifest = [
+            'name' => 'demo/app',
+            'description' => 'Content hash sync probe.',
+            'license' => 'Apache-2.0',
+            'require' => [
+                'php' => '>=8.3',
+                'milpa/sql' => '^0.2.0',
+            ],
+            'config' => [
+                'platform' => ['php' => '8.3.0'],
+            ],
+        ];
+        file_put_contents($root . '/composer.json', json_encode($manifest, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES) . "\n");
+
+        $hashMethod = new \ReflectionMethod(Capabilities::class, 'composerContentHash');
+        $beforeHash = (string) $hashMethod->invoke(null, $manifest);
+
+        $lockPayload = [
+            '_readme' => ['test lock'],
+            'content-hash' => $beforeHash,
+            'packages' => [
+                [
+                    'name' => 'milpa/sql',
+                    'version' => 'v0.2.0',
+                    'require' => ['php' => '>=8.3'],
+                    'type' => 'milpa-capability',
+                ],
+            ],
+            'packages-dev' => [],
+            'aliases' => [],
+            'minimum-stability' => 'stable',
+            'stability-flags' => [],
+            'prefer-stable' => false,
+            'prefer-lowest' => false,
+            'platform' => ['php' => '>=8.3'],
+            'platform-dev' => [],
+            'plugin-api-version' => '2.6.0',
+        ];
+        file_put_contents($root . '/composer.lock', json_encode($lockPayload, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES) . "\n");
+
+        $widen = new \ReflectionMethod(Capabilities::class, 'widenFirstPartyPin');
+        self::assertSame('>=0.2.0 <1.0', $widen->invoke(null, 'milpa/sql', $root));
+
+        /** @var array<string, mixed> $updatedManifest */
+        $updatedManifest = json_decode((string) file_get_contents($root . '/composer.json'), true, 512, \JSON_THROW_ON_ERROR);
+        /** @var array<string, mixed> $updatedLock */
+        $updatedLock = json_decode((string) file_get_contents($root . '/composer.lock'), true, 512, \JSON_THROW_ON_ERROR);
+
+        $expectedHash = (string) $hashMethod->invoke(null, $updatedManifest);
+        self::assertNotSame($beforeHash, $expectedHash);
+        self::assertSame($expectedHash, $updatedLock['content-hash']);
+
+        // When `composer` is available on the host, prove `composer validate --strict` passes exit 0.
+        $whichOut = [];
+        $whichCode = 1;
+        exec('command -v composer 2>/dev/null', $whichOut, $whichCode);
+        if ($whichCode === 0) {
+            $validateOut = [];
+            $validateCode = 1;
+            exec('cd ' . escapeshellarg($root) . ' && composer validate --strict --no-interaction 2>&1', $validateOut, $validateCode);
+            self::assertSame(0, $validateCode, "composer validate --strict failed:\n" . implode("\n", $validateOut));
+        }
+    }
+
+    /**
      * Enabling `milpa/phpstan-rules` wires `vendor/milpa/phpstan-rules/extension.neon` into `phpstan.neon`
      * idempotently when `phpstan.neon` exists, and never invents the file or accepts unsafe paths.
      */
