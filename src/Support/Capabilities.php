@@ -440,7 +440,9 @@ final class Capabilities
      * somebody else's package would be asserting a compatibility nobody verified, which is exactly
      * what the pin gate refuses to automate.
      *
-     * The lock is untouched: the installed version satisfies the wider range, so nothing re-resolves.
+     * Syncs `composer.lock`'s `content-hash` when a lockfile is present so `composer validate --strict`
+     * stays green immediately after widening a first-party pin without re-resolving or touching any
+     * locked package entry.
      *
      * @param string|null $root the app whose manifest to correct; this app's own when not given
      *
@@ -452,7 +454,8 @@ final class Capabilities
             return null;
         }
 
-        $path = ($root ?? self::raizDeLaApp()) . '/composer.json';
+        $dir = $root ?? self::raizDeLaApp();
+        $path = $dir . '/composer.json';
         $raw = is_file($path) ? (string) file_get_contents($path) : '';
         $manifest = json_decode($raw, true);
 
@@ -487,7 +490,76 @@ final class Capabilities
             return null;
         }
 
+        self::syncComposerLockContentHash($dir, $manifest);
+
         return $widened;
+    }
+
+    /**
+     * Updates only `"content-hash"` in `composer.lock` to match Composer's `Locker::getContentHash()`
+     * over the updated `composer.json` manifest, leaving every package entry byte-identical.
+     *
+     * @param array<array-key, mixed> $manifest
+     */
+    private static function syncComposerLockContentHash(string $dir, array $manifest): void
+    {
+        $lockPath = $dir . '/composer.lock';
+        if (!is_file($lockPath)) {
+            return;
+        }
+
+        $lockRaw = file_get_contents($lockPath);
+        if (!\is_string($lockRaw) || $lockRaw === '') {
+            return;
+        }
+
+        $hash = self::composerContentHash($manifest);
+        $updated = preg_replace(
+            '/("content-hash"\s*:\s*")([a-f0-9]{32})(")/',
+            '${1}' . $hash . '${3}',
+            $lockRaw,
+            1,
+            $replaced,
+        );
+
+        if (\is_string($updated) && $replaced === 1 && $updated !== $lockRaw) {
+            file_put_contents($lockPath, $updated);
+        }
+    }
+
+    /**
+     * Computes Composer's canonical `Locker::getContentHash()` digest from a decoded `composer.json`.
+     *
+     * @param array<array-key, mixed> $manifest
+     */
+    private static function composerContentHash(array $manifest): string
+    {
+        $relevantKeys = [
+            'name' => true,
+            'version' => true,
+            'require' => true,
+            'require-dev' => true,
+            'conflict' => true,
+            'replace' => true,
+            'provide' => true,
+            'minimum-stability' => true,
+            'prefer-stable' => true,
+            'repositories' => true,
+            'extra' => true,
+        ];
+
+        $relevantContent = array_intersect_key($manifest, $relevantKeys);
+        if (\is_array($manifest['config'] ?? null)) {
+            if (\array_key_exists('platform', $manifest['config'])) {
+                $relevantContent['config']['platform'] = $manifest['config']['platform'];
+            }
+            if (\array_key_exists('policy', $manifest['config'])) {
+                $relevantContent['config']['policy'] = $manifest['config']['policy'];
+            }
+        }
+        ksort($relevantContent);
+
+        return hash('md5', json_encode($relevantContent, \JSON_THROW_ON_ERROR));
     }
 
     /**
