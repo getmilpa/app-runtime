@@ -415,7 +415,6 @@ final class HouseObservedClosure
             }
         }
 
-        $reason = null;
         if ($unobservable !== null) {
             $reason = "the house could not be observed after the change at seq {$unobservable['seq']}: {$unobservable['error']}";
         } elseif ($failing !== []) {
@@ -423,8 +422,7 @@ final class HouseObservedClosure
         } elseif (array_filter($unlisted) !== []) {
             $reason = implode('; ', array_filter($unlisted));
         } elseif ($observation === null && ($scaffolded !== null || $unnamed !== null)) {
-            // A route that went stale is the stronger fact; then a named route its scaffold answered; otherwise, say what
-            // was seen instead of the work.
+            // Report stale routes first, then named scaffolds, then what the house actually saw.
             $reason = match (true) {
                 $stale !== [] => implode('; ', $stale),
                 $scaffolded !== null => "the house observed «{$scaffolded['subject']}» serving the body of {$scaffolded['whose']} scaffold (seq {$scaffolded['seq']}):"
@@ -447,6 +445,8 @@ final class HouseObservedClosure
         } elseif (! isset($routes[$observation['subject']]) && ! isset($observation['capability'])
             && ($facts->evidenceByPredicate('served', $observation['subject'])['evidence']['fresh'] ?? false) !== true) {
             $reason = "the house observation of «{$observation['subject']}» went stale";
+        } else {
+            $reason = self::newRequestAfter($stream, $observation['seq']);
         }
 
         return ['derived' => $reason === null, 'reason' => $reason, 'observation' => $observation, 'lastChangeSeq' => $lastChange, 'landed' => $landed,
@@ -460,6 +460,55 @@ final class HouseObservedClosure
             // Each capability the house last saw throw and has not seen run since: the declaration to run, and why
             // it holds the closure. `derived` does not know of it — it is applied to every form by the verdict.
             'owed' => $owed];
+    }
+
+    /**
+     * A session may be preloaded with evidence before its first turn. Once a user has spoken
+     * or the house has closed the work, a subsequent request needs a fresh observation.
+     *
+     * @param list<Event> $stream
+     */
+    private static function newRequestAfter(array $stream, int $observed): ?string
+    {
+        $prior = false;
+        foreach ($stream as $index => $event) {
+            $prior = $prior || self::closedWork($event);
+            $text = self::userTurn($event, $stream[$index - 1] ?? null);
+            if ($text === null) {
+                continue;
+            }
+            if ($prior && $event->seq > $observed && !ClosedSessionDoor::isContinuation($text)) {
+                return "the user asked for new work at seq {$event->seq} after the house observation at seq {$observed}";
+            }
+            $prior = true;
+        }
+
+        return null;
+    }
+
+    private static function userTurn(Event $event, ?Event $previous): ?string
+    {
+        if ($event->type !== SessionEvent::Turn->value || ($event->payload['role'] ?? null) !== 'user') {
+            return null;
+        }
+        $text = $event->payload['content'] ?? null;
+
+        return \is_string($text) && trim($text) !== '' && !self::automaticNotice($previous, $text) ? $text : null;
+    }
+
+    private static function automaticNotice(?Event $previous, string $text): bool
+    {
+        $after = $previous?->payload['after'] ?? null;
+
+        return $previous?->type === HouseGoesOn::EVENT && ($previous->payload['by'] ?? null) === 'house'
+            && \in_array($after, HouseGoesOn::AFTER, true) && $text === HouseGoesOn::notice($after);
+    }
+
+    private static function closedWork(Event $event): bool
+    {
+        // Read the epilogue event without loading the optional AI gateway's progress probe.
+        return $event->type === 'session.epilogue_opened'
+            || ($event->type === ClosureVerdict::EVENT && ($event->payload['verified'] ?? null) === true);
     }
 
     /**

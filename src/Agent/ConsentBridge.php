@@ -265,7 +265,7 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
             resultBudget: $baseContext?->resultBudget,
             extra: [
                 ...$extra,
-                'consent.grants' => $this->grants,
+                'consent.grants' => CapabilityConsent::forCall($this->grants, $name, $args),
                 'consent.arguments' => $args,
                 ...($appendWitness === null ? [] : [JournalAppendWitness::CONTEXT_KEY => $appendWitness]),
                 // WHAT A PERSON SAID YES TO, ASKED WHEN THE PROMOTION COPIES (greenhouse decisions/0628; the first
@@ -366,7 +366,7 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
             // The token names this very call, so it goes back through the ordinary path — gate first,
             // store second. Reaching into the store directly would be this class deciding it is
             // trusted, which is the shape of the defect it exists to remove.
-            $executed = $this->callWithReceipt($name, ['confirm_token' => $token] + $args);
+            $executed = $this->callWithReceipt($name, ['confirm_token' => $token] + $args, $grant);
         } catch (\Throwable $murió) {
             // EXPIRY, and single use, both land here. The store refuses a token it has already
             // consumed or that ran out of time, and refusing is correct: the authority is still
@@ -406,9 +406,9 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
     /** Every actual gated invocation, including confirmation, has its own receipt boundary.
      * @param array<string, mixed> $args
      */
-    private function callWithReceipt(string $name, array $args): mixed
+    private function callWithReceipt(string $name, array $args, ?ConsentGrant $confirmation = null): mixed
     {
-        $attempt = $this->sessionGate?->beginCallReceipt($name, $args, $this->installedContext !== null && $this->installedContext->isPlanMode());
+        $attempt = $this->sessionGate?->beginCallReceipt($name, $args, $this->installedContext?->isPlanMode() ?? false, $confirmation);
         try {
             return parent::callTool($name, $args);
         } catch (\Throwable $error) {
@@ -762,7 +762,7 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
         }
 
         foreach ($this->grants as $grant) {
-            if (! $grant->operation->is($tool) || $grant->covers($tool, $args)) {
+            if (! $grant->operation->is($tool) || CapabilityConsent::covers($grant, $tool, $args)) {
                 continue;
             }
 
@@ -779,12 +779,18 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
     /** @param array<string, mixed> $args */
     private function grantThatCovers(string $tool, array $args): ?ConsentGrant
     {
+        // A broader, earlier permission must not displace the person who confirmed this exact package.
+        $first = null;
         foreach ($this->grants as $grant) {
-            if ($grant->covers($tool, $args)) {
+            if (!CapabilityConsent::covers($grant, $tool, $args)) {
+                continue;
+            }
+            if ($grant->provenance === CapabilityConsent::PROVENANCE) {
                 return $grant;
             }
+            $first ??= $grant;
         }
 
-        return null;
+        return $first;
     }
 }

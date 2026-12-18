@@ -382,7 +382,7 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         $without = (string) $prompt->invoke($ops, ['implement'], null);
 
         self::assertStringContainsString('To confirm a route serves, call `route_observe` with its path (e.g. /<path>)', $with, 'the path is shown by its form');
-        self::assertStringContainsString('Never conclude it from reading its code', $with);
+        self::assertStringContainsString('Confirm live behavior with `route_observe` rather than inferring it from source code.', $with);
         self::assertStringNotContainsString('route_observe', $without, 'a tool that does not travel is never named');
     }
 

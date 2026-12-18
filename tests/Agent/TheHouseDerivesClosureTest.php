@@ -19,6 +19,8 @@ use Milpa\Agent\SessionStore;
 use Milpa\Agent\Todo;
 use Milpa\Agent\TodoStatus;
 use Milpa\AppRuntime\Agent\ClosureVerdict;
+use Milpa\AppRuntime\Agent\HouseGoesOn;
+use Milpa\AppRuntime\Agent\LegClosure;
 use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\InMemoryEventStore;
@@ -164,6 +166,95 @@ final class TheHouseDerivesClosureTest extends TestCase
         $this->promote();
         self::assertArrayNotHasKey('epilogue', $this->step($probe, 3) ?? []);
         self::assertSame([['atStep' => 3]], $this->facts(SessionProgressProbe::EPILOGUE_REOPENED));
+    }
+
+    public function testNewWorkReopensTheEpilogueUntilTheHouseObservesItAgain(): void
+    {
+        $probe = new SessionProgressProbe($this->events, 's');
+        $this->rehearse();
+        $this->promote();
+        $first = $this->observe();
+        self::assertSame(2, $this->step($probe, 0)['epilogue']);
+
+        $this->store->recordTurn('s', 'user', 'Continue with the missing validation and tests.');
+        self::assertArrayNotHasKey('epilogue', $this->step($probe, 1) ?? []);
+        self::assertCount(1, $this->facts(SessionProgressProbe::EPILOGUE_REOPENED));
+        $this->store->recordTurn('s', 'user', 'continue');
+        $next = new SessionProgressProbe($this->events, 's');
+        self::assertArrayNotHasKey('epilogue', $this->step($next, 0) ?? []);
+        self::assertCount(1, $this->facts(SessionProgressProbe::EPILOGUE_OPENED));
+        $session = $this->store->load('s');
+        self::assertNotNull($session);
+        $verdict = LegClosure::atTheEnd($session, $this->store->stream('s'), static fn (): array => []);
+        self::assertFalse($verdict['verified']);
+        self::assertStringContainsString("observation at seq {$first}", implode(' ', $verdict['reasons']));
+
+        $second = $this->observe();
+        self::assertSame(2, $this->step($next, 1)['epilogue']);
+        self::assertSame($second, $this->verdict()['derivedFrom']['observation']['seq']);
+    }
+
+    public function testAFirstTurnCanUsePreloadedWorkButTheNextRequestNeedsFreshEvidence(): void
+    {
+        $this->rehearse();
+        $this->promote();
+        $this->observe();
+        $this->store->recordTurn('s', 'user', 'Build the requested page.');
+        self::assertTrue($this->verdict()['verified']);
+        $this->store->recordTurn('s', 'user', 'Add a search box.');
+        self::assertFalse($this->verdict()['verified']);
+    }
+
+    public function testAnEarlierUserTurnMakesTheFirstRequestAfterTheObservationNew(): void
+    {
+        $this->store->recordTurn('s', 'user', 'Build the blog.');
+        $this->rehearse();
+        $this->promote();
+        $this->observe();
+        $this->store->recordTurn('s', 'user', 'Now add a search box.');
+        self::assertFalse($this->verdict()['verified']);
+    }
+
+    public function testAPriorVerifiedClosureMakesEvenTheFirstUserRequestNew(): void
+    {
+        $this->rehearse();
+        $this->promote();
+        $this->observe();
+        ClosureVerdict::record($this->events, 's', $this->verdict());
+        $this->store->recordTurn('s', 'user', 'Add a search box.');
+        self::assertFalse($this->verdict()['verified']);
+    }
+
+    public function testMereContinuationsAndOtherRolesKeepTheCurrentObservation(): void
+    {
+        $this->rehearse();
+        $this->promote();
+        $seq = $this->observe();
+        $this->store->recordTurn('s', 'assistant', 'I will add more work.');
+        foreach (['continue', 'Go on...', 'keep going', '  CONTINÚA! ', 'continua', 'Sigue…', '   '] as $turn) {
+            $this->store->recordTurn('s', 'user', $turn);
+            self::assertTrue($this->verdict()['verified'], $turn);
+        }
+        self::assertSame($seq, $this->verdict()['derivedFrom']['observation']['seq']);
+    }
+
+    public function testOnlyTheExactNoticeFollowingTheHousesContinuationIsAutomatic(): void
+    {
+        $this->store->recordTurn('s', 'user', 'Build the blog.');
+        $this->promote();
+        $this->observe();
+        foreach (HouseGoesOn::AFTER as $after) {
+            $this->events->append(new Event(SessionStore::PREFIX . 's', HouseGoesOn::EVENT, ['by' => 'house', 'after' => $after], $this->events->nextSeq()));
+            $this->store->recordTurn('s', 'user', HouseGoesOn::notice($after));
+            self::assertTrue($this->verdict()['verified']);
+        }
+        $this->store->recordTurn('s', 'user', HouseGoesOn::notice('steps_exhausted'));
+        self::assertFalse($this->verdict()['verified'], 'The same text without its event is a user turn.');
+
+        $this->observe();
+        $this->events->append(new Event(SessionStore::PREFIX . 's', HouseGoesOn::EVENT, ['by' => 'house', 'after' => 'steps_exhausted'], $this->events->nextSeq()));
+        $this->store->recordTurn('s', 'user', '[house] Add the missing validation.');
+        self::assertFalse($this->verdict()['verified']);
     }
 
     public function testATodoSessionStillOpensOnItsOwnRecordWithTheOriginalNotice(): void

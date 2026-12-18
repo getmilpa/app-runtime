@@ -209,6 +209,67 @@ final class TrialWorkspaceTest extends TestCase
         }
     }
 
+    #[DataProvider('waysToCopy')]
+    public function testRootToolCachesCannotInvalidateATrialOrEnterItsProposal(bool $withRsync): void
+    {
+        $root = $this->root();
+        $caches = ['.phpunit.cache/test-results', '.phpstan.cache/resultCache.php', '.php-cs-fixer.cache'];
+        $this->writeCaches($root, $caches, 'before');
+        file_put_contents($root . '/src/.php-cs-fixer.cache', 'nested');
+        file_put_contents($root . '/.phpunit.cache.php', 'similar name');
+        $path = (string) getenv('PATH');
+        try {
+            if (!$withRsync) {
+                putenv('PATH=' . $this->aPathWithoutRsync());
+            }
+            $ws = TrialWorkspace::materialize($root, 'w-cache', $this->runner());
+        } finally {
+            putenv('PATH=' . $path);
+        }
+
+        foreach ($caches as $file) {
+            self::assertFileDoesNotExist($ws->copy . '/' . $file);
+            self::assertArrayNotHasKey($file, $ws->manifest());
+        }
+        $this->writeCaches($root, $caches, 'new host results');
+        $this->writeCaches($ws->copy, $caches, 'different trial results');
+        self::assertSame([], $ws->diff());
+        self::assertSame([], $ws->stale());
+        self::assertTrue($ws->hasCurrentInputs());
+
+        foreach (['src/.php-cs-fixer.cache', '.phpunit.cache.php', 'src/A.php'] as $real) {
+            self::assertFileExists($ws->copy . '/' . $real);
+            file_put_contents($ws->copy . '/' . $real, 'proposal');
+            file_put_contents($root . '/' . $real, 'independent edit');
+        }
+        self::assertSame(['.phpunit.cache.php', 'src/.php-cs-fixer.cache', 'src/A.php'], $ws->stale());
+        self::assertFalse($ws->hasCurrentInputs());
+    }
+
+    public function testADeletedCacheInAnOlderManifestIsNotAProposedDeletion(): void
+    {
+        $ws = TrialWorkspace::materialize($this->root(), 'w-legacy', $this->runner());
+        $manifest = $ws->manifest() + ['.phpunit.cache/test-results' => hash('sha256', 'previous run')];
+        file_put_contents($ws->baseDirectory() . '/manifest.json', json_encode($manifest, \JSON_THROW_ON_ERROR));
+
+        self::assertSame([], $ws->diff());
+        self::assertSame([], $ws->stale());
+        self::assertTrue($ws->hasCurrentInputs());
+        self::assertSame($manifest, $ws->manifest());
+    }
+
+    /** @param list<string> $files */
+    private function writeCaches(string $root, array $files, string $value): void
+    {
+        foreach ($files as $file) {
+            $path = $root . '/' . $file;
+            if (!is_dir(\dirname($path))) {
+                mkdir(\dirname($path));
+            }
+            file_put_contents($path, $value);
+        }
+    }
+
     public function testTheDiffIgnoresVendorEntirely(): void
     {
         // vendor is bound read-only into the trial and NEVER copied, so it can only differ as a

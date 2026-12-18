@@ -29,6 +29,7 @@ use Milpa\Agent\SessionStore;
 use Milpa\ToolRuntime\Gate\ToolCallGate;
 use Milpa\ToolRuntime\Gate\ToolCallRecorder;
 use Milpa\AppRuntime\Policy\PolicyProvider;
+use Milpa\Command\Consent\ConsentGrant;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\AxisReduction;
 use Milpa\Command\Effect\CallSubject;
@@ -107,7 +108,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
      */
     public const UNJUDGEABLE = 'UNJUDGEABLE';
 
-    /** @var array<int, array{tool: string, arguments: array<string, mixed>, recorded: bool, planned: bool}> actual synchronous bridge attempts */
+    /** @var array<int, array{tool: string, arguments: array<string, mixed>, recorded: bool, planned: bool, confirmation: ?ConsentGrant}> actual synchronous bridge attempts */
     private array $receiptAttempts = [];
     private int $nextReceiptAttempt = 0;
 
@@ -124,11 +125,12 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
 
     /** Identify an actual invocation, including repeated identical calls, without changing a recorder protocol.
      * @param array<string, mixed> $arguments
+     * @param ?ConsentGrant        $confirmation the bridge's matching grant on its registry token retry only
      */
-    public function beginCallReceipt(string $tool, array $arguments, bool $planned = false): int
+    public function beginCallReceipt(string $tool, array $arguments, bool $planned = false, ?ConsentGrant $confirmation = null): int
     {
         $id = ++$this->nextReceiptAttempt;
-        $this->receiptAttempts[$id] = ['tool' => $tool, 'arguments' => $arguments, 'recorded' => false, 'planned' => $planned];
+        $this->receiptAttempts[$id] = ['tool' => $tool, 'arguments' => $arguments, 'recorded' => false, 'planned' => $planned, 'confirmation' => $confirmation];
 
         return $id;
     }
@@ -375,10 +377,9 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
                 return self::UNJUDGEABLE . ': Invalid durable delivery expectation. ' . $error->getMessage();
             }
         }
-        // A PERSON'S YES IS NOT SPENT ON A CALL THE HOUSE ALREADY REFUSES (greenhouse decisions/0571). Rod's
-        // second live run: the house asked him to confirm an `edit`, he said yes, and the approved call died on
-        // a refusal no answer could change (evidence/1099). What the house can know by reading — never by
-        // running — it says now, before the intent contract and the policy get to ask anyone anything.
+        $arguments = CapabilityConsent::forJudgment($operacion, $tool, $arguments, end($this->receiptAttempts));
+        // Refuse known errors before spending a person's yes on a call that cannot run
+        // (greenhouse decisions/0571, evidence/1099).
         $foreknown = $this->foreknownRefusal($operacion, $arguments);
         if ($foreknown !== null) {
             // IT IS THE FAILED RESULT OF THIS CALL, AND IT GOES BACK TO THE MODEL (greenhouse decisions/0591). A
@@ -769,32 +770,28 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             return null;
         }
 
-        // ── EL CICLO SE CIERRA: Pregunta → Nueva intención ──────────────────────────────────────
-        //
-        // Si el humano YA confirmó esta operación sobre este objetivo —contestó «sí» a la pregunta
-        // que este mismo contrato produjo— el objetivo está nombrado: por el humano, en el stream,
-        // con principal. Sin esto, la re-propuesta tras la respuesta volvería a pausar la misma
-        // llamada (la petición sigue sin nombrar al objetivo), y una pregunta que contestarla no
-        // destraba nada es teatro con acta.
-        //
-        // Se lee del hecho, no de la prosa: la decisión hereda `reason` y `why` de la pregunta, así
-        // que «¿ya se confirmó plugins.disable sobre HelloPlugin?» se contesta comparando código y
-        // JSON — nunca el texto de la pregunta, que se redacta y cambia.
-        foreach (ContratoInstalado::arreglo($this->session, 'decisions') as $decision) {
-            if (($decision['reason'] ?? null) !== 'target_not_named') {
-                continue;
-            }
-            if (! AffirmativeAnswer::is((string) $decision['answer'])) {
-                continue;
-            }
-            $why = json_decode(\is_string($decision['why'] ?? null) ? $decision['why'] : '', true);
-            if (!\is_array($why) || ($why['operation'] ?? null) !== $operacion->name) {
-                continue;
-            }
-            $confirmado = \is_array($why['arguments'] ?? null) ? ($why['arguments'][$campo] ?? null) : null;
-            if ($confirmado === trim($valor)) {
+        // A confirmed claim names the target on replay. Privileged operations still need permission.
+        // For the built-in installer, ask for both decisions together and check both on resume.
+        foreach ($this->confirmedClaimArguments($operacion) as $claim) {
+            if (($claim[$campo] ?? null) === trim($valor)) {
                 return null;
             }
+        }
+        if (CapabilityConsent::native($operacion)) {
+            if (CapabilityConsent::confirmed($this->grants(), $arguments)) {
+                return null;
+            }
+
+            $permission = $this->policy->permissionQuestion($operacion->name, $arguments, $this->vence());
+
+            return $this->conElHechoAdentro(
+                CapabilityConsent::question($permission, $arguments),
+                $operacion->name,
+                $arguments,
+                $operacion->effectCeiling()->toArray(),
+                $this->componer($operacion, $arguments)?->effective->toArray(),
+                details: ['target_not_named' => CapabilityConsent::TARGET],
+            );
         }
 
         $keptArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
@@ -1105,21 +1102,14 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             return true;
         }
 
-        $recorded = false;
-        // DERIVED ONCE PER GATE: the session is a readonly value and this gate never swaps it, so its decisions
-        // cannot change under a live gate — the same one-time derivation the door hands the bridge.
-        $this->recordedGrants ??= SessionGrants::of($this->session->decisions, $this->session->id, new \DateTimeImmutable(), $this->operations);
-        foreach ($this->recordedGrants as $grant) {
-            if (! $grant->operation->is($operacion->name)) {
-                continue;
-            }
-            if ($grant->covers($operacion->name, $arguments)) {
-                return true;
-            }
-            $recorded = true;
-        }
+        return SessionGrants::covers($this->grants(), $operacion->name, $arguments)
+            ?? !CapabilityConsent::wasAsked($this->session, $operacion->name);
+    }
 
-        return ! $recorded;
+    /** @return list<\Milpa\Command\Consent\ConsentGrant> Derived once from this gate's immutable session. */
+    private function grants(): array
+    {
+        return $this->recordedGrants ??= SessionGrants::of($this->session->decisions, $this->session->id, new \DateTimeImmutable(), $this->operations, $this->session);
     }
 
     /**
@@ -1178,14 +1168,8 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         if ($work === null || $work->asks === null) {
             return false;
         }
-        $this->recordedGrants ??= SessionGrants::of($this->session->decisions, $this->session->id, new \DateTimeImmutable(), $this->operations);
-        foreach ($this->recordedGrants as $grant) {
-            if ($grant->operation->is($operacion->name) && $grant->covers($operacion->name, $arguments)) {
-                return false;
-            }
-        }
 
-        return true;
+        return SessionGrants::covers($this->grants(), $operacion->name, $arguments) !== true;
     }
 
     /**
@@ -1333,11 +1317,8 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             if (($decision['reason'] ?? null) !== 'target_not_named') {
                 continue;
             }
-            if (! AffirmativeAnswer::is((string) ($decision['answer'] ?? ''))) {
-                continue;
-            }
-            $why = json_decode(\is_string($decision['why'] ?? null) ? $decision['why'] : '', true);
-            if (!\is_array($why) || ($why['operation'] ?? null) !== $operacion->name) {
+            $why = SessionGrants::affirmedFact($decision);
+            if (($why['operation'] ?? null) !== $operacion->name) {
                 continue;
             }
             if (!\is_array($why['arguments'] ?? null)) {
@@ -1622,7 +1603,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
      * @param array<string, mixed>|null  $base      el techo DECLARADO de la operación (`EffectProfile::toArray()`)
      * @param array<string, mixed>|null  $composed  lo que ESTA llamada compuso, para apretar desde un hecho visto
      * @param array<string, string>|null $cambios   el diff que una promoción aplicaría (path => added|modified|deleted)
-     * @param array<string, mixed>|null  $promotion lo que una promoción aterriza, para la persona (decisions/0628)
+     * @param array<string, mixed>|null  $details   the promotion manifest or the explicit target confirmation
      */
     private function conElHechoAdentro(
         \Milpa\Agent\PendingQuestion $pregunta,
@@ -1632,14 +1613,14 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         ?array $composed = null,
         ?array $cambios = null,
         ?string $because = null,
-        ?array $promotion = null,
+        ?array $details = null,
     ): \Milpa\Agent\PendingQuestion {
         $keptArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
         $hecho = ['operation' => $operacion, 'arguments' => \is_array($keptArguments) ? $keptArguments : $arguments];
         // What a promotion lands, beside the arguments like `cambios` (greenhouse decisions/0628): the digest the
         // yes is bound to, each changed file as the person reads it, and what the house recorded of the trial.
-        if ($promotion !== null) {
-            $hecho += $promotion;
+        if ($details !== null) {
+            $hecho += $details;
         }
         if ($base !== null) {
             $hecho['base'] = $base;

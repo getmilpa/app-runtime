@@ -147,7 +147,7 @@ final class GovernedDoor
             // for `config:set` was in the ledger and the resume still answered «needs explicit consent —
             // none was presented», because this door handed an empty list while the agent's door derived
             // the session's. Same derivation now, for both.
-            grants: SessionGrants::of($session->decisions, $session->id, new \DateTimeImmutable(), $offered),
+            grants: SessionGrants::of($session->decisions, $session->id, new \DateTimeImmutable(), $offered, $session),
             gate: $gate,
             recorder: $gate,
             executions: $gate,
