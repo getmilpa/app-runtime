@@ -1,6 +1,15 @@
 # Changelog
 
 
+## [0.242.5](https://github.com/getmilpa/app-runtime/compare/v0.242.4...v0.242.5) (2026-12-18)
+
+
+### Bug Fixes
+
+* Confined work, trials and boot checks can use trusted PHP extensions loaded through a custom `PHP_INI_SCAN_DIR`. This restores PDO SQLite for migrations and for PHP subprocesses launched inside the sandbox.
+* The launcher builds a read-only configuration from trusted module paths, masks custom scan directories and keeps the host environment, other INI settings and neighboring files out of the sandbox.
+
+
 ## [0.242.4](https://github.com/getmilpa/app-runtime/compare/v0.242.3...v0.242.4) (2026-12-18)
 
 
