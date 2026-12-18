@@ -1,6 +1,15 @@
 # Changelog
 
 
+## [0.242.4](https://github.com/getmilpa/app-runtime/compare/v0.242.3...v0.242.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* **agent:** let unsigned terminal calls such as `plugins_register` run in a disposable trial while preserving scope checks, schema validation, rate limits and execution hooks. Promoting the resulting diff still requires human approval.
+* **agent:** stop the call if the planned trial becomes unavailable before execution, keeping the host unchanged.
+
+
 ## [0.242.3](https://github.com/getmilpa/app-runtime/compare/v0.242.2...v0.242.3) (2026-12-18)
 
 
