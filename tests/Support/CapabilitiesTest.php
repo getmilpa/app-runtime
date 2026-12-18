@@ -1123,4 +1123,35 @@ final class CapabilitiesTest extends TestCase
         self::assertSame($originalManifest, file_get_contents($root . '/composer.json'));
         self::assertSame($originalLock, file_get_contents($root . '/composer.lock'));
     }
+
+    /**
+     * Covers every refusal-hint branch, missing-manifest guard, and null-snapshot unlink in {@see CapabilityInstallPolicy}.
+     */
+    public function testInstallPolicyCoversRefusalHintsMissingFilesAndNullRestore(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-cap-policy-' . bin2hex(random_bytes(4));
+        mkdir($root, 0o775, true);
+        $this->extras[] = $root;
+
+        self::assertNull(CapabilityInstallPolicy::lockedDevCapability($root, 'milpa/testing'));
+        file_put_contents($root . '/composer.json', json_encode(['require-dev' => ['milpa/testing' => '^0.1']]));
+        self::assertNull(CapabilityInstallPolicy::lockedDevCapability($root, 'milpa/testing'));
+        file_put_contents($root . '/composer.lock', json_encode(['packages-dev' => [['name' => 'other/pkg']]]));
+        self::assertNull(CapabilityInstallPolicy::lockedDevCapability($root, 'milpa/testing'));
+
+        $snap = CapabilityInstallPolicy::snapshotManifests($root . '/fresh');
+        mkdir($root . '/fresh', 0o775, true);
+        file_put_contents($root . '/fresh/composer.json', '{}');
+        CapabilityInstallPolicy::restoreManifests($root . '/fresh', $snap);
+        self::assertFileDoesNotExist($root . '/fresh/composer.json');
+
+        $unconfined = CapabilityInstallPolicy::composerRefusalResponse('milpa/sql', 'composer require milpa/sql', 'no bwrap', ['unconfined_accepted' => null]);
+        self::assertStringContainsString('--accept-unconfined', (string) $unconfined['hint']);
+
+        $noBoot = CapabilityInstallPolicy::composerRefusalResponse('milpa/sql', 'composer require milpa/sql', 'boom', ['house_boots' => true]);
+        self::assertStringContainsString('does not boot', (string) $noBoot['hint']);
+
+        $generic = CapabilityInstallPolicy::composerRefusalResponse('milpa/sql', 'composer require milpa/sql', 'refused', []);
+        self::assertStringContainsString('nothing was installed', (string) $generic['hint']);
+    }
 }

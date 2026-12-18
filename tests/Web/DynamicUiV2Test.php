@@ -23,8 +23,10 @@ use Milpa\AppRuntime\Web\ComponentWordGraph;
 use Milpa\AppRuntime\Web\ComponentWordOperations;
 use Milpa\AppRuntime\Web\ComponentWords;
 use Milpa\AppRuntime\Web\Controllers\LiveComponentPageController;
+use Milpa\AppRuntime\Web\DeclaredScreensPageProvider;
 use Milpa\AppRuntime\Web\LivePlugin;
 use Milpa\AppRuntime\Web\RenderBudget;
+use Milpa\AppRuntime\Web\ScreenStore;
 use Milpa\AppRuntime\Web\ThemeOperations;
 use Milpa\AppRuntime\Web\ThemeStore;
 use Milpa\Auth\Actor;
@@ -48,7 +50,9 @@ use PHPUnit\Framework\TestCase;
  *   and scoped trial promotion (`milpa:ui:theme`).
  */
 #[CoversClass(ComponentWordGraph::class)]
+#[CoversClass(DeclaredScreensPageProvider::class)]
 #[CoversClass(RenderBudget::class)]
+#[CoversClass(ScreenStore::class)]
 #[CoversClass(ThemeStore::class)]
 #[CoversClass(ThemeOperations::class)]
 final class DynamicUiV2Test extends TestCase

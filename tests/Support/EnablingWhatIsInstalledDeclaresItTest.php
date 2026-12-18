@@ -15,6 +15,10 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Support;
 
 use Milpa\AppRuntime\Support\Capabilities;
+use Milpa\AppRuntime\Support\CapabilityComposerManifest;
+use Milpa\AppRuntime\Support\CapabilityInstallPolicy;
+use Milpa\AppRuntime\Support\CapabilityRelyingParty;
+use Milpa\AppRuntime\Support\CapabilityRequirementPlanner;
 use Milpa\AppRuntime\Tests\Fixtures\RecordingWitness;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
@@ -40,6 +44,10 @@ use PHPUnit\Framework\TestCase;
  * @subject-in milpa/app-runtime
  */
 #[CoversClass(Capabilities::class)]
+#[CoversClass(CapabilityComposerManifest::class)]
+#[CoversClass(CapabilityInstallPolicy::class)]
+#[CoversClass(CapabilityRelyingParty::class)]
+#[CoversClass(CapabilityRequirementPlanner::class)]
 final class EnablingWhatIsInstalledDeclaresItTest extends TestCase
 {
     private const PROVIDER = 'Vendor\\Tools\\Operations\\ToolOperations';
