@@ -824,8 +824,7 @@ final class CapabilitiesTest extends TestCase
         ];
         file_put_contents($root . '/composer.json', json_encode($manifest, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES) . "\n");
 
-        $hashMethod = new \ReflectionMethod(Capabilities::class, 'composerContentHash');
-        $beforeHash = (string) $hashMethod->invoke(null, $manifest);
+        $beforeHash = \Milpa\AppRuntime\Support\CapabilityComposerManifest::composerContentHash($manifest);
 
         $lockPayload = [
             '_readme' => ['test lock'],
@@ -850,15 +849,14 @@ final class CapabilitiesTest extends TestCase
         ];
         file_put_contents($root . '/composer.lock', json_encode($lockPayload, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES) . "\n");
 
-        $widen = new \ReflectionMethod(Capabilities::class, 'widenFirstPartyPin');
-        self::assertSame('>=0.2.0 <1.0', $widen->invoke(null, 'milpa/sql', $root));
+        self::assertSame('>=0.2.0 <1.0', \Milpa\AppRuntime\Support\CapabilityComposerManifest::widenFirstPartyPin('milpa/sql', $root));
 
         /** @var array<string, mixed> $updatedManifest */
         $updatedManifest = json_decode((string) file_get_contents($root . '/composer.json'), true, 512, \JSON_THROW_ON_ERROR);
         /** @var array<string, mixed> $updatedLock */
         $updatedLock = json_decode((string) file_get_contents($root . '/composer.lock'), true, 512, \JSON_THROW_ON_ERROR);
 
-        $expectedHash = (string) $hashMethod->invoke(null, $updatedManifest);
+        $expectedHash = \Milpa\AppRuntime\Support\CapabilityComposerManifest::composerContentHash($updatedManifest);
         self::assertNotSame($beforeHash, $expectedHash);
         self::assertSame($expectedHash, $updatedLock['content-hash']);
 
