@@ -15,14 +15,15 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 /**
- * Checks whether a standing prompt + goal names a mutating operation's declared `namedTarget`.
+ * Checks whether a standing prompt + goal explicitly names a mutating operation's `namedTarget`
+ * on token/identifier boundaries rather than accidental substrings inside unrelated words.
  *
  * @internal
  */
 final class TargetNameMatcher
 {
     /**
-     * Whether `$standing` explicitly names `$value` (or its unqualified PHP class short name).
+     * Whether `$standing` explicitly names `$value` on token boundaries (or its unqualified PHP class short name).
      */
     public static function matches(string $standing, string $value): bool
     {
@@ -31,7 +32,18 @@ final class TargetNameMatcher
             return false;
         }
 
-        return mb_stripos($standing, $trimmed) !== false || self::namesItsShortName($standing, $trimmed);
+        return self::namesWholeToken($standing, $trimmed) || self::namesItsShortName($standing, $trimmed);
+    }
+
+    /**
+     * Matches `$value` case-insensitively on Unicode word/identifier boundaries at alphanumeric edges.
+     */
+    private static function namesWholeToken(string $standing, string $value): bool
+    {
+        $prefix = preg_match('/\A[\p{L}\p{N}_]/u', $value) === 1 ? '(?<![\p{L}\p{N}_])' : '';
+        $suffix = preg_match('/[\p{L}\p{N}_]\z/u', $value) === 1 ? '(?![\p{L}\p{N}_])' : '';
+
+        return preg_match('/' . $prefix . preg_quote($value, '/') . $suffix . '/iu', $standing) === 1;
     }
 
     /**

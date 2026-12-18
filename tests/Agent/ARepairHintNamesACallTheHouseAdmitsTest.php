@@ -335,6 +335,6 @@ final class ARepairHintNamesACallTheHouseAdmitsTest extends TestCase
         $router = new TrialRouter($root, new TrialRunner(bwrap: $bwrap), $runner);
 
         return ['door' => new TrialAwareRegistry($inner, $router, $operations, $sessions, self::SESSION),
-            'sessions' => $sessions, 'root' => $root, 'caller' => new ToolContext(scopes: $scopes)];
+            'sessions' => $sessions, 'root' => $root, 'caller' => new ToolContext(principal: 'test-seat', channel: 'cli', scopes: $scopes)];
     }
 }

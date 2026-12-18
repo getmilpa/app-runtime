@@ -15,6 +15,8 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Command\Operation;
+use Milpa\ToolRuntime\Contracts\ToolContext;
+use Milpa\ToolRuntime\ToolDefinition;
 use Milpa\ToolRuntime\ToolResult;
 
 /**
@@ -170,6 +172,104 @@ final class TrialCallOutcome
             $workspaceId,
             $workspaceId,
             $workspaceId,
+        );
+    }
+
+    /**
+     * Strips the router-injected composable `workspace` selector before schema validation when the
+     * underlying tool schema does not declare it, leaving every other extra property intact to fail closed.
+     *
+     * @param array<string, mixed> $args
+     *
+     * @return array<string, mixed>
+     */
+    public static function validationArgs(?ToolDefinition $definition, bool $isComposable, array $args): array
+    {
+        if (!$isComposable || !\array_key_exists('workspace', $args) || ($definition?->inputSchema['additionalProperties'] ?? true) !== false) {
+            return $args;
+        }
+        $props = $definition?->inputSchema['properties'] ?? [];
+        if ($props instanceof \stdClass) {
+            $props = (array) $props;
+        }
+
+        return \is_array($props) && \array_key_exists('workspace', $props) ? $args : array_diff_key($args, ['workspace' => true]);
+    }
+
+    /**
+     * Resolves the execution input and observed args for a confined trial, inferring a scoped test path when absent.
+     *
+     * @param array<string, mixed>      $args
+     * @param array<string, mixed>|null $prepared
+     *
+     * @return array{0: array<string, mixed>, 1: array<string, mixed>}
+     */
+    public static function resolveTrialInputs(
+        string $executionName,
+        TrialWorkspace $workspace,
+        array $args,
+        ?array $prepared,
+        ?PluginAuthoringPolicy $policy,
+        ToolContext $ctx,
+    ): array {
+        $executionInput = $prepared['input'] ?? TrialRouter::stripWorkspace($args);
+        $observedArgs = $args;
+        if ($executionName !== 'test' || (\is_string($executionInput['path'] ?? null) && trim($executionInput['path']) !== '')) {
+            return [$executionInput, $observedArgs];
+        }
+        $inferredPath = self::inferTestPath($workspace, $args, $policy, $ctx);
+        if ($inferredPath !== null) {
+            $executionInput['path'] = $inferredPath;
+            unset($executionInput['plugin']);
+            $observedArgs['path'] = $inferredPath;
+        }
+
+        return [$executionInput, $observedArgs];
+    }
+
+    /**
+     * @param array<string, mixed> $args
+     */
+    private static function inferTestPath(
+        TrialWorkspace $workspace,
+        array $args,
+        ?PluginAuthoringPolicy $policy,
+        ToolContext $ctx,
+    ): ?string {
+        if ($policy !== null && !$ctx->hasScope('*')) {
+            [, $inferredPath] = $policy->resolveScopedTestTarget($args, $ctx);
+
+            return $inferredPath;
+        }
+        $bound = TrialRouter::boundPlugin($workspace);
+
+        return $bound !== null ? 'tests/Plugins/' . $bound : null;
+    }
+
+    /**
+     * Builds the guidance note for an open workspace step that added no new file changes.
+     */
+    public static function pendingOpenNote(string $workspaceId): string
+    {
+        return sprintf(
+            'This ran inside open trial workspace "%s" and added no new file changes; the workspace still holds pending changes not yet applied to the app. '
+            . 'Keep passing workspace="%s" for further steps, or call sandbox:promote with {"workspace":"%s"} once the slice is ready.',
+            $workspaceId,
+            $workspaceId,
+            $workspaceId,
+        );
+    }
+
+    /**
+     * Builds the guidance note for an admitted operation whose verified trial the house applies next.
+     */
+    public static function autoApplyNote(string $contract): string
+    {
+        return sprintf(
+            'This ran in a disposable TRIAL and verified. The house applies the verified trial of %s — a person of '
+            . 'this house admitted it: it calls sandbox:promote for it next, under the same checks as if you had, '
+            . 'and its result follows. Do not call it yourself.',
+            $contract,
         );
     }
 

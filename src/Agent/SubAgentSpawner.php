@@ -22,6 +22,7 @@ use Milpa\AppRuntime\Agent\Artifact\ArtifactRegistry;
 use Milpa\AppRuntime\Agent\Role\AgentRole;
 use Milpa\AppRuntime\Agent\Role\RoleRegistry;
 use Milpa\AppRuntime\Agent\Skill\SkillRegistry;
+use Milpa\AppRuntime\Support\ContratoInstalado;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Externality;
@@ -265,10 +266,44 @@ final class SubAgentSpawner implements ContractProducer
             $this->sessions->removeOption($childId, $tool, 'denied-by-delegation', 'quien delegó este trabajo la excluyó del encargo');
         }
 
-        $brief = SubAgentBriefBuilder::frameConstraints($brief, $prohibidas, $runFirst);
+        // Monotonic lineage inheritance: a child session never regains options withdrawn from its parent/ancestors.
+        $inherited = $this->inheritedRemovals();
+        foreach ($inherited as $tool) {
+            if (!\in_array($tool, $prohibidas, true)) {
+                $this->sessions->removeOption($childId, $tool, 'inherited-from-parent', 'withdrawn in an ancestor session; a sub-agent never regains removed options');
+            }
+        }
+
+        $allDenied = array_values(array_unique([...$prohibidas, ...$inherited]));
+        $brief = SubAgentBriefBuilder::frameConstraints($brief, $allDenied, $runFirst);
 
         // HISTORIAL VACÍO A PROPÓSITO (§5.1): el contexto fresco es la razón de ser del spawn.
         return $this->correr($childId, $brief, [], $runFirst, $contract, []);
+    }
+
+    /**
+     * Collects all options withdrawn across the ancestor session chain so delegation stays monotonic.
+     *
+     * @return list<string>
+     */
+    private function inheritedRemovals(): array
+    {
+        $removed = [];
+        $visited = [];
+        $cursor = $this->parentId;
+        while ($cursor !== null && !isset($visited[$cursor])) {
+            $visited[$cursor] = true;
+            $session = $this->sessions->load($cursor);
+            if ($session === null) {
+                break;
+            }
+            foreach (ContratoInstalado::listaDeCadenas($session, 'removedOptions') as $option) {
+                $removed[$option] = true;
+            }
+            $cursor = $session->parentId;
+        }
+
+        return array_keys($removed);
     }
 
     /**

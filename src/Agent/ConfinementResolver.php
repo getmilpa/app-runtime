@@ -38,35 +38,39 @@ final class ConfinementResolver
         ?SessionStore $store,
         ?TrialRouter $router,
     ): ?HouseWork {
-        $config = $container->has(Config::class) ? $container->get(Config::class) : null;
-        if (($config instanceof Config && $config->get('agent.trialWorkspace') === false) || $store === null || !HouseWork::canBeRecordedBy($store)) {
+        $config = self::config($container);
+        $declared = $config?->get('agent.trialWorkspace');
+        $required = $config?->get('agent.requireConfinement') === true;
+        if (($declared === false && !$required) || $store === null || !HouseWork::canBeRecordedBy($store)) {
             return null;
         }
 
         return new HouseWork(
             $kernel->root(),
             static fn (): array => $kernel->plugins(),
-            $config instanceof Config ? $config->get('storage') : null,
+            $config?->get('storage'),
             $router?->runner() ?? new TrialRunner(),
         );
     }
 
     /**
-     * Builds the {@see TrialRouter} for an invocation, or null when disabled or unavailable.
+     * Builds the {@see TrialRouter} for an invocation, or null when disabled or unavailable without fail-closed requirement.
      */
     public static function trialRouter(
         DIContainerInterface $container,
         Kernel $kernel,
         ?ToolContext $toolAuthority,
     ): ?TrialRouter {
-        $config = $container->has(Config::class) ? $container->get(Config::class) : null;
-        $declared = $config instanceof Config ? $config->get('agent.trialWorkspace') : null;
-        if ($declared === false) {
+        $config = self::config($container);
+        $declared = $config?->get('agent.trialWorkspace');
+        $required = $config?->get('agent.requireConfinement') === true;
+        if ($declared === false && !$required) {
             return null;
         }
 
-        $runner = new TrialRunner(inputObserver: self::resolveObserver($container));
-        if (!$runner->available()) {
+        $runner = self::buildRunner($container, $declared === false);
+        $failClosed = $required || $declared === true;
+        if (!$runner->available() && !$failClosed) {
             return null;
         }
 
@@ -77,7 +81,25 @@ final class ConfinementResolver
             $runner,
             \dirname(__DIR__, 2) . '/resources/trial-run.php',
             confinedTesting: !\in_array('*', $scopes, true),
+            failClosedWhenUnavailable: $failClosed,
         );
+    }
+
+    private static function config(DIContainerInterface $container): ?Config
+    {
+        if (!$container->has(Config::class)) {
+            return null;
+        }
+        $config = $container->get(Config::class);
+
+        return $config instanceof Config ? $config : null;
+    }
+
+    private static function buildRunner(DIContainerInterface $container, bool $disabled): TrialRunner
+    {
+        return $disabled
+            ? new TrialRunner(bwrap: '/dev/null/confinement-disabled')
+            : new TrialRunner(inputObserver: self::resolveObserver($container));
     }
 
     private static function resolveObserver(DIContainerInterface $container): ?TrialInputObserver

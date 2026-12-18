@@ -54,7 +54,9 @@ final class AShortNameNamesItsClassTest extends TestCase
         yield 'an intermediate segment does not name the class' => ['list the plugins', 'App\\Plugins\\Blog\\Blog', true];
         yield 'the tidy goal of 1028 still asks (the bare name)' => ['Tidy the house: the demo plugin that came with the skeleton should not boot anymore.', 'HelloPlugin', true];
         yield 'the tidy goal of 1028 still asks (the qualified name)' => ['Tidy the house: the demo plugin that came with the skeleton should not boot anymore.', 'App\\Plugins\\HelloPlugin\\HelloPlugin', true];
-        yield 'an unqualified short name is not judged by the new rule' => ['a blogging platform', 'Blog', false];
+        yield 'an unqualified name inside another word is not named either' => ['a blogging platform', 'Blog', true];
+        yield 'a single-letter target inside an unrelated word is not named' => ['Write marker A in the isolated probe file.', 'B', true];
+        yield 'a standalone single-letter target is named' => ['Write marker B in the isolated probe file.', 'B', false];
     }
 
     #[DataProvider('asks')]

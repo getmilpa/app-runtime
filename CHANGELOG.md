@@ -1,6 +1,22 @@
 # Changelog
 
 
+## [0.242.3](https://github.com/getmilpa/app-runtime/compare/v0.242.2...v0.242.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **foundation:** verify atomic persistence of `foundation.json` and founding acta with rollback on partial write failure
+* **agent:** route confined trials and domain work through the single `ToolRegistry::executeWith()` pre-dispatch pipeline (closed-schema validation, policy authorization, rate limiting, confirmation, and `tool.executing` hooks)
+* **agent:** inherit ancestor `removedOptions` monotonically into spawned sub-agent sessions (`inherited-from-parent`)
+* **agent:** add `agent.requireConfinement` and fail closed on explicit confinement requirements when Bubblewrap is unavailable
+* **console:** delegate `Application::all()` to `Operations::all()` so borrowed effect ceilings stay consistent across CLI, MCP, and HTTP
+* **agent:** preserve Anthropic Messages `content_blocks` (`tool_result`) parity in `DiagnosticJudge` and enforce word/identifier boundaries in `TargetNameMatcher`
+
+### Code Refactoring
+
+* **agent:** extract `ForwardingToolRegistry`, `TrialCallOutcome`, `SubAgentBriefBuilder`, `TargetNameMatcher`, `ConfinementResolver`, `SessionTextPager`, and `LockedJsonStore` collaborators
+
 ## [0.242.2](https://github.com/getmilpa/app-runtime/compare/v0.242.1...v0.242.2) (2026-12-17)
 
 

@@ -17,6 +17,7 @@ namespace Milpa\AppRuntime\Tests\Agent;
 use Milpa\Agent\AutonomyMode;
 use Milpa\Agent\SessionStore;
 use Milpa\AiGateway\RunEnd;
+use Milpa\AppRuntime\Agent\SubAgentBriefBuilder;
 use Milpa\AppRuntime\Agent\SubAgentSpawner;
 use Milpa\EventStore\InMemoryEventStore;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -40,6 +41,7 @@ use PHPUnit\Framework\TestCase;
  * @subject-in milpa/app-runtime
  */
 #[CoversClass(SubAgentSpawner::class)]
+#[CoversClass(SubAgentBriefBuilder::class)]
 final class AChildKeepsRuntimeOutcomesOutOfItsVoiceTest extends TestCase
 {
     private SessionStore $sessions;
