@@ -245,47 +245,29 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
     public function call(string $name, array $args, ?ToolContext $ctx = null): ToolResult
     {
         $operation = $this->operationFor($name);
-        $usesSource = $operation !== null && RecordedEdit::usesSource($operation, $args);
-
-        // WORK IN THE DOMAIN RUNS IN THE HOUSE, NOT IN A COPY (greenhouse decisions/0588).
-        $work = $operation === null || $usesSource ? null : $this->router->workFor($operation);
-        if ($work !== null) {
-            if ($work->refused !== null) {
-                return ToolResult::error($work->refused);
-            }
-            if (!$work->confined) {
-                if ($this->router->failsClosedWithoutConfinement()) {
-                    return ToolResult::error(sprintf(
-                        'Confinement is required for mutating operation «%s», but host confinement (Bubblewrap) is unavailable; nothing ran.',
-                        $operation->name,
-                    ));
-                }
-
-                return $this->inner->call($name, $args, $ctx);
-            }
-
-            return $this->dispatchPreChecked(
-                $name,
-                $args,
-                $operation,
-                $ctx,
-                fn (array $validated, ToolContext $resolvedCtx): ToolResult => $this->workInTheHouse($name, $work, $validated, $operation, $resolvedCtx),
-            );
+        if ($operation === null) {
+            return $this->directCall($name, null, $args, $ctx);
         }
 
-        // Fail closed when host confinement is required by configuration but Bubblewrap is unavailable.
-        $confinementRefusal = $operation === null ? null : $this->router->confinementRefusal($operation);
+        $usesSource = RecordedEdit::usesSource($operation, $args);
+        $work = $usesSource ? null : $this->router->workFor($operation);
+        if ($work !== null) {
+            return $this->dispatchWork($name, $work, $args, $operation, $ctx);
+        }
+
+        $confinementRefusal = $this->router->confinementRefusal($operation);
         if ($confinementRefusal !== null) {
             return ToolResult::error($confinementRefusal);
         }
 
         // Fail closed when a composable call supplies an invalid, closed, stale, or cross-plugin workspace.
-        $workspaceError = $operation === null ? null : $this->router->workspaceError($operation, $args, TrialRouter::targetPlugin($operation, $args));
+        $workspaceError = $this->router->workspaceError($operation, $args, TrialRouter::targetPlugin($operation, $args));
         if ($workspaceError !== null) {
             return ToolResult::error($workspaceError);
         }
 
-        if ($operation === null || (!$usesSource && !$this->router->willPlan($operation, $args))) {
+        $planned = $this->router->willPlan($operation, $args);
+        if (!$usesSource && !$planned) {
             return $this->directCall($name, $operation, $args, $ctx);
         }
 
@@ -295,6 +277,37 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
             $operation,
             $ctx,
             fn (array $validated, ToolContext $resolvedCtx): ToolResult => $this->executePlannedTrial($name, $operation, $validated, $resolvedCtx),
+            $planned ? new TrialRehearsalConsent($this->inner, $this->sessionId) : null,
+        );
+    }
+
+    /**
+     * Domain work targets the house and always uses the caller's own authority.
+     *
+     * @param array<string, mixed> $args
+     */
+    private function dispatchWork(string $name, WorkPlan $work, array $args, Operation $operation, ?ToolContext $ctx): ToolResult
+    {
+        if ($work->refused !== null) {
+            return ToolResult::error($work->refused);
+        }
+        if (!$work->confined) {
+            if ($this->router->failsClosedWithoutConfinement()) {
+                return ToolResult::error(sprintf(
+                    'Confinement is required for mutating operation «%s», but host confinement (Bubblewrap) is unavailable; nothing ran.',
+                    $operation->name,
+                ));
+            }
+
+            return $this->inner->call($name, $args, $ctx);
+        }
+
+        return $this->dispatchPreChecked(
+            $name,
+            $args,
+            $operation,
+            $ctx,
+            fn (array $validated, ToolContext $resolvedCtx): ToolResult => $this->workInTheHouse($name, $work, $validated, $operation, $resolvedCtx),
         );
     }
 
@@ -305,26 +318,27 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
      * @param array<string, mixed>                                    $args
      * @param \Closure(array<string, mixed>, ToolContext): ToolResult $executor
      */
-    private function dispatchPreChecked(string $name, array $args, ?Operation $operation, ?ToolContext $ctx, \Closure $executor): ToolResult
-    {
-        $dispatchArgs = TrialCallOutcome::validationArgs(
-            $this->inner->getDefinition($name),
-            $operation !== null && $this->router->isComposable($operation),
-            $args,
-        );
+    private function dispatchPreChecked(
+        string $name,
+        array $args,
+        Operation $operation,
+        ?ToolContext $ctx,
+        \Closure $executor,
+        ?TrialRehearsalConsent $rehearsal = null,
+    ): ToolResult {
+        $definition = $this->inner->getDefinition($name);
+        $dispatchArgs = TrialCallOutcome::validationArgs($definition, $this->router->isComposable($operation), $args);
+        $invoke = static function (ToolDefinition $tool, array $validated, ToolContext $resolvedCtx) use ($args, $executor): ToolResult {
+            if (\array_key_exists('workspace', $args) && !\array_key_exists('workspace', $validated)) {
+                $validated['workspace'] = $args['workspace'];
+            }
 
-        return $this->inner->executeWith(
-            $name,
-            $dispatchArgs,
-            $ctx,
-            static function (ToolDefinition $tool, array $validated, ToolContext $resolvedCtx) use ($args, $executor): ToolResult {
-                if (\array_key_exists('workspace', $args) && !\array_key_exists('workspace', $validated)) {
-                    $validated['workspace'] = $args['workspace'];
-                }
+            return $executor($validated, $resolvedCtx);
+        };
 
-                return $executor($validated, $resolvedCtx);
-            },
-        );
+        return $rehearsal !== null && $definition !== null
+            ? $rehearsal->dispatch($definition, $args, $dispatchArgs, $ctx ?? ToolContext::cli(), $invoke)
+            : $this->inner->executeWith($name, $dispatchArgs, $ctx, $invoke);
     }
 
     /**
@@ -392,9 +406,10 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         }
         $plan = $this->router->planFor($operation, $args);
         if ($plan === null) {
-            return $prepared !== null
-                ? ToolResult::error('Recorded repair requires an available confined trial.')
-                : $this->directCall($name, $operation, $args, $ctx);
+            // A gate or hook may have invalidated the copy since willPlan(). The host was never the target.
+            return ToolResult::error($prepared !== null
+                ? 'Recorded repair requires an available confined trial.'
+                : 'The confined trial is no longer available. Nothing ran.');
         }
 
         return $this->runConfinedTrial($name, $operation, $plan, $args, $prepared, $ctx);
