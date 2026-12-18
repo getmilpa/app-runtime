@@ -11,7 +11,6 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
-use Milpa\Agent\SessionStore;
 use Milpa\Console\McpProjector;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\EventStoreInterface;
@@ -109,14 +108,7 @@ final class AnsweredCall
      */
     public static function move(array $call): array
     {
-        return ['role' => 'assistant', 'content' => '', 'tool_calls' => [[
-            'id' => 'answered-' . $call['answered'],
-            'type' => 'function',
-            'function' => [
-                'name' => $call['tool'],
-                'arguments' => json_encode($call['arguments'] === [] ? new \stdClass() : $call['arguments'], \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE),
-            ],
-        ]]];
+        return GrantedCall::openingMove('answered-' . $call['answered'], $call['tool'], $call['arguments']);
     }
 
     /**
@@ -127,12 +119,7 @@ final class AnsweredCall
      */
     public static function open(object $orchestrator, array $call): bool
     {
-        if (!method_exists($orchestrator, 'setOpeningMove')) {
-            return false;
-        }
-        $orchestrator->setOpeningMove(self::move($call));
-
-        return true;
+        return GrantedCall::openMove($orchestrator, self::move($call));
     }
 
     /**
@@ -143,18 +130,13 @@ final class AnsweredCall
      */
     public static function resumed(EventStoreInterface $events, string $session, array $call, string $as): void
     {
-        $events->append(new Event(
-            streamId: SessionStore::PREFIX . $session,
-            type: GrantedCall::RESUMED,
-            payload: [
-                'question' => $call['question'],
-                'asked' => $call['asked'],
-                'answered' => $call['answered'],
-                'tool' => $call['tool'],
-                'arguments_sha256' => ConsentBridge::digest($call['arguments']),
-                'as' => $as,
-            ],
-            seq: $events->nextSeq(),
-        ));
+        GrantedCall::recordResumed(
+            $events,
+            $session,
+            ['question' => $call['question'], 'asked' => $call['asked'], 'answered' => $call['answered']],
+            $call['tool'],
+            $call['arguments'],
+            $as,
+        );
     }
 }

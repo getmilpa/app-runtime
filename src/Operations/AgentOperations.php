@@ -30,8 +30,8 @@ use Milpa\AppRuntime\Agent\AcceptanceEvidence;
 use Milpa\AppRuntime\Web\ScreenDrafts;
 use Milpa\AppRuntime\Web\ScreenStore;
 use Milpa\AppRuntime\Web\Surfaces;
+use Milpa\AppRuntime\Agent\ConfinementResolver;
 use Milpa\AppRuntime\Agent\TrialRunner;
-use Milpa\AppRuntime\Agent\TrialInputObserver;
 use Milpa\AppRuntime\Agent\TrialRouter;
 use Milpa\AppRuntime\Agent\TrialAwareRegistry;
 use Milpa\Agent\PendingQuestion;
@@ -4514,20 +4514,12 @@ class AgentOperations implements CommandProvider
         if ($this->houseWorkMemo !== false) {
             return $this->houseWorkMemo;
         }
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $store = $this->sessionStore();
-        // The same switch as trials: a house that turned confinement off runs everything as it did before it. And
-        // a move the house cannot record is a move it does not make — the receipt of work says where it ran.
-        if (($config instanceof Config && $config->get('agent.trialWorkspace') === false) || $store === null || ! HouseWork::canBeRecordedBy($store)) {
-            return $this->houseWorkMemo = null;
-        }
 
-        return $this->houseWorkMemo = new HouseWork(
-            $kernel->root(),
-            // Asked for when a call declares work, not before: most legs never do.
-            static fn (): array => $kernel->plugins(),
-            $config instanceof Config ? $config->get('storage') : null,
-            $this->trialRouter($kernel)?->runner() ?? new TrialRunner(),
+        return $this->houseWorkMemo = ConfinementResolver::houseWork(
+            $this->container,
+            $kernel,
+            $this->sessionStore(),
+            $this->trialRouter($kernel),
         );
     }
 
@@ -4537,35 +4529,10 @@ class AgentOperations implements CommandProvider
             return $this->trialRouterMemo;
         }
 
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $declared = $config instanceof Config ? $config->get('agent.trialWorkspace') : null;
-        // THE FLIP (decisions/0072): `!== false`, not `=== true`. Absent (nobody touched it) or true is
-        // on; only an explicit `false` is the escape hatch — a good default is not a constitutional
-        // obligation.
-        if ($declared === false) {
-            return $this->trialRouterMemo = null;
-        }
-
-        // The host binds observation explicitly. A broken binding is not absence: do not
-        // silently replace it with an unobserved runner (greenhouse 0351/0668).
-        $observer = null;
-        if ($this->container->has(TrialInputObserver::class)) {
-            $observer = $this->container->get(TrialInputObserver::class);
-            if (!$observer instanceof TrialInputObserver) {
-                throw new \RuntimeException('The declared observer must implement TrialInputObserver.');
-            }
-        }
-        $runner = new TrialRunner(inputObserver: $observer);
-        if (! $runner->available()) {
-            return $this->trialRouterMemo = null;
-        }
-
-        $scopes = $this->toolAuthority->scopes ?? PresentedToken::scopes(PresentedToken::identity($this->container), ['*']);
-        return $this->trialRouterMemo = new TrialRouter(
-            $kernel->root(),
-            $runner,
-            \dirname(__DIR__, 2) . '/resources/trial-run.php',
-            confinedTesting: !\in_array('*', $scopes, true)
+        return $this->trialRouterMemo = ConfinementResolver::trialRouter(
+            $this->container,
+            $kernel,
+            $this->toolAuthority,
         );
     }
 

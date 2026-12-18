@@ -19,16 +19,9 @@ use Milpa\Agent\EffectObservation;
 use Milpa\AppRuntime\Standing\NotAbsorbed;
 use Milpa\AppRuntime\Web\ScreenDrafts;
 use Milpa\Command\Operation;
-use Milpa\ToolRuntime\ConfirmationTokenStore;
 use Milpa\ToolRuntime\Contracts\ToolContext;
-use Milpa\ToolRuntime\PolicyGate;
-use Milpa\ToolRuntime\RateLimiting\RateLimiterInterface;
-use Milpa\ToolRuntime\TokenEstimator;
-use Milpa\ToolRuntime\ToolDefinition;
 use Milpa\ToolRuntime\ToolRegistry;
 use Milpa\ToolRuntime\ToolResult;
-use Milpa\ValueObjects\Tooling\ToolOptions;
-use Psr\Log\NullLogger;
 
 /**
  * The executor half of the trial contract: it asks the SAME {@see TrialRouter} the gate asked, and
@@ -44,7 +37,7 @@ use Psr\Log\NullLogger;
  * purpose — a decorator that forgot a method would answer that one from an empty registry, which is
  * a silent lie the test `testTheDecoratorForwardsEveryPublicMethodOfTheRegistry` refuses.
  */
-final class TrialAwareRegistry extends ToolRegistry
+final class TrialAwareRegistry extends ForwardingToolRegistry
 {
     /** A staged multipart part whose native trial result still needs its explicit promotion. */
     private ?string $pendingMultipartPromotion = null;
@@ -230,7 +223,7 @@ final class TrialAwareRegistry extends ToolRegistry
      * @param (\Closure(): ?ScreenDrafts)|null $screenDrafts
      */
     public function __construct(
-        private readonly ToolRegistry $inner,
+        ToolRegistry $inner,
         private readonly TrialRouter $router,
         private readonly array $operations,
         private readonly ?SessionStore $sessions = null,
@@ -238,7 +231,7 @@ final class TrialAwareRegistry extends ToolRegistry
         private readonly ?\Closure $screenDrafts = null,
         private readonly ?PluginAuthoringPolicy $judge = null,
     ) {
-        parent::__construct(new NullLogger());
+        parent::__construct($inner);
         $this->pendingMultipartPromotion = $this->recordedMultipartPromotion();
     }
 
@@ -395,79 +388,16 @@ final class TrialAwareRegistry extends ToolRegistry
         ];
 
         if (! $run->ok()) {
-            if ($operation->name === 'test' || ($executionName === 'implement' && is_array($run->output['diagnostic'] ?? null))) {
-                // The native channel persists and throws only error text on failure. Keep the
-                // producer's result there, separately from runner diagnostics (greenhouse 0695).
-                // Null output means no structured result was received; no cause is inferred.
-                $error = json_encode([
-                    'schema' => $operation->name === 'test' ? 'milpa.trial-test-failure/v1' : 'milpa.trial-authoring-failure/v1',
-                    'ok' => false,
-                    'ran_in_trial' => true,
-                    'applied' => false,
-                    'workspace' => $plan->workspace->id,
-                    'trial_exit' => $run->exit,
-                    'summary' => TrialFailureSummary::from($executionName, $run->output, $run->stderr, $executionInput, $recorded),
-                    'output' => $run->output,
-                    'stderr' => $run->stderr,
-                    ...($prepared === null ? [] : ['repair' => $prepared['provenance']]),
-                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
-
-                return ToolResult::error($error, $run->output, $meta);
-            }
-            // A REFUSAL KEEPS ITS REASON. The native channel shows the agent only this error text, and
-            // for every other producer it used to be `error` alone: «invalid word», with the path and the
-            // reason the producer wrote dropped on the floor. Measured (greenhouse evidence/1002): the
-            // resident retried one definition four times blind. When the producer said more than a
-            // message, all of it travels, marked as a trial's.
-            // What a SUCCESS would have told the agent to do next never rides a failure: a failed
-            // producer's continuation note would read as guidance to go on (TrialPartialContinuationTest).
-            $output = array_diff_key(\is_array($run->output) ? $run->output : [], array_flip(['partial', 'note', 'to_apply', 'to_discard']));
-            if (array_diff(array_keys($output), ['ok', 'error']) !== []) {
-                return ToolResult::error(json_encode(
-                    ['ok' => false, 'ran_in_trial' => true, 'applied' => false, 'workspace' => $plan->workspace->id, ...$output],
-                    JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR,
-                ), $run->output, $meta);
-            }
-
-            return ToolResult::error(\is_string($run->output['error'] ?? null) ? $run->output['error'] : ($run->stderr !== '' ? $run->stderr : 'the trial did not succeed'), $run->output, $meta);
+            return TrialCallOutcome::failure($operation, $executionName, $executionInput, $plan, $run, $prepared, $recorded, $meta);
         }
 
         // THE RESULT IS SELF-DESCRIBING, and that is not decoration — it is the difference between a
-        // trial that gets promoted and one silently dropped. Measured on a lab machine (greenhouse
-        // evidence/0274): given the bare operation output, the agent reported «done» and never
-        // promoted, so nothing reached the host. The result now TELLS the agent it ran in a trial,
-        // WHAT it changed, and the exact call that applies it — the house guides the flow, the model
-        // does not have to infer it.
-        //
-        // When composing multiple steps inside one open workspace, `changed` reports ONLY what THIS step
-        // touched (so `HouseObservedClosure` tracks scaffold filling per class accurately), while
-        // `workspace_changed` carries the cumulative pending diff that `sandbox:promote` will export.
+        // trial that gets promoted and one silently dropped (greenhouse evidence/0274, decisions/0463).
         $workspaceChanged = array_map(static fn (array $info): string => $info['status'], $run->report);
-        $changed = self::stepDelta($diffBefore, $run->report);
+        $changed = TrialCallOutcome::stepDelta($diffBefore, $run->report);
         $ws = $plan->workspace->id;
 
-        // A RECEIPT EARNED IN A TRIAL SAYS WHERE (greenhouse decisions/0463). A producer that
-        // demonstrated something — a screen served, say — demonstrated it in the COPY: served@trial,
-        // and served@house does NOT follow. Sealed here, for every producer, with the world it was
-        // observed in and whether that world is durable yet, so the fact cannot be read later with more
-        // authority than it earned (evidence/0997: «served» with a servedAt while the house answered
-        // 404). Promotion does not upgrade it: sandbox:promote leaves its own receipt, and a fact about
-        // the house is observed in the house.
-        $output = $run->output;
-        if (\is_array($output) && \is_array($output['evidence'] ?? null)) {
-            $output['evidence']['environment'] = ['kind' => 'trial', 'workspace' => $ws];
-            $output['evidence']['promoted'] = false;
-        }
-
-        $data = [
-            'ran_in_trial' => true,
-            'applied' => false,
-            'workspace' => $ws,
-            'changed' => $changed,
-            ...($diffBefore !== [] ? ['workspace_changed' => $workspaceChanged] : []),
-            'output' => $output,
-            ...($prepared === null ? [] : ['repair' => $prepared['provenance']]),
-        ];
+        $data = TrialCallOutcome::baseSuccessPayload($ws, $run, $diffBefore, $changed, $workspaceChanged, $prepared);
         if ($workspaceChanged === []) {
             $data['note'] = 'This ran in a disposable trial and changed nothing on disk; there is nothing to apply.';
 
@@ -487,45 +417,14 @@ final class TrialAwareRegistry extends ToolRegistry
 
             return ToolResult::success($data, 'ran inside open trial workspace; pending changes remain unpromoted', $meta);
         }
-        $isMultipartStage = $operation->name === 'implement'
-            && in_array($args['mode'] ?? null, ['start', 'append', 'amend', 'reset'], true)
-            && is_string($run->output['file'] ?? null)
-            && is_string($run->output['staging'] ?? null)
-            && $run->output['staging'] === $run->output['file'] . '.milpa-part'
-            && array_keys($changed) === [$run->output['staging']];
+        $isMultipartStage = TrialCallOutcome::isMultipartStage($operation, $args, $run, $changed);
         if ($isMultipartStage && !$explicitWorkspace) {
             $this->pendingMultipartPromotion = $ws;
         }
-        $data['note'] = $explicitWorkspace
-            ? ($isMultipartStage
-                ? sprintf(
-                    'The accepted part is staged inside open trial workspace "%s" (%s). '
-                    . 'Continue directly with implement (mode=append, mode=amend, or mode=finish) passing workspace="%s" — '
-                    . 'do NOT call sandbox:promote until mode=finish verifies the complete PHP class.',
-                    $ws,
-                    (string) $run->output['staging'],
-                    $ws,
-                )
-                : sprintf(
-                    'This ran inside open trial workspace "%s" and is NOT applied to the app yet. '
-                    . 'Keep passing workspace="%s" on follow-up authoring, registration, and test calls for this plugin, '
-                    . 'then call sandbox:promote with {"workspace":"%s"} ONCE when the whole slice is tested and ready.',
-                    $ws,
-                    $ws,
-                    $ws,
-                ))
-            : sprintf(
-                'This ran in a disposable TRIAL and is NOT applied to the app yet. To apply the change, '
-                . 'call sandbox:promote with {"workspace":"%s"}. To throw it away, call sandbox:discard.',
-                $ws,
-            );
+        $data['note'] = TrialCallOutcome::changeNote($ws, $explicitWorkspace, $isMultipartStage, $run->output['staging'] ?? null);
 
-        $partial = $explicitWorkspace ? null : self::partialTrialNote($executionName, $executionInput, $run->output, $run->report);
-        // THE HOUSE APPLIES THE VERIFIED TRIAL OF AN OPERATION A PERSON ADMITTED (greenhouse decisions/0586). It says
-        // so here and the leg's loop plays the promotion next, through the governed door. The call is no longer the
-        // model's to make, so it is not handed one to copy; the trial is still named. A trial that did not verify is
-        // never applied — and neither is a part of a file being authored, nor a composable workspace explicitly held
-        // open by the caller (`workspace="new"` or `workspace="w..."`).
+        $partial = $explicitWorkspace ? null : TrialCallOutcome::partialTrialNote($executionName, $executionInput, $run->output, $run->report);
+        // THE HOUSE APPLIES THE VERIFIED TRIAL OF AN OPERATION A PERSON ADMITTED (greenhouse decisions/0586).
         $contract = !$explicitWorkspace && AppliedTrials::verified($data) ? $this->admittedCall($operation->name, $args) : null;
         if ($contract !== null) {
             $data['applies'] = $data['to_apply'];
@@ -541,76 +440,10 @@ final class TrialAwareRegistry extends ToolRegistry
             return ToolResult::success($data, 'ran in a trial and verified — the house applies it next', $meta);
         }
         if ($partial !== null) {
-            // Preserve the producer output. Its directions describe the trial's filesystem;
-            // the next agent invocation starts from the app and needs explicit promotion first.
             $data['note'] = $partial . ' ' . $data['note'];
         }
 
         return ToolResult::success($data, 'ran in a trial — call sandbox:promote to apply it, or sandbox:discard to throw it away', $meta);
-    }
-
-    /**
-     * Paths whose status or content digest changed during THIS call inside a trial workspace.
-     *
-     * @param array<string, array{status: string, sha256: ?string}> $before
-     * @param array<string, array{status: string, sha256: ?string}> $after
-     *
-     * @return array<string, string>
-     */
-    private static function stepDelta(array $before, array $after): array
-    {
-        if ($before === []) {
-            return array_map(static fn (array $info): string => $info['status'], $after);
-        }
-        $delta = [];
-        foreach ($after as $path => $info) {
-            if (! isset($before[$path]) || $before[$path] !== $info) {
-                $delta[$path] = $info['status'];
-            }
-        }
-        foreach ($before as $path => $info) {
-            if (! isset($after[$path])) {
-                $delta[$path] = 'reverted';
-            }
-        }
-
-        return $delta;
-    }
-
-    /** Describe an unverified part only when one producer hash matches the whole diff.
-     *
-     * @param array<string, mixed>                $input
-     * @param array<string, mixed>|null           $output
-     * @param array<string, array<string, mixed>> $report
-     */
-    private static function partialTrialNote(string $operation, array $input, ?array $output, array $report): ?string
-    {
-        if ($operation !== 'implement' || !in_array($input['mode'] ?? null, ['start', 'append', 'amend', 'reset'], true)
-            || ($output['ok'] ?? null) !== true || !is_string($output['partial'] ?? null)
-            || trim($output['partial']) === '' || isset($output['verified'])
-            || !is_string($output['file'] ?? null) || !str_ends_with($output['file'], '.php')
-            || ($output['staging'] ?? null) !== $output['file'] . '.milpa-part'
-            || !is_string($output['sha256'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $output['sha256'])
-            || count($report) !== 1) {
-            return null;
-        }
-        $entry = $report[$output['staging']] ?? null;
-        if (!is_array($entry) || !in_array($entry['status'] ?? null, ['added', 'modified'], true)
-            || $entry !== ['status' => $entry['status'], 'sha256' => $output['sha256']]) {
-            return null;
-        }
-
-        return 'The accepted part exists only in this trial. Before another reset, append, amend or finish, '
-            . 'call the returned to_apply operation and check that its domain result succeeded. '
-            . 'That promotion transfers staging only: the PHP class remains unchanged and unverified. '
-            . 'candidate:state describes producer-verified candidates, so it cannot verify this partial. '
-            . 'The producer output describes work inside the trial, not a change already applied to the app.';
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function register(string $name, string $description, array $inputSchema, callable $callback, ?ToolOptions $options = null): void
-    {
-        $this->inner->register($name, $description, $inputSchema, $callback, $options);
     }
 
     /**
@@ -714,102 +547,6 @@ final class TrialAwareRegistry extends ToolRegistry
         $workspace = $pending === null ? null : $this->router->workspace($pending);
 
         return $workspace !== null && $workspace->stale() === [] ? $pending : null;
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function getToolDefinitions(): array
-    {
-        return $this->inner->getToolDefinitions();
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function getToolsByScopes(array $scopes): array
-    {
-        return $this->inner->getToolsByScopes($scopes);
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function getToolsByPrefix(string $prefix): array
-    {
-        return $this->inner->getToolsByPrefix($prefix);
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function getToolsWithinBudget(string $model, ?array $priorityTools = null): array
-    {
-        return $this->inner->getToolsWithinBudget($model, $priorityTools);
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function getTokenUsageReport(string $model = 'gpt-4'): string
-    {
-        return $this->inner->getTokenUsageReport($model);
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function estimateTokens(): array
-    {
-        return $this->inner->estimateTokens();
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function checkTokenBudget(string $model): array
-    {
-        return $this->inner->checkTokenBudget($model);
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function getTokenEstimator(): TokenEstimator
-    {
-        return $this->inner->getTokenEstimator();
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function has(string $name): bool
-    {
-        return $this->inner->has($name);
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function getDefinition(string $name): ?ToolDefinition
-    {
-        return $this->inner->getDefinition($name);
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function hasRateLimiter(): bool
-    {
-        return $this->inner->hasRateLimiter();
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function hasDispatcher(): bool
-    {
-        return $this->inner->hasDispatcher();
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function getPolicyGate(): PolicyGate
-    {
-        return $this->inner->getPolicyGate();
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function getConfirmationStore(): ConfirmationTokenStore
-    {
-        return $this->inner->getConfirmationStore();
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function setRateLimiter(RateLimiterInterface $limiter): void
-    {
-        $this->inner->setRateLimiter($limiter);
-    }
-
-    /** Forwards to the wrapped registry. */
-    public function getRateLimiter(): ?RateLimiterInterface
-    {
-        return $this->inner->getRateLimiter();
     }
 
     /** The observer writes facts; tool output never supplies this trusted channel.

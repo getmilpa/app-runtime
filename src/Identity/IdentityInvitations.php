@@ -318,23 +318,7 @@ final class IdentityInvitations
     /** @return array<string, mixed>|null null when the file holds content that is not a JSON object */
     private function read(): ?array
     {
-        if (!is_file($this->path)) {
-            return [];
-        }
-        $raw = @file_get_contents($this->path);
-
-        return \is_string($raw) ? self::decode($raw) : null;
-    }
-
-    /** @return array<string, mixed>|null */
-    private static function decode(string $raw): ?array
-    {
-        if (trim($raw) === '') {
-            return [];
-        }
-        $decoded = json_decode($raw, true);
-
-        return \is_array($decoded) ? $decoded : null;
+        return LockedJsonStore::read($this->path);
     }
 
     /**
@@ -344,37 +328,7 @@ final class IdentityInvitations
      */
     private function mutate(callable $fn): void
     {
-        $dir = \dirname($this->path);
-        if (!is_dir($dir)) {
-            @mkdir($dir, 0o775, true);
-        }
-        $fh = @fopen($this->path, 'c+');
-        if ($fh === false) {
-            throw new \RuntimeException('the invitations could not be opened for writing: ' . $this->path);
-        }
-
-        try {
-            flock($fh, LOCK_EX);
-            $raw = stream_get_contents($fh);
-            $map = \is_string($raw) ? self::decode($raw) : null;
-            if ($map === null) {
-                throw new \RuntimeException('the invitations file holds content the store cannot read, and it refuses to write over it: ' . $this->path);
-            }
-            $map = $fn($map);
-            $out = json_encode($map, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-            if ($out === false) {
-                throw new \RuntimeException('the invitations could not be encoded (' . json_last_error_msg() . '): ' . $this->path);
-            }
-            ftruncate($fh, 0);
-            rewind($fh);
-            if (fwrite($fh, $out) !== \strlen($out)) {
-                throw new \RuntimeException('the invitations could not be written in full: ' . $this->path);
-            }
-            fflush($fh);
-        } finally {
-            flock($fh, LOCK_UN);
-            fclose($fh);
-        }
+        LockedJsonStore::mutate($this->path, $fn, 'the invitations', 'the invitations file');
     }
 
     private static function base64Url(string $bytes): string

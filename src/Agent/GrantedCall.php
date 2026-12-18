@@ -141,14 +141,7 @@ final class GrantedCall
      */
     public static function move(array $call): array
     {
-        return ['role' => 'assistant', 'content' => '', 'tool_calls' => [[
-            'id' => 'resumed-' . $call['seq'],
-            'type' => 'function',
-            'function' => [
-                'name' => $call['tool'],
-                'arguments' => json_encode($call['arguments'] === [] ? new \stdClass() : $call['arguments'], \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE),
-            ],
-        ]]];
+        return self::openingMove('resumed-' . $call['seq'], $call['tool'], $call['arguments']);
     }
 
     /**
@@ -159,12 +152,7 @@ final class GrantedCall
      */
     public static function open(object $orchestrator, array $call): bool
     {
-        if (!method_exists($orchestrator, 'setOpeningMove')) {
-            return false;
-        }
-        $orchestrator->setOpeningMove(self::move($call));
-
-        return true;
+        return self::openMove($orchestrator, self::move($call));
     }
 
     /**
@@ -174,14 +162,64 @@ final class GrantedCall
      */
     public static function resumed(EventStoreInterface $events, string $session, array $call, string $as): void
     {
+        self::recordResumed($events, $session, ['seq' => $call['seq'], 'granted' => $call['granted']], $call['tool'], $call['arguments'], $as);
+    }
+
+    /**
+     * Formats an opening-move assistant message containing one tool call.
+     *
+     * @param array<string, mixed> $arguments
+     *
+     * @return array{role: string, content: string, tool_calls: list<array{id: string, type: string, function: array{name: string, arguments: string}}>}
+     *
+     * @internal
+     */
+    public static function openingMove(string $id, string $tool, array $arguments): array
+    {
+        return ['role' => 'assistant', 'content' => '', 'tool_calls' => [[
+            'id' => $id,
+            'type' => 'function',
+            'function' => [
+                'name' => $tool,
+                'arguments' => json_encode($arguments === [] ? new \stdClass() : $arguments, \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE),
+            ],
+        ]]];
+    }
+
+    /**
+     * Installs an opening move on `$orchestrator` when supported.
+     *
+     * @param array{role: string, content: string, tool_calls: list<array{id: string, type: string, function: array{name: string, arguments: string}}>} $move
+     *
+     * @internal
+     */
+    public static function openMove(object $orchestrator, array $move): bool
+    {
+        if (!method_exists($orchestrator, 'setOpeningMove')) {
+            return false;
+        }
+        $orchestrator->setOpeningMove($move);
+
+        return true;
+    }
+
+    /**
+     * Appends a `session.call_resumed` event with provenance fields and argument digest.
+     *
+     * @param array<string, int|string> $context
+     * @param array<string, mixed>      $arguments
+     *
+     * @internal
+     */
+    public static function recordResumed(EventStoreInterface $events, string $session, array $context, string $tool, array $arguments, string $as): void
+    {
         $events->append(new Event(
             streamId: SessionStore::PREFIX . $session,
             type: self::RESUMED,
             payload: [
-                'seq' => $call['seq'],
-                'granted' => $call['granted'],
-                'tool' => $call['tool'],
-                'arguments_sha256' => ConsentBridge::digest($call['arguments']),
+                ...$context,
+                'tool' => $tool,
+                'arguments_sha256' => ConsentBridge::digest($arguments),
                 'as' => $as,
             ],
             seq: $events->nextSeq(),
