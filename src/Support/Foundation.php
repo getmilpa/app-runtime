@@ -221,14 +221,67 @@ final class Foundation
             ]];
         }
 
-        if (!is_dir(\dirname($actaFile)) && !mkdir(\dirname($actaFile), 0o775, true)) {
-            return ['ok' => false, 'error' => 'could not create .milpa/decisions/ under ' . $root];
+        $foundationBytes = json_encode($foundation, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR) . "\n";
+        $writeError = self::persistPair($file, $foundationBytes, $actaFile, $acta);
+        if ($writeError !== null) {
+            return ['ok' => false, 'error' => $writeError];
         }
 
-        file_put_contents($file, json_encode($foundation, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
-        file_put_contents($actaFile, $acta);
-
         return ['ok' => true, 'foundation' => $foundation, 'wrote' => [$file, $actaFile]];
+    }
+
+    /**
+     * Persists both foundation.json and its founding acta with byte-exact read-back verification,
+     * rolling back foundation.json if the acta cannot be written so no partial state or false ack survives.
+     */
+    private static function persistPair(string $file, string $foundationBytes, string $actaFile, string $acta): ?string
+    {
+        $hadFile = is_file($file);
+        $priorBytes = $hadFile ? @file_get_contents($file) : null;
+        if ($hadFile && !\is_string($priorBytes)) {
+            return 'could not read existing ' . $file . ' before writing foundation';
+        }
+
+        $firstError = self::writeVerified($file, $foundationBytes);
+        if ($firstError !== null) {
+            return $firstError;
+        }
+
+        $secondError = self::writeVerified($actaFile, $acta);
+        if ($secondError !== null) {
+            if (is_file($actaFile)) {
+                @unlink($actaFile);
+            }
+            if ($priorBytes !== null) {
+                @file_put_contents($file, $priorBytes, \LOCK_EX);
+            } else {
+                @unlink($file);
+            }
+
+            return $secondError;
+        }
+
+        return null;
+    }
+
+    /**
+     * Writes `$bytes` to `$path` and verifies exact byte persistence via read-back.
+     */
+    private static function writeVerified(string $path, string $bytes): ?string
+    {
+        $dir = \dirname($path);
+        if (!is_dir($dir) && !@mkdir($dir, 0o775, true) && !is_dir($dir)) {
+            return 'could not create directory ' . $dir;
+        }
+        error_clear_last();
+        $written = @file_put_contents($path, $bytes, \LOCK_EX);
+        if ($written !== \strlen($bytes) || @file_get_contents($path) !== $bytes) {
+            $detail = error_get_last()['message'] ?? null;
+
+            return 'could not write ' . $path . (\is_string($detail) && $detail !== '' ? ': ' . $detail : '');
+        }
+
+        return null;
     }
 
     /**

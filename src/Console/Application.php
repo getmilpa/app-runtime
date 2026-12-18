@@ -1979,34 +1979,7 @@ final class Application
             return $this->operations;
         }
 
-        $kernel = $this->kernel();
-        \Milpa\AppRuntime\Agent\PluginAuthoringPolicy::install($kernel->container(), $this->root);
-        /** @var list<Operation> $operaciones */
-        $operaciones = $kernel->commands();
-
-        $declarados = $this->root . '/config/operations.php';
-        if (is_file($declarados)) {
-            /** @var list<class-string<CommandProvider>> $proveedores */
-            $proveedores = require $declarados;
-            foreach ($proveedores as $proveedor) {
-                if (!class_exists($proveedor)) {
-                    continue;
-                }
-                $reflexion = new \ReflectionClass($proveedor);
-                /** @var CommandProvider $instancia */
-                $instancia = ($reflexion->getConstructor()?->getNumberOfParameters() ?? 0) > 0
-                    ? $reflexion->newInstance($kernel->container())
-                    : $reflexion->newInstance();
-
-                foreach ($instancia->operations() as $operacion) {
-                    $operaciones[] = $operacion;
-                }
-            }
-        }
-
-        // The boundary learns which of them are typed by `permission`, so a finite caller's is judged, not refused as
-        // a mutation that declares no authority (greenhouse decisions/0545).
-        return $this->operations = \Milpa\AppRuntime\Agent\PluginAuthoringPolicy::catalogue($kernel->container(), $operaciones);
+        return $this->operations = \Milpa\AppRuntime\Support\Operations::all($this->kernel(), $this->root);
     }
 
     private ?Kernel $booted = null;

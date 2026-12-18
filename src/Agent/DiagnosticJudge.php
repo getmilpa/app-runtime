@@ -49,13 +49,15 @@ final class DiagnosticJudge
                 return $verdict('indeterminate', 'output_format_not_observed');
             }
             foreach ($event->payload['messages'] ?? [] as $message) {
-                if (($message['role'] ?? null) !== 'tool' || !is_string($message['content'] ?? null)) {
+                if (!\is_array($message)) {
                     continue;
                 }
-                $page = json_decode($message['content'], true);
-                foreach ($produced as $read) {
-                    if ($page === $read['page'] && !isset($delivered[$read['seq']])) {
-                        $delivered[$read['seq']] = $read + ['inputSeq' => $event->seq];
+                foreach (self::deliveredToolPayloads($message) as $rawContent) {
+                    $page = json_decode($rawContent, true);
+                    foreach ($produced as $read) {
+                        if ($page === $read['page'] && !isset($delivered[$read['seq']])) {
+                            $delivered[$read['seq']] = $read + ['inputSeq' => $event->seq];
+                        }
                     }
                 }
             }
@@ -151,5 +153,42 @@ final class DiagnosticJudge
         }
         return $report === $expected ? $verdict('accepted', 'complete_projection_matches')
             : $verdict('rejected', 'report_disagrees_with_delivered_document');
+    }
+
+    /**
+     * Extracts raw tool-result strings from both OpenAI (`role: tool`) and Anthropic Messages
+     * (`role: user` with `content_blocks` containing `type: tool_result`) intake records.
+     *
+     * @param array<string, mixed> $message
+     *
+     * @return list<string>
+     */
+    private static function deliveredToolPayloads(array $message): array
+    {
+        $role = $message['role'] ?? null;
+        if ($role === 'tool') {
+            return \is_string($message['content'] ?? null) ? [$message['content']] : [];
+        }
+        if ($role !== 'user' || !\is_array($message['content_blocks'] ?? null)) {
+            return [];
+        }
+        $payloads = [];
+        foreach ($message['content_blocks'] as $block) {
+            $text = self::toolResultBlock($block);
+            if ($text !== null) {
+                $payloads[] = $text;
+            }
+        }
+
+        return $payloads;
+    }
+
+    private static function toolResultBlock(mixed $block): ?string
+    {
+        if (!\is_array($block) || ($block['type'] ?? null) !== 'tool_result') {
+            return null;
+        }
+
+        return \is_string($block['content'] ?? null) ? $block['content'] : null;
     }
 }

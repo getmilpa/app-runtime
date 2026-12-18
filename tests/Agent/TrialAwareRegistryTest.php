@@ -346,7 +346,7 @@ final class TrialAwareRegistryTest extends TestCase
     {
         $propios = [];
         foreach ((new \ReflectionClass(TrialAwareRegistry::class))->getMethods(\ReflectionMethod::IS_PUBLIC) as $m) {
-            if ($m->getDeclaringClass()->getName() === TrialAwareRegistry::class) {
+            if ($m->getDeclaringClass()->getName() !== ToolRegistry::class) {
                 $propios[] = $m->getName();
             }
         }

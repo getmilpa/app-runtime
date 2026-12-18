@@ -89,7 +89,50 @@ final class TrialRouter
         private readonly TrialRunner $runner,
         private readonly string $runnerPath,
         private readonly bool $confinedTesting = false,
+        private readonly bool $failClosedWhenUnavailable = false,
     ) {
+    }
+
+    /**
+     * Whether this router refuses un-confined mutating execution when host confinement is unavailable.
+     */
+    public function failsClosedWithoutConfinement(): bool
+    {
+        return $this->failClosedWhenUnavailable && !$this->runner->available();
+    }
+
+    /**
+     * Returns a fail-closed refusal when `$operation` requires confinement that this host cannot provide.
+     */
+    public function confinementRefusal(Operation $operation): ?string
+    {
+        if (!$this->failsClosedWithoutConfinement() || !$this->eligible($operation) || $this->workFor($operation) !== null) {
+            return null;
+        }
+
+        return sprintf(
+            'Confinement is required for mutating operation «%s», but host confinement (Bubblewrap) is unavailable; nothing ran.',
+            $operation->name,
+        );
+    }
+
+    /**
+     * Whether `$operation` and `$arguments` will resolve to a confined trial without materializing a copy yet.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    public function willPlan(Operation $operation, array $arguments): bool
+    {
+        if (!$this->eligible($operation) || $this->workFor($operation) !== null) {
+            return false;
+        }
+        if ($this->runner->available()) {
+            return true;
+        }
+
+        return self::hasExplicitWorkspace($operation, $arguments)
+            && \is_string($arguments['workspace'] ?? null)
+            && $arguments['workspace'] !== 'new';
     }
 
     /** Start a one-use observation window for this session call, clearing any stale result.

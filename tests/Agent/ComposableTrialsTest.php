@@ -183,7 +183,7 @@ final class ComposableTrialsTest extends TestCase
         $root = $this->root();
         $runner = new TrialRunner(bwrap: $this->fakeExecBwrap());
         [$registry, $router, $hostCalls] = $this->buildRegistry($root, $runner, withAuthoringPolicy: true);
-        $ctx = new ToolContext(scopes: ['plugins.Alpha:write', 'plugins.Beta:write', 'plugins.config:write']);
+        $ctx = new ToolContext(principal: 'test-seat', channel: 'cli', scopes: ['plugins.Alpha:write', 'plugins.Beta:write', 'plugins.config:write']);
 
         // 1. Invalid format / empty / non-string fail closed.
         foreach (['', '../escape', 'bad-id', 123] as $bad) {
@@ -419,7 +419,7 @@ PHP);
         $root = $this->root();
         $runner = new TrialRunner(bwrap: $this->fakeExecBwrap());
         [$registry] = $this->buildRegistry($root, $runner, withAuthoringPolicy: true);
-        $ctx = new ToolContext(scopes: ['plugins.Alpha:write', 'plugins.config:write']);
+        $ctx = new ToolContext(principal: 'test-seat', channel: 'cli', scopes: ['plugins.Alpha:write', 'plugins.config:write']);
 
         // Open a composable workspace bound to Alpha.
         $opened = $registry->call('make', ['what' => 'operation', 'plugin' => 'Alpha', 'name' => 'CreateItem', 'workspace' => 'new'], $ctx);

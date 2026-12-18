@@ -22,6 +22,7 @@ use Milpa\AppRuntime\Agent\Artifact\ArtifactRegistry;
 use Milpa\AppRuntime\Agent\Role\AgentRole;
 use Milpa\AppRuntime\Agent\Role\RoleRegistry;
 use Milpa\AppRuntime\Agent\Skill\SkillRegistry;
+use Milpa\AppRuntime\Support\ContratoInstalado;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Externality;
@@ -238,178 +239,16 @@ final class SubAgentSpawner implements ContractProducer
             $brief = trim($prologo) . "\n\n" . $brief;
         }
 
-        // EL CRITERIO DE TERMINADO ES OPCIONAL, Y ESO SE MIDIÓ (Q-P19-S).
-        //
-        // Nació obligatorio: 4 de 8 hijos agotaban su techo trabajando DESPUÉS de cumplir su encargo
-        // (Q-P19-R), y exigir el criterio parecía la tesis de la casa aplicada a la utilidad — al
-        // ejecutor se le quita adivinar dónde termina, a quien delega se le exige decirlo.
-        //
-        // La medición lo refutó al revés de lo esperado: con el criterio OBLIGATORIO, el agotamiento
-        // subió de 4/8 a 8/8, las llamadas de 7.5 a 14.7 y el cumplimiento CAYÓ de 8/8 a 5/8. Los
-        // ocho padres escribieron el mismo criterio razonable —«el plugin aparece en la lista de
-        // plugins instalados»— y el hijo se quedó persiguiéndolo.
-        //
-        // La causa NO es que el criterio fuera inverificable: `plugins:list` y `doctor` lo verían.
-        // Es que el estado es INALCANZABLE — `make` andamia en disco y su propia guidance dice
-        // «regístralo en config/plugins.php», `plugins:enable` contesta «not installed», y ninguna
-        // de las 28 operaciones registra un plugin. El sistema le decía al hijo qué faltaba y no le
-        // daba con qué.
-        //
-        // La lección: **verificable no es lo mismo que alcanzable**, y un criterio de terminado sólo
-        // es seguro si nombra un estado que el catálogo del ejecutor sabe producir. Quien redacta el
-        // criterio no tiene ese catálogo enfrente; el sistema sí. Mientras esa distinción no exista
-        // en la frontera, el criterio queda opcional y el schema advierte lo único que importa.
-        $stopRule = \is_string($input['done_when'] ?? null) ? trim($input['done_when']) : '';
-
-        // ── THE ROLE: A NAME FOR AUTHORITY THAT ALREADY GOVERNS ────────────────────────────────
-        //
-        // This used to be free prose — «the specialist's part» — glued to the brief and nothing more.
-        // A `reviewer` like that is a suggestion: the catalogue still hands it every mutating tool,
-        // and `must` governs 0/8.
-        //
-        // Now `role` is looked up in the registry. Its prompt SUGGESTS; its `deny`, `first` and
-        // `produces` ARE EXECUTED — and they are not new mechanisms, they are the three this
-        // operation already had, each one measured. What a role adds is that they travel together
-        // under a name.
-        //
-        // An unknown name is refused HERE, before the child's session is opened, and the refusal says
-        // which ones exist: whoever asks for `revisor` learns there is a `reviewer`.
-        $rolePedido = \is_string($input['role'] ?? null) ? trim($input['role']) : '';
-        $role = null;
-        if ($rolePedido !== '') {
-            if (!$this->roles->has($rolePedido)) {
-                return ['ok' => false, 'error' => sprintf(
-                    'unknown role «%s» — this app declares: %s',
-                    $rolePedido,
-                    $this->roles->names() === [] ? '(none)' : implode(', ', $this->roles->names()),
-                )];
-            }
-            $role = $this->roles->get($rolePedido);
-
-            // 2c: the child is born with the FULL body of each skill its role preloads, so the
-            // specialist works by its skill's instructions without having to reach for them.
-            $preloaded = '';
-            foreach ($role->skills as $skillName) {
-                $skill = $this->skills->get($skillName);
-                if ($skill !== null) {
-                    $preloaded .= "<skill_content name=\"{$skill->name}\">\n{$skill->body}\n</skill_content>\n\n";
-                }
-            }
-
-            $brief = $preloaded . $role->prompt . "\n\n" . $brief;
-
-            // ITS ARTIFACT APPLIES WHEN THE DELEGATOR ASKED FOR NONE — and this goes HERE, not lower.
-            //
-            // The first version applied it after `produces` had already been read, so the role
-            // declared its artifact and it never reached anywhere. A defect that breaks nothing
-            // visible: the child returns prose, validation never runs because there is no contract,
-            // and the parent receives something that looks like a normal report.
-            if ($role->produces !== null && (!\is_string($input['produces'] ?? null) || trim((string) $input['produces']) === '')) {
-                $input['produces'] = $role->produces;
-            }
+        // Compose role, preloaded skills, numbered duties, artifact contract, stop rule, and union
+        // of role + delegator deny/first rules before opening the child session (Q-P19-S, Q-P20-E/G/I).
+        $composed = SubAgentBriefBuilder::compose($brief, $input, $this->roles, $this->skills, $this->artifacts);
+        if (!$composed['ok']) {
+            return $composed;
         }
-
-        // LAS OBLIGACIONES LLEGAN AUNQUE EL PADRE NO LAS ESCRIBA (Q-P20-E).
-        //
-        // Medido el 2026-08-03 con n=8 por brazo: una instrucción DENTRO de la enumeración del
-        // encargo llega 8/8; la misma frase, las mismas palabras, colgando después de la lista, llega
-        // 1/8. El padre reproduce la lista y tira la cola.
-        //
-        // De ahí sale una regla de escritura que funciona —enumera lo que tenga que llegar— pero eso
-        // es DISCIPLINA, no garantía: el día que alguien delegue con prosa suelta, la obligación se
-        // pierde y nadie lo nota, porque un brief no tiene quién lo revise. `must` la convierte en
-        // propiedad del sistema: el modelo no las redacta, las declara; el spawner las numera y las
-        // pone donde la medición dice que sobreviven.
-        //
-        // Y van AL FINAL y con su nombre. Al final porque es lo último que el hijo lee antes de
-        // trabajar; con su nombre porque una obligación mezclada con el encargo se lee como un paso
-        // más, y lo que la distingue es que no se negocia con el trabajo.
-        $duties = [];
-        foreach (\is_array($input['must'] ?? null) ? $input['must'] : [] as $obligacion) {
-            if (\is_string($obligacion) && trim($obligacion) !== '') {
-                $duties[] = trim($obligacion);
-            }
-        }
-
-        if ($duties !== []) {
-            $numbered = '';
-            foreach ($duties as $i => $obligacion) {
-                $numbered .= "\n" . ($i + 1) . '. ' . $obligacion;
-            }
-            $brief .= "\n\nObligaciones de este encargo, que se cumplen siempre:{$numbered}";
-        }
-
-        // ── THE ARTIFACT CONTRACT, IF ONE WAS ASKED FOR ────────────────────────────────────────
-        //
-        // It goes at the END of the brief and comes from the same declaration that later judges it.
-        // Writing the shape by hand into the brief and validating against a schema somewhere else are
-        // two sources of one truth: they agree until someone edits one, and from then on the child is
-        // told to produce A and judged against B — and the discrepancy reads like the model failing.
-        $contract = null;
-        $requestedKind = \is_string($input['produces'] ?? null) ? trim($input['produces']) : '';
-        if ($requestedKind !== '') {
-            if (!$this->artifacts->has($requestedKind)) {
-                // Refused BEFORE the child's session is opened. Opening it and finding out on the
-                // way back would spend a model turn learning something already known right here.
-                return ['ok' => false, 'error' => sprintf(
-                    'unknown artifact «%s» — this app declares: %s',
-                    $requestedKind,
-                    implode(', ', $this->artifacts->kinds()),
-                )];
-            }
-            $contract = $this->artifacts->get($requestedKind);
-            $brief .= "\n\n" . $contract->briefing();
-        }
-
-        if ($stopRule !== '') {
-            // Aparte del trabajo y al final: es la regla de paro, no otro requisito que se mezcle
-            // con lo que hay que hacer.
-            $brief .= "\n\nTerminas cuando: {$stopRule}\nEn cuanto se cumpla, entrega tu reporte y no sigas.";
-        }
-
-        // `auto` DECLARADO A PROPÓSITO: el techo del linaje es quien manda (probado en
-        // SessionToolGateTest). Bajo un padre en `auto` el hijo trabaja sin estorbar; bajo uno en
-        // `ask` pausa ante su primera mutación. Declararlo `ask` aquí castraría al hijo incluso
-        // cuando el humano ya decidió confiar en el árbol completo.
-        // UNA PROHIBICIÓN SE EJECUTA, NO SE PIDE.
-        //
-        // Q-P20-G midió que una obligación entregada al hijo llega 8/8 y gobierna 0/8; Q-P19-F midió
-        // que retirar la opción de la mesa redirige 16/16. Es la misma doctrina que esta casa lleva
-        // toda la serie encontrando: el sistema hace, el prompt sugiere. `deny` traduce la
-        // prohibición de prosa a hecho del entorno.
-        //
-        // SE LE DICE ADEMÁS, y no es redundante: una herramienta que desaparece sin explicación deja
-        // al hijo buscando lo que ya no está: gasta su presupuesto en un catálogo que no coincide con
-        // su encargo. El hecho cambia el mundo; la frase le dice por qué cambió.
-        $prohibidas = [];
-        foreach (\is_array($input['deny'] ?? null) ? $input['deny'] : [] as $tool) {
-            if (\is_string($tool) && trim($tool) !== '') {
-                $prohibidas[] = trim($tool);
-            }
-        }
-
-        // LA OBLIGACIÓN DE ORDEN, ejecutada (Q-P20-I). `must` entrega la frase —8/8 entregadas, 0/8
-        // obedecidas—; esto cierra la mesa: hasta que lo obligado corra, ninguna otra llamada procede.
-        // La hipótesis es que «planea antes de empezar» nunca fue una obligación irreducible sino una
-        // prohibición disfrazada —«no empieces sin plan»—, y que por eso admite la misma traducción
-        // que ya se cumplió 8/8.
-        $runFirst = [];
-        foreach (\is_array($input['first'] ?? null) ? $input['first'] : [] as $tool) {
-            if (\is_string($tool) && trim($tool) !== '') {
-                $runFirst[] = trim($tool);
-            }
-        }
-
-        // THE UNION, ALWAYS. A delegator may ADD restrictions to a role and never remove them.
-        //
-        // It is GOV-08 at the call site: actors escalate, never degrade. If a caller could pass
-        // `deny: []` and get a reviewer with write access, the role would be a default rather than a
-        // contract — and every measured guarantee would hold only until somebody was in a hurry.
-        if ($role !== null) {
-            $combined = $role->combinedWith($prohibidas, $runFirst);
-            $prohibidas = $combined['deny'];
-            $runFirst = $combined['first'];
-        }
+        $brief = $composed['brief'];
+        $prohibidas = $composed['deny'];
+        $runFirst = $composed['first'];
+        $contract = $composed['contract'];
 
         // ANTES DE ABRIR LA SESIÓN, no después: un hijo creado y negado deja un stream huérfano que
         // luego alguien tiene que explicar, y no explica nada.
@@ -427,27 +266,44 @@ final class SubAgentSpawner implements ContractProducer
             $this->sessions->removeOption($childId, $tool, 'denied-by-delegation', 'quien delegó este trabajo la excluyó del encargo');
         }
 
-        if ($prohibidas !== []) {
-            $brief .= "\n\nEstas herramientas no están en tu catálogo para este encargo: "
-                . implode(', ', $prohibidas) . '. No las busques.';
+        // Monotonic lineage inheritance: a child session never regains options withdrawn from its parent/ancestors.
+        $inherited = $this->inheritedRemovals();
+        foreach ($inherited as $tool) {
+            if (!\in_array($tool, $prohibidas, true)) {
+                $this->sessions->removeOption($childId, $tool, 'inherited-from-parent', 'withdrawn in an ancestor session; a sub-agent never regains removed options');
+            }
         }
 
-        if ($runFirst !== []) {
-            // SE LE DICE, por lo mismo que a `deny`: el hecho cambia el mundo y la frase le dice por
-            // qué. Un hijo que choca con una negativa sin haberla visto venir gasta la llamada que
-            // esta línea le ahorra.
-            //
-            // Y VA AL PRINCIPIO, NO AL FINAL. Apendada empujaba la última etapa del encargo lejos de
-            // la cola, y ahí se perdía: 4 de 8 corridas hicieron cuatro de las cinco etapas y la que
-            // faltó fue siempre la quinta. Es el mecanismo de posición que Q-P20-E ya había medido
-            // —8/8 dentro de la enumeración contra 1/8 colgando después—, y esta frase lo estaba
-            // provocando desde el otro lado: no se caía ella, tiraba a la de junto.
-            $brief = 'Antes que cualquier otra cosa corre: ' . implode(', ', $runFirst)
-                . ". Hasta entonces tus demás llamadas no proceden.\n\n" . $brief;
-        }
+        $allDenied = array_values(array_unique([...$prohibidas, ...$inherited]));
+        $brief = SubAgentBriefBuilder::frameConstraints($brief, $allDenied, $runFirst);
 
         // HISTORIAL VACÍO A PROPÓSITO (§5.1): el contexto fresco es la razón de ser del spawn.
         return $this->correr($childId, $brief, [], $runFirst, $contract, []);
+    }
+
+    /**
+     * Collects all options withdrawn across the ancestor session chain so delegation stays monotonic.
+     *
+     * @return list<string>
+     */
+    private function inheritedRemovals(): array
+    {
+        $removed = [];
+        $visited = [];
+        $cursor = $this->parentId;
+        while ($cursor !== null && !isset($visited[$cursor])) {
+            $visited[$cursor] = true;
+            $session = $this->sessions->load($cursor);
+            if ($session === null) {
+                break;
+            }
+            foreach (ContratoInstalado::listaDeCadenas($session, 'removedOptions') as $option) {
+                $removed[$option] = true;
+            }
+            $cursor = $session->parentId;
+        }
+
+        return array_keys($removed);
     }
 
     /**

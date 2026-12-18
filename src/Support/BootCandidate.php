@@ -71,24 +71,11 @@ final class BootCandidate
     public static function of(string $root, array $writes, array $deletes = []): self
     {
         $root = rtrim($root, '/');
-        $path = $root . '/var/boot-candidates/' . bin2hex(random_bytes(6));
-        if (!mkdir($path . '/var', 0o777, true) && !is_dir($path . '/var')) {
-            throw new \RuntimeException('could not make a directory for the candidate');
-        }
-        $candidate = new self($path);
-        try {
-            self::copyTree($root, $path, true);
-            foreach (SecretFiles::under($root) as $secret) {
-                if (is_file($root . '/' . $secret)) {
-                    if (!is_dir(\dirname($path . '/' . $secret))) {
-                        mkdir(\dirname($path . '/' . $secret), 0o777, true);
-                    }
-                    symlink($root . '/' . $secret, $path . '/' . $secret);
-                }
-            }
-            self::vendor($root . '/vendor', $path . '/vendor');
+
+        return self::buildCandidate($root, 'candidate', static function (self $candidate) use ($root, $writes, $deletes): void {
+            self::vendor($root . '/vendor', $candidate->path . '/vendor');
             foreach ($writes as $relative => $bytes) {
-                $target = $path . '/' . self::relative($relative);
+                $target = $candidate->path . '/' . self::relative($relative);
                 if (!is_dir(\dirname($target))) {
                     mkdir(\dirname($target), 0o777, true);
                 }
@@ -98,18 +85,12 @@ final class BootCandidate
                 file_put_contents($target, $bytes);
             }
             foreach ($deletes as $relative) {
-                $target = $path . '/' . self::relative($relative);
+                $target = $candidate->path . '/' . self::relative($relative);
                 if (is_file($target) || is_link($target)) {
                     unlink($target);
                 }
             }
-        } catch (\Throwable $e) {
-            $candidate->remove();
-
-            throw $e instanceof \RuntimeException ? $e : new \RuntimeException($e->getMessage(), 0, $e);
-        }
-
-        return $candidate;
+        });
     }
 
     /**
@@ -134,10 +115,25 @@ final class BootCandidate
     public static function staged(string $root): self
     {
         $root = rtrim($root, '/');
+
+        return self::buildCandidate($root, 'stage', static function (self $candidate) use ($root): void {
+            if (is_dir($root . '/vendor')) {
+                self::copyVendor($root . '/vendor', $candidate->path . '/vendor');
+                $candidate->relinked = self::absolutize($root . '/vendor', $candidate->path . '/vendor');
+            }
+        });
+    }
+
+    /**
+     * Copies the house tree and links secrets into a fresh candidate directory before running `$populate`.
+     *
+     * @param \Closure(self): void $populate
+     */
+    private static function buildCandidate(string $root, string $kind, \Closure $populate): self
+    {
         $path = $root . '/var/boot-candidates/' . bin2hex(random_bytes(6));
-        // Silenced: its failure is said by the exception, as the refusal's reason.
         if (!@mkdir($path . '/var', 0o777, true) && !is_dir($path . '/var')) {
-            throw new \RuntimeException('could not make a directory for the stage');
+            throw new \RuntimeException("could not make a directory for the {$kind}");
         }
         $candidate = new self($path);
         try {
@@ -150,10 +146,7 @@ final class BootCandidate
                     symlink($root . '/' . $secret, $path . '/' . $secret);
                 }
             }
-            if (is_dir($root . '/vendor')) {
-                self::copyVendor($root . '/vendor', $path . '/vendor');
-                $candidate->relinked = self::absolutize($root . '/vendor', $path . '/vendor');
-            }
+            $populate($candidate);
         } catch (\Throwable $e) {
             $candidate->remove();
 
