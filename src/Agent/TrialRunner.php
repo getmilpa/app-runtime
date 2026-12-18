@@ -40,6 +40,13 @@ final class TrialRunner
     // keeps no controlling TTY of the launcher (a trial's child reads from pipes, not a tty, so this breaks nothing).
     private const NAMESPACES = ['--unshare-net', '--unshare-pid', '--unshare-ipc', '--new-session', '--die-with-parent'];
 
+    // /DEV/NULL, AND NO OTHER DEVICE (greenhouse evidence/1060): bwrap binds read-only WITHOUT devices, so
+    // under `--ro-bind / /` alone `/dev/null` is there and cannot be opened. git opens it at every start
+    // (and refuses to run without it), a shell's `2>/dev/null` fails before running its command, and the
+    // boot witness of 0515 could not start its child — every witnessed writer refused inside a leg. The
+    // sink is bound back with its device; /dev/zero, /dev/tty and the rest stay closed.
+    private const ROOT_MOUNTS = ['--ro-bind', '/', '/', '--dev-bind', '/dev/null', '/dev/null'];
+
     /**
      * Set in a trial's own environment (`--setenv`), so a boot check asked from INSIDE a trial does not build a SECOND
      * confinement. A user namespace nested in the trial's own is instant on a host but, in a container, neither works
@@ -278,8 +285,9 @@ final class TrialRunner
             return null;
         }
 
-        return [...$this->fromNothing(), ...$namespaces, ...self::environmentFloor($tree, $tree), '--ro-bind', '/', '/', '--dev-bind', '/dev/null', '/dev/null',
-            '--bind', $tree, $tree, ...$this->maskArgs($secretsRoot), ...self::mark($tree)];
+        return [...$this->fromNothing(), ...$namespaces, ...self::environmentFloor($tree, $tree), ...self::ROOT_MOUNTS,
+            '--bind', $tree, $tree, ...$this->maskArgs($secretsRoot), ...self::mark($tree),
+            ...ConfinedPhpExtensions::mounts($this->php, $tree, $secretsRoot)];
     }
 
     /**
@@ -308,23 +316,14 @@ final class TrialRunner
             throw new \RuntimeException('Work runs confined to a declared state, and none was given.');
         }
         $command = ['timeout', '-k', '2', (string) $this->timeoutSeconds, ...$this->fromNothing(),
-            ...$this->namespaces() ?? self::NAMESPACES, ...self::environmentFloor($scratch, $scratch), '--ro-bind', '/', '/', '--dev-bind', '/dev/null', '/dev/null'];
-        foreach ($state as $relative) {
-            $why = HouseWork::notAPlaceForState($house, $relative);
-            if ($why !== null) {
-                throw new \RuntimeException("«{$relative}» is not mounted for work: {$why}.");
-            }
-            $path = $house . '/' . $relative;
-            if (! file_exists($path)) {
-                throw new \RuntimeException("«{$relative}» is not mounted for work: it does not exist.");
-            }
-            array_push($command, '--bind', $path, $path);
-        }
+            ...$this->namespaces() ?? self::NAMESPACES, ...self::environmentFloor($scratch, $scratch), ...self::ROOT_MOUNTS,
+            ...TrialWriteBoundary::stateBinds($house, $state)];
         if (! is_dir($scratch) || is_link($scratch)) {
             throw new \RuntimeException('Work needs a scratch directory of its own.');
         }
         array_push($command, '--bind', $scratch, $scratch); // TMPDIR/MILPA_TRIAL set by environmentFloor()
-        $command = [...$command, ...$this->maskArgs($house), ...self::mark($scratch)];
+        $command = [...$command, ...$this->maskArgs($house), ...self::mark($scratch),
+            ...ConfinedPhpExtensions::mounts($this->php, $scratch, $house)];
         array_push(
             $command,
             '--',
@@ -361,6 +360,52 @@ final class TrialRunner
     {
         $json = json_encode($input, \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES) ?: '{}';
 
+        $temporary = self::temporary($workspace);
+
+        $house = (string) realpath($workspace->root);
+        $command = ['timeout', '-k', '2', (string) $this->timeoutSeconds, ...$this->fromNothing(),
+            ...$this->namespaces() ?? self::NAMESPACES, ...self::environmentFloor($temporary, $temporary), ...self::ROOT_MOUNTS,
+            ...TrialWriteBoundary::trialBinds($workspace, $writePaths)];
+        $command = [...$command, ...$this->maskArgs($house), ...self::mark($temporary),
+            ...ConfinedPhpExtensions::mounts($this->php, $temporary, $house)];
+        array_push(
+            $command,
+            // TMPDIR/MILPA_TRIAL set by environmentFloor()
+            '--',
+            $this->php,
+            '-d',
+            'sys_temp_dir=' . $temporary,
+            $workspace->runnerPath(),
+            $operation,
+            $json
+        );
+        $cmd = implode(' ', array_map(ShellArgument::quote(...), $command));
+
+        $attempt = new TrialInputAttempt(bin2hex(random_bytes(16)), $workspace->root, $workspace->copy, $operation, $input);
+        [$exit, $stdout, $stderr, $witness] = $this->executeTrial($cmd, $attempt);
+        // `timeout` exits 124 when it had to kill; say so, because a trial that ran out of time and
+        // one that failed are different findings.
+        if ($exit === 124 || $exit === 137) {
+            $stderr = trim($stderr . "\ntimeout: the trial exceeded {$this->timeoutSeconds}s and was killed");
+        }
+
+        return new TrialRun(
+            exit: $exit,
+            output: $this->lastJson($stdout),
+            stdout: $stdout,
+            stderr: $stderr,
+            bounds: $writePaths === null ? $this->bounds() : [
+                'fs' => 'ro-root+rw-plugin-source+rw-plugin-tests+rw-trial-var+tmpfs-phpunit-cache',
+                'net' => 'unshared', 'pid' => 'unshared',
+            ],
+            report: $workspace->diff(),
+            inputWitness: $witness,
+        );
+    }
+
+    /** Create the private scratch before building any mounts for the trial. */
+    private static function temporary(TrialWorkspace $workspace): string
+    {
         // Verifiers need temporary files, including their child processes. Keep those within the
         // existing writable copy, under var/ (excluded from promotion), never in the host's /tmp.
         $temporary = $workspace->copy . '/var/verification-tmp';
@@ -376,75 +421,13 @@ final class TrialRunner
             throw new \RuntimeException('Could not prepare temporary storage for the trial.');
         }
 
-        // VENDOR IS BOUND READ-ONLY, NOT COPIED (decisions/0070): the trial boots from the host vendor
-        // at the copy path, which keeps the two-root-authorities fix of evidence/0272 (Composer resolves
-        // against <copy>) while removing the 160 MB copy — and it TIGHTENS confinement, because a
-        // mutation that tried to write vendor now takes an EPERM at write time instead of being caught
-        // later at diff time. The bind comes AFTER `--bind <copy>` so it wins over the writable copy at
-        // that one path. When the host has no vendor (a bare app), there is nothing to bind.
-        //
-        // /DEV/NULL, AND NO OTHER DEVICE (greenhouse evidence/1060): bwrap binds read-only WITHOUT devices, so
-        // under `--ro-bind / /` alone `/dev/null` is there and cannot be opened. git opens it at every start
-        // (and refuses to run without it), a shell's `2>/dev/null` fails before running its command, and the
-        // boot witness of 0515 could not start its child — every witnessed writer refused inside a leg. The
-        // sink is bound back with its device; /dev/zero, /dev/tty and the rest stay closed.
-        $house = (string) realpath($workspace->root);
-        $command = ['timeout', '-k', '2', (string) $this->timeoutSeconds, ...$this->fromNothing(),
-            ...$this->namespaces() ?? self::NAMESPACES, ...self::environmentFloor($temporary, $temporary), '--ro-bind', '/', '/', '--dev-bind', '/dev/null', '/dev/null'];
-        if ($writePaths === null) {
-            array_push($command, '--bind', $workspace->copy, $workspace->copy);
-        } else {
-            foreach ($writePaths as $relative) {
-                if (!preg_match('~^(?:src|tests)/Plugins/[A-Za-z_][A-Za-z0-9_]*$~D', $relative)) {
-                    throw new \RuntimeException('Invalid plugin write boundary.');
-                }
-                $path = $workspace->copy;
-                foreach (explode('/', $relative) as $part) {
-                    $path .= '/' . $part;
-                    if (is_link($path)) {
-                        throw new \RuntimeException('A plugin write boundary cannot contain symbolic links.');
-                    }
-                }
-                if (!is_dir($path) && !mkdir($path, 0o700, true) && !is_dir($path)) {
-                    throw new \RuntimeException('Could not prepare the plugin write boundary.');
-                }
-                array_push($command, '--bind', $path, $path);
-            }
-            array_push($command, '--bind', $workspace->copy . '/var', $workspace->copy . '/var');
-            foreach (['.phpunit.cache', 'vendor'] as $directory) {
-                if (!is_dir($workspace->copy . '/' . $directory)) {
-                    mkdir($workspace->copy . '/' . $directory, 0o700, true);
-                }
-            }
-            array_push($command, '--tmpfs', $workspace->copy . '/.phpunit.cache');
-            $plugin = explode('/', $writePaths[0])[2];
-            $existing = TrialRouter::boundPlugin($workspace);
-            if ($existing !== null && $existing !== $plugin) {
-                throw new \RuntimeException("Trial workspace «{$workspace->id}» is bound to plugin «{$existing}» and cannot write plugin «{$plugin}».");
-            }
-            file_put_contents($workspace->baseDirectory() . '/authoring.json', (string) json_encode([
-                'plugin' => $plugin, 'write_paths' => $writePaths,
-            ], \JSON_THROW_ON_ERROR));
-        }
-        $vendor = $workspace->root . '/vendor';
-        if (is_dir($vendor)) {
-            array_push($command, '--ro-bind', $vendor, $workspace->copy . '/vendor');
-        }
-        $command = [...$command, ...$this->maskArgs($house), ...self::mark($temporary)];
-        array_push(
-            $command,
-            // TMPDIR/MILPA_TRIAL set by environmentFloor()
-            '--',
-            $this->php,
-            '-d',
-            'sys_temp_dir=' . $temporary,
-            $workspace->runnerPath(),
-            $operation,
-            $json
-        );
-        $cmd = implode(' ', array_map(ShellArgument::quote(...), $command));
+        return $temporary;
+    }
 
-        $attempt = new TrialInputAttempt(bin2hex(random_bytes(16)), $workspace->root, $workspace->copy, $operation, $input);
+    /** @return array{int, string, string, ?TrialInputWitness} The exit, streams and any observed input. */
+    private function executeTrial(string $cmd, TrialInputAttempt $attempt): array
+    {
+        $operation = $attempt->operation;
         $witnessType = $operation === 'test' ? TestInputWitness::class : AuthoringInputWitness::class;
         $observing = $this->inputObserver !== null && \in_array($operation, ['test', 'implement'], true);
         $prepared = false;
@@ -465,24 +448,8 @@ final class TrialRunner
                 // Preserve the execution verdict, but do not credit an incomplete observation.
             }
         }
-        // `timeout` exits 124 when it had to kill; say so, because a trial that ran out of time and
-        // one that failed are different findings.
-        if ($exit === 124 || $exit === 137) {
-            $stderr = trim($stderr . "\ntimeout: the trial exceeded {$this->timeoutSeconds}s and was killed");
-        }
 
-        return new TrialRun(
-            exit: $exit,
-            output: $this->lastJson($stdout),
-            stdout: $stdout,
-            stderr: $stderr,
-            bounds: $writePaths === null ? $this->bounds() : [
-                'fs' => 'ro-root+rw-plugin-source+rw-plugin-tests+rw-trial-var+tmpfs-phpunit-cache',
-                'net' => 'unshared', 'pid' => 'unshared',
-            ],
-            report: $workspace->diff(),
-            inputWitness: $witness,
-        );
+        return [$exit, $stdout, $stderr, $witness];
     }
 
     /** @return array{0: int, 1: string, 2: string} */
@@ -686,10 +653,10 @@ final class TrialRunner
         $shell = $this->launcherShell ??= ($this->resolvable('bash') ? 'bash' : 'sh');
 
         // `-p`: bash reads no start-up file, no shell options and no functions from the environment it is given.
-        return [$shell, ...($shell === 'bash' ? ['-p'] : []), '-c', self::FROM_NOTHING, 'confine', $this->bwrap];
+        return [$shell, ...($shell === 'bash' ? ['-p'] : []), '-c', self::FROM_NOTHING, 'confine', $this->bwrap, ConfinedPhpExtensions::directives($this->php)];
     }
 
-    /** The launcher {@see fromNothing()} runs: `$1` is bubblewrap, the rest are its arguments. One line, so it survives any quoting. */
+    /** The launcher {@see fromNothing()} runs: `$1` is bubblewrap, $2 holds only generated directives, then the arguments. */
     private const FROM_NOTHING = 'b=$(command -v -- "$1") || { echo "confine: $1 was not found" >&2; exit 127; }; shift; '
         . 'case $b in *=*) echo "confine: the path of the confining program holds an equals sign" >&2; exit 126;; esac; '
         . 'for f in /proc/self/fd/*; do n=${f##*/}; case $n in [0-2]) ;; [3-9]) eval "exec $n>&-";; *[!0-9]*) ;; *) [ -n "${BASH_VERSION:-}" ] && eval "exec $n>&-";; esac; done; '
@@ -697,14 +664,17 @@ final class TrialRunner
         . '*[!0-9]*) echo "confine: this process cannot read its own descriptors" >&2; exit 126;; '
         . '*) [ -e "$f" ] && { echo "confine: descriptor $n of the launcher could not be closed" >&2; exit 126; };; esac; done; '
         . '[ -r /dev/null ] && exec 0</dev/null; '
-        . 'exec env -i "$b" "$@"';
+        . 'ini=$1; shift; [ -n "$ini" ] || exec env -i "$b" "$@"; '
+        // Open a fresh descriptor only after checking the inherited table. Bubblewrap consumes it with --ro-bind-data.
+        . 'exec env -i "$b" "$@" 3<<MILPA_INI' . "\n" . '$ini' . "\nMILPA_INI\n";
 
     /**
      * HUECO B4 (greenhouse CH): the exact environment a confined child is allowed to see. The confinement did not
      * clear the environment, so agent-authored code read by `getenv` whatever the process that opened the leg
      * carried — the model provider's `MILPA_AGENT_BASIC_AUTH` and any third-party `*_KEY`/`*_TOKEN`. A trial runner
      * and a `test` read nothing from the environment but a writable scratch and a working PATH; everything else is
-     * cleared. `$home`/`$tmp` are a writable directory of this call's own.
+     * cleared. Only a synthetic, read-only PHP scan path may be added by ConfinedPhpExtensions.
+     * `$home`/`$tmp` are a writable directory of this call's own.
      *
      * @return list<string>
      */
