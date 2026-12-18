@@ -15,6 +15,8 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Support;
 
 use Milpa\AppRuntime\Support\Capabilities;
+use Milpa\AppRuntime\Support\CapabilityRelyingParty;
+use Milpa\AppRuntime\Support\CapabilityRequirementPlanner;
 use Milpa\AppRuntime\Web\PasskeyPlugin;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Test;
@@ -40,6 +42,8 @@ use PHPUnit\Framework\TestCase;
  * @subject-in milpa/app-runtime
  */
 #[CoversClass(Capabilities::class)]
+#[CoversClass(CapabilityRelyingParty::class)]
+#[CoversClass(CapabilityRequirementPlanner::class)]
 final class EnablingInstalledIdentityDeclaresTheRelyingPartyTest extends TestCase
 {
     private const APP = <<<'PHP_'

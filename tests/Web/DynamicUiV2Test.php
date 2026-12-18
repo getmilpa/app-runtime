@@ -23,10 +23,15 @@ use Milpa\AppRuntime\Web\ComponentWordGraph;
 use Milpa\AppRuntime\Web\ComponentWordOperations;
 use Milpa\AppRuntime\Web\ComponentWords;
 use Milpa\AppRuntime\Web\Controllers\LiveComponentPageController;
+use Milpa\AppRuntime\Web\DeclaredScreensPageProvider;
 use Milpa\AppRuntime\Web\LivePlugin;
 use Milpa\AppRuntime\Web\RenderBudget;
+use Milpa\AppRuntime\Web\ScreenStore;
 use Milpa\AppRuntime\Web\ThemeOperations;
 use Milpa\AppRuntime\Web\ThemeStore;
+use Milpa\Auth\Actor;
+use Milpa\Auth\ActorType;
+use Milpa\Auth\AuthContext;
 use Milpa\Command\Operation;
 use Milpa\Container\DIContainer;
 use Milpa\Runtime\Kernel;
@@ -45,7 +50,9 @@ use PHPUnit\Framework\TestCase;
  *   and scoped trial promotion (`milpa:ui:theme`).
  */
 #[CoversClass(ComponentWordGraph::class)]
+#[CoversClass(DeclaredScreensPageProvider::class)]
 #[CoversClass(RenderBudget::class)]
+#[CoversClass(ScreenStore::class)]
 #[CoversClass(ThemeStore::class)]
 #[CoversClass(ThemeOperations::class)]
 final class DynamicUiV2Test extends TestCase
@@ -619,6 +626,107 @@ final class DynamicUiV2Test extends TestCase
         self::assertSame('light', ThemeStore::forRoot($root)->current()->mode);
     }
 
+    /**
+     * An ordinary (non-reading-bound) house word that uses `visibleWhen: {"hasScope": ...}` evaluates
+     * scopes per HTTP request instead of dropping the scoped child at `screen:declare` time, and fails
+     * closed with 422 when the underlying house word changes version.
+     */
+    public function testOrdinaryHouseWordEvaluatesHasScopePerRequestAndFailsClosedOnWordVersionDrift(): void
+    {
+        $root = $this->house();
+        $session = $this->session($root);
+
+        $defined = $this->call($session, 'component:define', [
+            'name' => 'claim-banner',
+            'summary' => 'Claim header with an audit-only badge.',
+            'inputs' => [
+                'title' => ['type' => 'string'],
+                'escalated' => ['type' => 'boolean', 'default' => false],
+            ],
+            'composition' => [
+                'type' => 'stack',
+                'props' => [
+                    'direction' => 'vertical',
+                    'gap' => 'sm',
+                    'children' => [
+                        [
+                            'type' => 'badge',
+                            'props' => ['label' => '$title', 'tone' => 'accent'],
+                        ],
+                        [
+                            'type' => 'badge',
+                            'visibleWhen' => ['hasScope' => 'claims:audit'],
+                            'props' => ['label' => 'Audit Trail', 'tone' => 'warning'],
+                        ],
+                        [
+                            'type' => 'badge',
+                            'visibleWhen' => ['and' => [
+                                ['hasScope' => 'claims:audit'],
+                                ['eq' => [['var' => 'escalated'], true]],
+                            ]],
+                            'props' => ['label' => 'Escalated Audit', 'tone' => 'danger'],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+        self::assertTrue($defined['ok'], json_encode($defined) ?: '');
+
+        $declared = $this->call($session, 'screen:declare', [
+            'name' => 'claim-view',
+            'type' => 'claim-banner',
+            'props' => ['title' => 'Claim #42', 'escalated' => true],
+        ]);
+        self::assertTrue($declared['ok'], json_encode($declared) ?: '');
+
+        // 1. Anonymous request hides audit badges.
+        $anonHtml = $this->html($session, 'claim-view');
+        self::assertStringContainsString('Claim #42', $anonHtml);
+        self::assertStringNotContainsString('Audit Trail', $anonHtml);
+        self::assertStringNotContainsString('Escalated Audit', $anonHtml);
+
+        // 2. Member without `claims:audit` hides audit badges.
+        $memberHtml = $this->htmlWithScopes($session, 'claim-view', ['claims:read']);
+        self::assertStringContainsString('Claim #42', $memberHtml);
+        self::assertStringNotContainsString('Audit Trail', $memberHtml);
+        self::assertStringNotContainsString('Escalated Audit', $memberHtml);
+
+        // 3. Auditor with `claims:audit` sees both the direct and compound `hasScope` badges.
+        $auditHtml = $this->htmlWithScopes($session, 'claim-view', ['claims:read', 'claims:audit']);
+        self::assertStringContainsString('Claim #42', $auditHtml);
+        self::assertStringContainsString('Audit Trail', $auditHtml);
+        self::assertStringContainsString('Escalated Audit', $auditHtml);
+
+        // 4. Subsequent unprivileged request hides them again (no cross-request leak).
+        $memberAgainHtml = $this->htmlWithScopes($session, 'claim-view', []);
+        self::assertStringContainsString('Claim #42', $memberAgainHtml);
+        self::assertStringNotContainsString('Audit Trail', $memberAgainHtml);
+
+        // 5. Redefining the word bumps its version and causes the stale screen to fail closed (422).
+        $redefined = $this->call($session, 'component:define', [
+            'name' => 'claim-banner',
+            'summary' => 'Claim header v2.',
+            'inputs' => [
+                'title' => ['type' => 'string'],
+            ],
+            'composition' => [
+                'type' => 'badge',
+                'props' => ['label' => '$title', 'tone' => 'success'],
+            ],
+        ]);
+        self::assertTrue($redefined['ok'], json_encode($redefined) ?: '');
+        self::assertSame(2, $redefined['version']);
+
+        $controller = $session->get(LiveComponentPageController::class);
+        self::assertInstanceOf(LiveComponentPageController::class, $controller);
+        $staleResponse = $controller->show(
+            (new ServerRequest('GET', '/live/page?component=claim-view'))
+                ->withQueryParams(['component' => 'claim-view']),
+        );
+        self::assertSame(422, $staleResponse->getStatusCode());
+        self::assertStringContainsString('claim-banner', (string) $staleResponse->getBody());
+    }
+
     private function house(): string
     {
         $root = sys_get_temp_dir() . '/milpa-dynamic-ui-v2-' . bin2hex(random_bytes(8));
@@ -669,12 +777,25 @@ final class DynamicUiV2Test extends TestCase
 
     private function html(DIContainer $container, string $screen): string
     {
+        return $this->htmlWithScopes($container, $screen, null);
+    }
+
+    /**
+     * @param list<string>|null $scopes
+     */
+    private function htmlWithScopes(DIContainer $container, string $screen, ?array $scopes): string
+    {
         $controller = $container->get(LiveComponentPageController::class);
         self::assertInstanceOf(LiveComponentPageController::class, $controller);
-        $response = $controller->show(
-            (new ServerRequest('GET', '/live/page?component=' . rawurlencode($screen)))
-                ->withQueryParams(['component' => $screen]),
-        );
+        $request = (new ServerRequest('GET', '/live/page?component=' . rawurlencode($screen)))
+            ->withQueryParams(['component' => $screen]);
+        if ($scopes !== null) {
+            $request = $request->withAttribute(
+                'milpa.auth',
+                AuthContext::authenticated(new Actor('test-user', ActorType::User, $scopes)),
+            );
+        }
+        $response = $controller->show($request);
         self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
 
         return (string) $response->getBody();

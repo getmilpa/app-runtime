@@ -225,12 +225,13 @@ final class HouseBootWitness implements BootWitnessInterface
      *
      * @return array{refused: ?string, said: array<string, mixed>, code: int, output: list<string>}
      */
-    public function composeIfItBoots(string $command, ?callable $run = null, bool $recovery = false): array
+    public function composeIfItBoots(string $command, ?callable $run = null, bool $recovery = false, bool $preserveNoDev = false): array
     {
-        $run ??= static function (string $cmd, string $cwd): array {
+        $envPrefix = $preserveNoDev ? 'COMPOSER_NO_DEV=1 ' : '';
+        $run ??= static function (string $cmd, string $cwd) use ($envPrefix): array {
             $out = [];
             $code = 1;
-            exec('cd ' . ShellArgument::quote($cwd) . ' && ' . $cmd . ' 2>&1', $out, $code);
+            exec('cd ' . ShellArgument::quote($cwd) . ' && ' . $envPrefix . $cmd . ' 2>&1', $out, $code);
 
             return [$code, $out];
         };

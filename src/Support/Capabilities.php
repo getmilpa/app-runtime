@@ -14,10 +14,9 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Support;
 
-use Milpa\Plugin\Contracts\BootWitnessInterface;
 use Milpa\AppRuntime\Web\PasskeyPlugin;
-use Milpa\Attributes\PluginMetadata;
 use Milpa\Interfaces\Plugin\PluginInterface;
+use Milpa\Plugin\Contracts\BootWitnessInterface;
 
 /**
  * Lo que esta app puede hacer, lo que le falta, y quién lo aporta.
@@ -363,23 +362,7 @@ final class Capabilities
      */
     public static function phpstanExtensionsFor(string $package, array $manifest): array
     {
-        $declared = \is_array($manifest['phpstan_extensions'] ?? null)
-            ? $manifest['phpstan_extensions']
-            : ($package === 'milpa/phpstan-rules' ? ['vendor/milpa/phpstan-rules/extension.neon'] : []);
-
-        $valid = [];
-        foreach ($declared as $path) {
-            if (!\is_string($path)) {
-                continue;
-            }
-            $path = ltrim(trim($path), './');
-            if ($path === '' || str_contains($path, '..') || !str_starts_with($path, 'vendor/') || !str_ends_with($path, '.neon')) {
-                continue;
-            }
-            $valid[] = $path;
-        }
-
-        return array_values(array_unique($valid));
+        return CapabilityComposerManifest::phpstanExtensionsFor($package, $manifest);
     }
 
     /**
@@ -393,173 +376,15 @@ final class Capabilities
      */
     public static function registerPhpstanExtensions(string $root, array $extensions): array
     {
-        if ($extensions === []) {
-            return [];
-        }
-
-        $file = rtrim($root, '/') . '/phpstan.neon';
-        if (!is_file($file)) {
-            return [];
-        }
-
-        $src = (string) file_get_contents($file);
-        $toAdd = [];
-        foreach ($extensions as $ext) {
-            if (!str_contains($src, $ext)) {
-                $toAdd[] = $ext;
-            }
-        }
-        if ($toAdd === []) {
-            return [];
-        }
-
-        $lines = implode('', array_map(static fn (string $ext): string => "    - {$ext}\n", $toAdd));
-        if (preg_match('/^includes:[ \t]*\r?\n/m', $src, $match, \PREG_OFFSET_CAPTURE) === 1) {
-            $pos = $match[0][1] + \strlen($match[0][0]);
-            $updated = substr($src, 0, $pos) . $lines . substr($src, $pos);
-        } else {
-            $updated = "includes:\n{$lines}\n" . $src;
-        }
-
-        file_put_contents($file, $updated);
-
-        return $toAdd;
+        return CapabilityComposerManifest::registerPhpstanExtensions($root, $extensions);
     }
 
     /**
-     * Widens the caret Composer just wrote for a FIRST-PARTY package into the family's own form.
-     *
-     * `^0.3.1` becomes `>=0.3.1 <1.0` — the same shape `milpa/framework` uses for every dependency it
-     * declares, and the shape `audit-stale-pins` audits between siblings. The floor of the range is
-     * the version that just installed, so the record says what was actually verified.
-     *
-     * ── ONLY FIRST PARTY, AND THAT IS THE POINT ─────────────────────────────────────────────────
-     *
-     * Widening a range is an assertion — «I still work with every minor above this one» — and this
-     * house can make it about its own family because it publishes it and audits it. Making it about
-     * somebody else's package would be asserting a compatibility nobody verified, which is exactly
-     * what the pin gate refuses to automate.
-     *
-     * Syncs `composer.lock`'s `content-hash` when a lockfile is present so `composer validate --strict`
-     * stays green immediately after widening a first-party pin without re-resolving or touching any
-     * locked package entry.
-     *
-     * @param string|null $root the app whose manifest to correct; this app's own when not given
-     *
-     * @return string|null the constraint now recorded, or null when nothing was changed
+     * Widens a first-party `^0.x` pin to `>=0.x <1.0` and syncs `composer.lock`'s `content-hash`.
      */
     private static function widenFirstPartyPin(string $package, ?string $root = null): ?string
     {
-        if (!str_starts_with($package, 'milpa/')) {
-            return null;
-        }
-
-        $dir = $root ?? self::raizDeLaApp();
-        $path = $dir . '/composer.json';
-        $raw = is_file($path) ? (string) file_get_contents($path) : '';
-        $manifest = json_decode($raw, true);
-
-        if (!\is_array($manifest)) {
-            return null;
-        }
-
-        $section = null;
-        foreach (['require', 'require-dev'] as $candidate) {
-            if (\is_array($manifest[$candidate] ?? null) && \array_key_exists($package, $manifest[$candidate])) {
-                $section = $candidate;
-                break;
-            }
-        }
-        if ($section === null) {
-            return null;
-        }
-
-        $current = $manifest[$section][$package] ?? null;
-
-        // ONLY A CARET ON A 0.x, which is the one Composer writes and the only one that is a minor
-        // ceiling. A range somebody chose on purpose is left exactly as they chose it.
-        if (!\is_string($current) || preg_match('/\A\^0\.(\d+(?:\.\d+)*)\z/', $current, $m) !== 1) {
-            return null;
-        }
-
-        $widened = '>=' . substr($current, 1) . ' <1.0';
-        $manifest[$section][$package] = $widened;
-        $encoded = json_encode($manifest, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE);
-
-        if ($encoded === false || file_put_contents($path, $encoded . "\n") === false) {
-            return null;
-        }
-
-        self::syncComposerLockContentHash($dir, $manifest);
-
-        return $widened;
-    }
-
-    /**
-     * Updates only `"content-hash"` in `composer.lock` to match Composer's `Locker::getContentHash()`
-     * over the updated `composer.json` manifest, leaving every package entry byte-identical.
-     *
-     * @param array<array-key, mixed> $manifest
-     */
-    private static function syncComposerLockContentHash(string $dir, array $manifest): void
-    {
-        $lockPath = $dir . '/composer.lock';
-        if (!is_file($lockPath)) {
-            return;
-        }
-
-        $lockRaw = file_get_contents($lockPath);
-        if (!\is_string($lockRaw) || $lockRaw === '') {
-            return;
-        }
-
-        $hash = self::composerContentHash($manifest);
-        $updated = preg_replace(
-            '/("content-hash"\s*:\s*")([a-f0-9]{32})(")/',
-            '${1}' . $hash . '${3}',
-            $lockRaw,
-            1,
-            $replaced,
-        );
-
-        if (\is_string($updated) && $replaced === 1 && $updated !== $lockRaw) {
-            file_put_contents($lockPath, $updated);
-        }
-    }
-
-    /**
-     * Computes Composer's canonical `Locker::getContentHash()` digest from a decoded `composer.json`.
-     *
-     * @param array<array-key, mixed> $manifest
-     */
-    private static function composerContentHash(array $manifest): string
-    {
-        $relevantKeys = [
-            'name' => true,
-            'version' => true,
-            'require' => true,
-            'require-dev' => true,
-            'conflict' => true,
-            'replace' => true,
-            'provide' => true,
-            'minimum-stability' => true,
-            'prefer-stable' => true,
-            'repositories' => true,
-            'extra' => true,
-        ];
-
-        $relevantContent = array_intersect_key($manifest, $relevantKeys);
-        if (\is_array($manifest['config'] ?? null)) {
-            if (\array_key_exists('platform', $manifest['config'])) {
-                $relevantContent['config']['platform'] = $manifest['config']['platform'];
-            }
-            if (\array_key_exists('policy', $manifest['config'])) {
-                $relevantContent['config']['policy'] = $manifest['config']['policy'];
-            }
-        }
-        ksort($relevantContent);
-
-        return hash('md5', json_encode($relevantContent, \JSON_THROW_ON_ERROR));
+        return CapabilityComposerManifest::widenFirstPartyPin($package, $root ?? self::raizDeLaApp());
     }
 
     /**
@@ -658,8 +483,8 @@ final class Capabilities
         $root = rtrim($root, '/');
         $missing = [];
         foreach ([
-            [$root . '/config/operations.php', self::providersFor($manifest)],
-            [$root . '/config/plugins.php', self::pluginsFor($manifest)],
+            [$root . '/config/operations.php', CapabilityRequirementPlanner::providersFor($manifest)],
+            [$root . '/config/plugins.php', CapabilityRequirementPlanner::pluginsFor($manifest)],
         ] as [$file, $classes]) {
             // A list file that is not there is not invented — and not reported as missing either,
             // which is the writers' rule too: nothing can be declared into a file that does not exist.
@@ -684,61 +509,12 @@ final class Capabilities
             }
         }
 
-        // THE DOOR'S RELYING PARTY is declared by the same enable (greenhouse evidence/1041): identity with
-        // its plugin named and no `passkey.rpId` is a door that does not open, not a wired capability. An id
-        // without its origins is a declaration half made (greenhouse decisions/0533): the door boots on origins
-        // derived in memory, and the enable writes them where the person reads config.
-        $relyingParty = self::relyingPartyMissing($root, $manifest);
+        $relyingParty = CapabilityRelyingParty::missing($root, $manifest);
         if ($relyingParty !== null) {
             $missing[] = $relyingParty;
         }
 
         return $missing;
-    }
-
-    /**
-     * What of identity's relying party is still to declare, or null: the manifest is identity's, the app has
-     * a config/app.php to declare it in, and nothing there declares `passkey.rpId` — or it declares the id
-     * and no `passkey.origins`. The same presence rule {@see self::declareRelyingParty()} writes by, so «is
-     * it declared» has one answer.
-     *
-     * @param array<string, mixed> $manifest the package's `extra.milpa.capability`
-     *
-     * @return 'passkey.rpId'|'passkey.origins'|null
-     */
-    private static function relyingPartyMissing(string $root, array $manifest): ?string
-    {
-        if (($manifest['id'] ?? null) !== 'identity') {
-            return null;
-        }
-        $file = rtrim($root, '/') . '/config/app.php';
-        if (!is_file($file)) {
-            return null;
-        }
-        $passkey = self::loadConfig($file)['passkey'] ?? null;
-        $declared = \is_array($passkey) ? ($passkey['rpId'] ?? null) : null;
-        if (!\is_string($declared) || $declared === '') {
-            return 'passkey.rpId';
-        }
-
-        return ($passkey['origins'] ?? null) === null ? 'passkey.origins' : null;
-    }
-
-    /**
-     * Whether requirements wired by this act include the door: a relying party or the passkey plugin written.
-     *
-     * @param list<array<string, mixed>> $wired
-     */
-    private static function wiresTheDoor(array $wired): bool
-    {
-        foreach ($wired as $entry) {
-            if (($entry['relying_party']['written'] ?? false) === true
-                || \in_array(PasskeyPlugin::class, (array) ($entry['plugins_declared'] ?? []), true)) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**
@@ -751,44 +527,8 @@ final class Capabilities
     }
 
     /**
-     * The operation providers a capability's manifest declares.
-     *
-     * @param array<string, mixed> $manifest
-     *
-     * @return list<string>
-     */
-    private static function providersFor(array $manifest): array
-    {
-        return array_values(array_filter(
-            (array) ($manifest['operations'] ?? []),
-            static fn ($c): bool => \is_string($c) && trim($c, " \\") !== '',
-        ));
-    }
-
-    /**
-     * The plugins enabling a capability declares — the SAME list the fresh-install path writes, so
-     * enabling something already installed and enabling it the first time end in the same app.
-     *
-     * @param array<string, mixed> $manifest
-     *
-     * @return list<string>
-     */
-    private static function pluginsFor(array $manifest): array
-    {
-        $id = \is_string($manifest['id'] ?? null) ? $manifest['id'] : '';
-
-        return array_values(array_unique([
-            ...self::pluginsUnlockedBy($id),
-            ...self::pluginsDeclaredBy($manifest)['plugins'],
-        ]));
-    }
-
-    /**
      * Declare a third-party capability's operation providers in `config/operations.php`, so its
-     * operations project after install. The app DECLARES what it runs (a versioned decision written
-     * into config), it does NOT scan the vendor directory — the same law `config/plugins.php` lives
-     * under (ADR-0044): what runs in an app is a decision that shows in a diff, not the result of a
-     * scan. Idempotent — a provider already declared is left alone.
+     * operations project after install. Idempotent — a provider already declared is left alone.
      *
      * @param list<string> $classes the CommandProvider class-strings the capability names
      *
@@ -796,112 +536,7 @@ final class Capabilities
      */
     public static function registerOperations(string $root, array $classes): array
     {
-        $file = rtrim($root, '/') . '/config/operations.php';
-        if (!is_file($file)) {
-            return [];
-        }
-
-        $src = (string) file_get_contents($file);
-        $escritas = [];
-        foreach ($classes as $clase) {
-            $clase = trim((string) $clase, " \\");
-            if ($clase === '' || self::names($src, $clase)) {
-                continue;
-            }
-            $pos = strrpos($src, '];');
-            if ($pos === false) {
-                continue;
-            }
-            $src = substr($src, 0, $pos) . '    \\' . $clase . "::class,\n" . substr($src, $pos);
-            $escritas[] = $clase;
-        }
-
-        if ($escritas !== []) {
-            file_put_contents($file, $src);
-        }
-
-        return $escritas;
-    }
-
-    /**
-     * Run the writers of `config/*.php` only if the house boots with what they would write (greenhouse decisions/0515).
-     *
-     * The writers are rehearsed on a scratch copy of the three lists they touch — `config/operations.php`,
-     * `config/plugins.php`, `config/app.php` — and the bytes they leave are what the witness boots a copy of the
-     * house with. Nothing changing asks nothing. Without a witness the writers run as they always did.
-     *
-     * @template T of array<mixed>
-     *
-     * @param callable(string): T $declare the writers, given the root they write under
-     *
-     * @return array{0: T|array{}, 1: array{refused: ?string, said: array<string, mixed>}}
-     */
-    private static function declareIfItBoots(string $root, callable $declare, ?BootWitnessInterface $witness): array
-    {
-        // What lands on the LIVE house is recorded in the declaration ledger (decisions/0520); the rehearsal's copy
-        // is not the house, and records nothing.
-        $live = static fn (): array => DeclarationLedger::around($root, static fn (): array => $declare($root));
-        if ($witness === null) {
-            return [$live(), ['refused' => null, 'said' => []]];
-        }
-        $lists = DeclarationLedger::LISTS;
-        $scratch = sys_get_temp_dir() . '/milpa-declare-' . bin2hex(random_bytes(6));
-        mkdir($scratch . '/config', 0o777, true);
-        $writes = [];
-        try {
-            foreach ($lists as $list) {
-                if (is_file($root . '/' . $list)) {
-                    copy($root . '/' . $list, $scratch . '/' . $list);
-                }
-            }
-            $declare($scratch);
-            foreach ($lists as $list) {
-                $after = is_file($scratch . '/' . $list) ? (string) file_get_contents($scratch . '/' . $list) : null;
-                if ($after !== null && $after !== (is_file($root . '/' . $list) ? file_get_contents($root . '/' . $list) : null)) {
-                    $writes[$list] = $after;
-                }
-            }
-        } finally {
-            foreach ($lists as $list) {
-                @unlink($scratch . '/' . $list);
-            }
-            @rmdir($scratch . '/config');
-            @rmdir($scratch);
-        }
-        if ($writes === []) {
-            return [$live(), ['refused' => null, 'said' => []]];
-        }
-        $report = [];
-        $boot = $witness->writeIfItBoots($writes, static function () use (&$report, $live): void {
-            $report = $live();
-        });
-
-        return [$report, $boot];
-    }
-
-    /**
-     * Teaches the running autoloader the classes composer just installed under `$vendor`.
-     *
-     * The loader that booted this process keeps the maps it was born with; a fresh `ClassLoader` over the
-     * rewritten `autoload_psr4.php` and `autoload_classmap.php` is prepended so what arrived resolves NOW,
-     * not in the next process. Nothing to teach when the maps are absent.
-     */
-    private static function teachTheRunningLoader(string $vendor): void
-    {
-        if (! class_exists(\Composer\Autoload\ClassLoader::class)) {
-            return;
-        }
-        $psr4 = is_file($vendor . '/composer/autoload_psr4.php') ? require $vendor . '/composer/autoload_psr4.php' : [];
-        $classMap = is_file($vendor . '/composer/autoload_classmap.php') ? require $vendor . '/composer/autoload_classmap.php' : [];
-        if (! \is_array($psr4) || ! \is_array($classMap) || ($psr4 === [] && $classMap === [])) {
-            return;
-        }
-        $loader = new \Composer\Autoload\ClassLoader($vendor);
-        foreach ($psr4 as $prefix => $paths) {
-            $loader->setPsr4((string) $prefix, $paths);
-        }
-        $loader->addClassMap($classMap);
-        $loader->register(true);
+        return self::registerInConfigList($root, 'config/operations.php', $classes);
     }
 
     /**
@@ -914,14 +549,27 @@ final class Capabilities
      */
     public static function registerPlugins(string $root, array $classes): array
     {
-        $file = rtrim($root, '/') . '/config/plugins.php';
+        return self::registerInConfigList($root, 'config/plugins.php', $classes);
+    }
+
+    /**
+     * Idempotently appends `::class` entries into a `config/*.php` array file.
+     *
+     * @param list<string> $classes
+     *
+     * @return list<string>
+     */
+    private static function registerInConfigList(string $root, string $relativeFile, array $classes): array
+    {
+        $file = rtrim($root, '/') . '/' . $relativeFile;
         if (!is_file($file)) {
             return [];
         }
+
         $src = (string) file_get_contents($file);
         $written = [];
         foreach ($classes as $class) {
-            $class = trim($class, " \\");
+            $class = trim((string) $class, " \\");
             if ($class === '' || self::names($src, $class)) {
                 continue;
             }
@@ -947,284 +595,29 @@ final class Capabilities
      */
     public static function requiredCapabilities(string $package, ?string $vendor = null): array
     {
-        $vendor ??= self::raizDeLaApp() . '/vendor';
-        $archivo = $vendor . '/composer/installed.json';
-        $json = is_file($archivo) ? json_decode((string) file_get_contents($archivo), true) : null;
-        $requires = [];
-        foreach (\is_array($json) && \is_array($json['packages'] ?? null) ? $json['packages'] : [] as $paquete) {
-            if (\is_array($paquete) && \is_string($paquete['name'] ?? null)) {
-                $requires[$paquete['name']] = array_keys(\is_array($paquete['require'] ?? null) ? $paquete['require'] : []);
-            }
-        }
-        $manifests = self::declaredBy($vendor);
-        $seen = [$package => true];
-        $queue = $requires[$package] ?? [];
-        $found = [];
-        while ($queue !== []) {
-            $next = (string) array_shift($queue);
-            if (isset($seen[$next]) || !isset($requires[$next])) {
-                continue;
-            }
-            $seen[$next] = true;
-            if (isset($manifests[$next])) {
-                $found[$next] = $manifests[$next];
-            }
-            array_push($queue, ...$requires[$next]);
-        }
-        ksort($found);
-
-        return $found;
+        return CapabilityRequirementPlanner::requiredCapabilities($package, $vendor ?? self::raizDeLaApp() . '/vendor');
     }
 
     /**
-     * Which of what `$package` requires — installed and never declared — this act wires, and which it must not
-     * (greenhouse decisions/0520, Rod 2026-09-29). `enable admin` on a house where `milpa/auth` landed by composer
-     * used to wire the panel and leave the door it requires unwired: the invitation the act printed answered 404.
-     *
-     * A requirement is wired whole or not at all — half a door is worse than none — and only when the house can
-     * tell: none of its plugins is switched off in `storage/plugins.json` (an explicit disable), and every config
-     * file it would write is accounted for by {@see DeclarationLedger} (so an absent class was never declared, not
-     * removed). When it cannot tell, it does not wire, and says why. Judged on the LIVE root, never on a rehearsal.
-     *
-     * @param list<string> $skip packages this act wires on its own
-     *
-     * @return array{wire: list<array{package: string, manifest: array<string, mixed>, pending: list<string>}>, not_wired: list<array{package: string, pending: list<string>, why: string}>}
-     */
-    private static function planRequirements(string $root, ?string $vendor, string $package, array $skip): array
-    {
-        $wire = [];
-        $notWired = [];
-        foreach (self::requiredCapabilities($package, $vendor) as $required => $manifest) {
-            if (\in_array($required, $skip, true)) {
-                continue;
-            }
-            $pending = self::unwired($root, $manifest);
-            if ($pending === []) {
-                continue;
-            }
-            $why = self::whyNotWire($root, $manifest, $pending);
-            if ($why !== null) {
-                $notWired[] = ['package' => $required, 'pending' => $pending, 'why' => $why];
-
-                continue;
-            }
-            $wire[] = ['package' => $required, 'manifest' => $manifest, 'pending' => $pending];
-        }
-
-        return ['wire' => $wire, 'not_wired' => $notWired];
-    }
-
-    /**
-     * Writes the requirements {@see self::planRequirements()} decided to wire, under `$at` — the rehearsal's copy or
-     * the house itself — with the same writers a fresh enable uses.
-     *
-     * @param list<array{package: string, manifest: array<string, mixed>, pending: list<string>}> $wire
-     *
-     * @return list<array<string, mixed>>
-     */
-    private static function applyRequirements(string $at, array $wire): array
-    {
-        $wired = [];
-        foreach ($wire as $requirement) {
-            $entry = [
-                'package' => $requirement['package'],
-                'registered' => self::registerOperations($at, self::providersFor($requirement['manifest'])),
-                'plugins_declared' => self::registerPlugins($at, self::pluginsFor($requirement['manifest'])),
-            ];
-            if (array_intersect(['passkey.rpId', 'passkey.origins'], $requirement['pending']) !== []) {
-                $entry['relying_party'] = self::declareRelyingParty($at);
-            }
-            $wired[] = $entry;
-        }
-
-        return $wired;
-    }
-
-    /**
-     * Why a requirement must NOT be wired, or null when the house can tell it was never declared.
-     *
-     * @param array<string, mixed> $manifest
-     * @param list<string>         $pending  what {@see self::unwired()} found missing
-     */
-    private static function whyNotWire(string $root, array $manifest, array $pending): ?string
-    {
-        foreach (self::pluginsFor($manifest) as $class) {
-            $name = self::pluginName($class);
-            $record = $name === null ? null : self::registryRecord($root, $name);
-            if ($record === false) {
-                return 'storage/plugins.json could not be read, so an explicit disable cannot be ruled out';
-            }
-            if ($record !== null && ($record['enabled'] ?? true) === false) {
-                return "explicitly disabled: plugin «{$name}» is off in storage/plugins.json";
-            }
-        }
-        $providers = self::providersFor($manifest);
-        foreach ($pending as $item) {
-            $file = str_starts_with($item, 'passkey.') ? 'config/app.php'
-                : (\in_array($item, $providers, true) ? 'config/operations.php' : 'config/plugins.php');
-            if (!DeclarationLedger::accounted($root, $file)) {
-                return "cannot tell never-declared from removed: {$file} was edited outside the house's declaration writers";
-            }
-        }
-
-        return null;
-    }
-
-    /** A plugin's registry name — its `#[PluginMetadata(name:)]` — or null when the class cannot be read. */
-    private static function pluginName(string $class): ?string
-    {
-        if (!class_exists($class)) {
-            return null;
-        }
-        foreach ((new \ReflectionClass($class))->getAttributes(PluginMetadata::class) as $attribute) {
-            $name = $attribute->newInstance()->name;
-
-            return $name !== '' ? $name : null;
-        }
-
-        return null;
-    }
-
-    /**
-     * The plugin registry's record for `$name`: null when it has none, false when the registry cannot be read.
-     *
-     * @return array<string, mixed>|false|null
-     */
-    private static function registryRecord(string $root, string $name): array|false|null
-    {
-        $file = rtrim($root, '/') . '/storage/plugins.json';
-        if (!is_file($file)) {
-            return null;
-        }
-        $data = json_decode((string) file_get_contents($file), true);
-        if (!\is_array($data)) {
-            return false;
-        }
-        foreach (\is_array($data['plugins'] ?? null) ? $data['plugins'] : [] as $row) {
-            if (\is_array($row) && ($row['name'] ?? null) === $name) {
-                return $row;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * The origins a relying party gets when the house declares them: `localhost` gets the origin `php bin/coa
-     * serve` answers on, `http://localhost:8000`; any other id gets `https://<id>`.
-     *
-     * ONE RULE (greenhouse decisions/0533): {@see self::declareRelyingParty()} writes by it, and the passkey
-     * door holds a house that declared its id without origins — every house `capabilities:enable identity`
-     * made before 0.201 — to exactly these, in memory, until they are written. Derived from the DECLARED id,
-     * never from a request.
+     * The origins a relying party gets when the house declares them (`http://localhost:8000` for localhost,
+     * `https://<id>` otherwise).
      *
      * @return list<string>
      */
     public static function originsFor(string $rpId): array
     {
-        return [$rpId === 'localhost' ? 'http://localhost:8000' : 'https://' . $rpId];
+        return CapabilityRelyingParty::originsFor($rpId);
     }
 
     /**
-     * Declares `passkey.rpId` — and the `passkey.origins` it is held to — in `config/app.php` when nothing
-     * declares it yet, and VERIFIES the
-     * declaration by loading the file back: a write that did not land is reverted and reported, not
-     * assumed. The value is written where the human edits config, with the lines that say who wrote it
-     * and why — a declaration on disk, not a default in code.
-     *
-     * The origins go with the id because milpa/auth 0.11 checks every ceremony's origin
-     * ({@see self::originsFor()}). A house that declares the id WITHOUT origins — what this writer wrote
-     * before 0.201 — gets them completed in place, right after its `'rpId' => '…'`, and nothing else in the
-     * file changes; an id the writer cannot find as a literal is left alone and the answer says what to write.
+     * Declares `passkey.rpId` and `passkey.origins` in `config/app.php` when absent and verifies the
+     * declaration loads back cleanly (greenhouse decisions/0533).
      *
      * @return array{rpId: string, written: bool, file: string, origins?: list<string>, error?: string}|null `null` when the app has no config/app.php
      */
     public static function declareRelyingParty(string $root, string $rpId = 'localhost'): ?array
     {
-        $file = rtrim($root, '/') . '/config/app.php';
-        if (!is_file($file)) {
-            return null;
-        }
-        $current = self::loadConfig($file);
-        $declared = $current['passkey']['rpId'] ?? null;
-        if (\is_string($declared) && $declared !== '') {
-            return ($current['passkey']['origins'] ?? null) === null
-                ? self::completeOrigins($file, $current, $declared)
-                : ['rpId' => $declared, 'written' => false, 'file' => 'config/app.php'];
-        }
-        $src = (string) file_get_contents($file);
-        $pos = strrpos($src, '];');
-        if ($pos === false) {
-            return ['rpId' => '', 'written' => false, 'file' => 'config/app.php', 'error' => 'config/app.php does not end with the returned array; declare passkey.rpId by hand'];
-        }
-        $origins = self::originsFor($rpId);
-        $block = "\n    // Declared by `capabilities:enable identity`: the relying-party id passkey assertions bind to, and\n"
-            . "    // the exact origins a ceremony may come from. They must equal what the browser's address bar shows\n"
-            . "    // (`php bin/coa serve` answers at http://localhost:8000). Change both to your domain before enrolling\n"
-            . "    // anyone there.\n"
-            . "    'passkey' => ['rpId' => " . var_export($rpId, true) . ", 'origins' => [" . var_export($origins[0], true) . "]],\n";
-        file_put_contents($file, substr($src, 0, $pos) . $block . substr($src, $pos));
-
-        $after = self::loadConfig($file);
-        if (($after['passkey']['rpId'] ?? null) !== $rpId || ($after['passkey']['origins'] ?? null) !== $origins) {
-            file_put_contents($file, $src);
-
-            return ['rpId' => '', 'written' => false, 'file' => 'config/app.php', 'error' => 'the declaration did not load back from config/app.php, so it was reverted; declare passkey.rpId by hand'];
-        }
-
-        return ['rpId' => $rpId, 'written' => true, 'file' => 'config/app.php'];
-    }
-
-    /**
-     * Writes `'origins' => [...]` right after the one `'rpId' => '<id>'` literal of config/app.php, and keeps
-     * it only if the file loads back as exactly what it was plus those origins.
-     *
-     * @param array<string, mixed> $before config/app.php as it loads now
-     *
-     * @return array{rpId: string, written: bool, file: string, origins?: list<string>, error?: string}
-     */
-    private static function completeOrigins(string $file, array $before, string $rpId): array
-    {
-        $origins = self::originsFor($rpId);
-        $line = "'origins' => [" . implode(', ', array_map(static fn (string $o): string => var_export($o, true), $origins)) . ']';
-        $cannot = ['rpId' => $rpId, 'written' => false, 'file' => 'config/app.php',
-            'error' => "passkey.origins could not be written beside passkey.rpId in config/app.php; add it by hand: {$line}"];
-
-        $src = (string) file_get_contents($file);
-        $literal = '/([\'"])rpId\1\s*=>\s*' . preg_quote(var_export($rpId, true), '/') . '/';
-        if (preg_match_all($literal, $src, $found, \PREG_OFFSET_CAPTURE) !== 1) {
-            return $cannot;
-        }
-        $at = $found[0][0][1] + \strlen($found[0][0][0]);
-        file_put_contents($file, substr($src, 0, $at) . ', ' . $line . substr($src, $at));
-
-        $expected = $before;
-        $expected['passkey'] = [];
-        foreach ((array) $before['passkey'] as $key => $value) {
-            $expected['passkey'][$key] = $value;
-            if ($key === 'rpId') {
-                $expected['passkey']['origins'] = $origins;
-            }
-        }
-        if (self::loadConfig($file) !== $expected) {
-            file_put_contents($file, $src);
-
-            return $cannot;
-        }
-
-        return ['rpId' => $rpId, 'written' => true, 'file' => 'config/app.php', 'origins' => $origins];
-    }
-
-    /** @return array<string, mixed> */
-    private static function loadConfig(string $file): array
-    {
-        try {
-            $loaded = (static fn (): mixed => include $file)();
-        } catch (\Throwable) {
-            return [];
-        }
-
-        return \is_array($loaded) ? $loaded : [];
+        return CapabilityRelyingParty::declare($root, $rpId);
     }
 
     /**
@@ -1538,12 +931,12 @@ final class Capabilities
             // WHAT IT REQUIRES, installed and never declared, is wired with it (decisions/0520): `enable admin` on a
             // house whose `milpa/auth` landed by composer opens the door the panel's invitation points at. Judged
             // ONCE, on the live house, before the rehearsal: the scratch copy has no history to judge by.
-            $requirements = self::planRequirements($root, $vendor, (string) $puesta['package'], []);
-            [$wrote, $boot] = self::declareIfItBoots($root, static fn (string $at): array => [
-                self::registerOperations($at, self::providersFor($manifest)),
-                self::registerPlugins($at, self::pluginsFor($manifest)),
-                self::relyingPartyMissing($at, $manifest) !== null ? self::declareRelyingParty($at) : null,
-                self::applyRequirements($at, $requirements['wire']),
+            $requirements = CapabilityRequirementPlanner::planRequirements($root, $vendor, (string) $puesta['package'], []);
+            [$wrote, $boot] = CapabilityRequirementPlanner::declareIfItBoots($root, static fn (string $at): array => [
+                self::registerOperations($at, CapabilityRequirementPlanner::providersFor($manifest)),
+                self::registerPlugins($at, CapabilityRequirementPlanner::pluginsFor($manifest)),
+                CapabilityRelyingParty::missing($at, $manifest) !== null ? self::declareRelyingParty($at) : null,
+                CapabilityRequirementPlanner::applyRequirements($at, $requirements['wire']),
             ], $witness);
             if ($boot['refused'] !== null) {
                 return ['ok' => false, 'capability' => $puesta['package'], 'error' => $boot['refused']] + $boot['said']
@@ -1551,7 +944,7 @@ final class Capabilities
             }
             [$registered, $pluginsDeclared, $relyingParty, $requiredWired] = $wrote + [[], [], null, []];
             $phpstanWired = self::registerPhpstanExtensions($root, self::phpstanExtensionsFor((string) $puesta['package'], $manifest));
-            $doorWired = $relyingParty !== null || self::wiresTheDoor($requiredWired);
+            $doorWired = $relyingParty !== null || CapabilityRelyingParty::wiresTheDoor($requiredWired);
             if ($registered === [] && $pluginsDeclared === [] && $relyingParty === null && $requiredWired === [] && $phpstanWired === []) {
                 $done = ['ok' => true, 'capability' => $puesta['package'], 'hint' => 'already installed and declared — nothing to do'];
 
@@ -1606,20 +999,14 @@ final class Capabilities
             ];
         }
 
-        // DOS COMANDOS, PORQUE SON DOS COSAS (greenhouse decisions/0241).
-        //
-        // El catálogo ofrece lo que un HUMANO O UN AGENTE debe teclear: la puerta gobernada. Lo que
-        // esta operación EJECUTA es el `composer require` que trae el paquete. Eran la misma cadena, y
-        // al volver gobernada la del catálogo esta línea se volvió recursiva —`capabilities:enable`
-        // ejecutándose a sí misma— hasta que la suite lo cazó. Se arma aquí, del nombre del paquete
-        // que ya se resolvió, en vez de heredarse de una entrada que existe para mostrarse.
-        $comando = 'composer require '
-            . (self::isDevOnly((string) $objetivo['package'], $index) ? '--dev ' : '')
-            . (string) $objetivo['package'];
+        $isDevOnly = self::isDevOnly((string) $objetivo['package'], $index);
+        $resolvedRoot = $root ?? self::raizDeLaApp();
+        $alreadyLocked = CapabilityInstallPolicy::alreadyLockedDevResponse($resolvedRoot, (string) $objetivo['package'], $isDevOnly);
+        if ($alreadyLocked !== null) {
+            return $alreadyLocked;
+        }
 
-        // DRY-RUN SALE AQUÍ y no en la operación, para que la línea que se enseña sea LA MISMA que se
-        // ejecutaría. Armarla aparte permitiría que el texto dijera una cosa y el código hiciera otra,
-        // y quien autoriza estaría consintiendo la versión escrita.
+        $comando = 'composer require ' . ($isDevOnly ? '--dev ' : '') . (string) $objetivo['package'];
         if ($dryRun) {
             return [
                 'ok' => true,
@@ -1630,100 +1017,29 @@ final class Capabilities
             ];
         }
 
-        // WHAT WAS HERE BEFORE, so what arrives WITH the capability can be told apart from it below.
         $antes = array_keys(self::declaredBy($vendor));
-
-        // COMPOSER BOOTS A STAGE BEFORE IT LANDS (greenhouse decisions/0527). The house's own witness runs the
-        // `require` on a staged copy — `vendor/` a copy of its own — boots it, and swaps it in only if it booted:
-        // a package whose autoloaded files kill every boot, or a require that moves a dependency the house cannot
-        // boot with, is refused with the live `vendor/` untouched. A witness that is not the house's (a test's)
-        // has no stage, and the runner runs where it always did.
-        $composed = ['said' => []];
-        if ($witness instanceof HouseBootWitness) {
-            $composed = $witness->composeIfItBoots($comando, $runner === null ? null : static fn (string $cmd, string $cwd): array => $runner($cmd, $cwd));
-            if ($composed['refused'] !== null) {
-                return [
-                    'ok' => false,
-                    'capability' => $objetivo['package'],
-                    'command' => $comando,
-                    'error' => $composed['refused'],
-                    'installed' => false,
-                    // A refusal for want of confinement booted nothing: say so, and say who accepts that boot and where
-                    // (decisions/0627; C11 review of 0627, L-1; decisions/0630).
-                    'hint' => \array_key_exists('unconfined_accepted', $composed['said']) && $composed['said']['unconfined_accepted'] === null
-                        ? 'this machine cannot confine (no bwrap), so nothing was installed. Enable it where bwrap can confine; or a person '
-                            . 'accepts the unconfined boot by name, on the console: `' . self::cli() . 'capabilities:enable '
-                            . (string) $objetivo['package'] . ' --sign --accept-unconfined="<the risk you accept>"`. No operation carries '
-                            . 'that acceptance in its input.'
-                        : (\array_key_exists('house_boots', $composed['said'])
-                            ? 'the house does not boot with what composer would install, so nothing was installed: '
-                                . 'the house boots as before. Fix the package, or require a version that boots.'
-                            : 'nothing was installed, and the house is as it was.'),
-                ] + $composed['said'];
-            }
-            [$codigo, $salida] = [$composed['code'], $composed['output']];
-        } else {
-            if ($runner === null) {
-                $raiz = self::raizDeLaApp();
-                $runner = static function (string $cmd) use ($raiz): array {
-                    $salida = [];
-                    $codigo = 1;
-                    exec('cd ' . ShellArgument::quote($raiz) . ' && ' . $cmd . ' --no-interaction 2>&1', $salida, $codigo);
-
-                    return [$codigo, $salida];
-                };
-            }
-            [$codigo, $salida] = $runner($comando);
+        $manifestSnapshot = CapabilityInstallPolicy::snapshotManifests($resolvedRoot);
+        $preserveNoDev = !$isDevOnly && CapabilityInstallPolicy::isProductionOnlyVendor($vendor ?? $resolvedRoot . '/vendor');
+        $composed = CapabilityInstallPolicy::runComposer((string) $objetivo['package'], $comando, $resolvedRoot, $preserveNoDev, $runner, $witness);
+        if ($composed['failed'] !== null) {
+            return $composed['failed'];
         }
+        $salida = $composed['output'];
 
-        if ($codigo !== 0) {
-            return [
-                'ok' => false,
-                'capability' => $objetivo['package'],
-                'command' => $comando,
-                // THE REAL OUTPUT, not a summary. Composer refuses for reasons only it knows — a
-                // version conflict, no network, a locked platform — and hiding them turns a fixable
-                // problem into "it did not work".
-                'error' => implode("\n", \array_slice($salida, -12)),
-            ] + $composed['said'];
-        }
-
-        // UN CERO DE COMPOSER NO ES LA PRUEBA DE QUE LA CAPACIDAD LLEGÓ.
-        //
-        // El código de salida es una afirmación del subproceso **sobre sí mismo**: dice que composer
-        // terminó, no que esta app pueda algo nuevo. Los dos casos se separan porque se dan en la
-        // vida real — un `require` que resuelve a una versión sin la declaración, un paquete que la
-        // trae mal formada, un «Nothing to install or update» sobre un nombre que no existía.
-        //
-        // Sin esta comprobación el resultado sería `ok: true` con `unlocked: []`, y un campo que
-        // siempre puede venir vacío es la clase de defecto que este repositorio lleva una semana
-        // cazando: algo declarado que nunca aterriza. La capacidad se comprueba donde existe —el
-        // disco— releyendo lo que el paquete declara de sí mismo.
-        // LO QUE COMPOSER ESCRIBIÓ CLAVA LA CASA, y hay que corregirlo aquí porque aquí se causó.
-        //
-        // `composer require milpa/data` graba `^0.3.1`, que en un paquete 0.x significa
-        // `>=0.3.1 <0.4.0`: un techo de MINOR. Esta familia corta minors constantemente —`live-web`
-        // pasó de 0.19 a 0.23 en un día— así que instalar una capacidad dejaba a la casa fuera de
-        // todos sus minors siguientes, en silencio y sin que nada fallara: composer simplemente ya no
-        // ofrece la combinación (greenhouse decisions/0252).
         $ensanchado = self::widenFirstPartyPin((string) $objetivo['package'], $root);
-
         $llego = self::unlocksOf((string) $objetivo['package'], $vendorAfter);
         $delivered0 = self::declaredBy($vendorAfter)[(string) $objetivo['package']] ?? null;
         if ($delivered0 === null) {
-            return [
-                'ok' => false,
-                'capability' => $objetivo['package'],
-                'command' => $comando,
-                'error' => sprintf(
-                    'el comando terminó bien pero la capacidad «%s» no apareció: el paquete no está '
-                    . 'declarando su capacidad en este vendor.',
-                    (string) $objetivo['package'],
-                ),
-                // La salida real, por lo mismo que en el fallo de arriba: composer sabe por qué.
-                'output' => implode("\n", \array_slice($salida, -12)),
-                'hint' => 'corre el comando a mano para ver qué resolvió',
-            ];
+            return CapabilityInstallPolicy::resolveUndelivered(
+                $resolvedRoot,
+                (string) $objetivo['package'],
+                $comando,
+                $isDevOnly,
+                $ensanchado,
+                $manifestSnapshot,
+                $composed['said'],
+                $salida,
+            );
         }
 
         // The capability's operations must be DECLARED to project — composer landed the code, but a
@@ -1733,29 +1049,15 @@ final class Capabilities
         // its misses) for the life of the process, so a provider installed a moment ago would stay
         // «class not found» for the very sequence that installed it — and its next step UNJUDGEABLE
         // (greenhouse decisions/0226, measured on cattle). A fresh loader over the new maps, prepended.
-        self::teachTheRunningLoader($vendorAfter ?? self::raizDeLaApp() . '/vendor');
+        CapabilityComposerManifest::teachTheRunningLoader($vendorAfter ?? self::raizDeLaApp() . '/vendor');
         $root ??= self::raizDeLaApp();
         $deliveredId = \is_string($delivered0['id'] ?? null) ? $delivered0['id'] : '';
         $announced = self::pluginsDeclaredBy($delivered0);
-        // WHAT IS DECLARED BOOTS FIRST (greenhouse decisions/0515). Composer has landed the code; the lines
-        // below name it in the lists the kernel boots from. They are written to a scratch `config/` first,
-        // the house is booted with them in a copy, and they land only if it booted — a package whose plugin
-        // does not compile stays installed and undeclared, and the house keeps booting.
-        // What it requires that was ALREADY installed, and never declared, is wired too (decisions/0520) — judged once,
-        // on the live house; what arrives by this act is `arrived_with_it`'s, not a requirement's.
         $arriving = array_values(array_diff(array_keys(self::declaredBy($vendorAfter)), $antes, [(string) $objetivo['package']]));
-        $requirements = self::planRequirements($root, $vendorAfter, (string) $objetivo['package'], $arriving);
-        [$wrote, $boot] = self::declareIfItBoots($root, static function (string $at) use ($delivered0, $deliveredId, $objetivo, $antes, $vendorAfter, $requirements): array {
-            $registered = self::registerOperations($at, self::providersFor($delivered0));
-            // THE DOOR, DECLARED: a capability that brings one of this package's plugins gets it named in
-            // config/plugins.php, and identity gets its relying party declared — the enable that leaves the
-            // human three hand edits away from the door has not enabled anything (decisions/0216, F6).
-            $pluginsDeclared = self::registerPlugins($at, self::pluginsFor($delivered0));
-            // WHAT ARRIVED WITH IT IS WIRED LIKE WHAT WAS ASKED FOR (greenhouse decisions/0498). A capability
-            // that another one requires lands by composer's hand, and «installed is not wired» (evidence/0993)
-            // held for it too: `milpa/admin` requires `milpa/auth`, and the panel arrived with a door nobody
-            // declared. Each capability that is new in this vendor gets the same two writers and, for the door,
-            // its relying party — and the result names it.
+        $requirements = CapabilityRequirementPlanner::planRequirements($root, $vendorAfter, (string) $objetivo['package'], $arriving);
+        [$wrote, $boot] = CapabilityRequirementPlanner::declareIfItBoots($root, static function (string $at) use ($delivered0, $deliveredId, $objetivo, $antes, $vendorAfter, $requirements): array {
+            $registered = self::registerOperations($at, CapabilityRequirementPlanner::providersFor($delivered0));
+            $pluginsDeclared = self::registerPlugins($at, CapabilityRequirementPlanner::pluginsFor($delivered0));
             $arrived = [];
             $identityArrived = false;
             foreach (self::declaredBy($vendorAfter) as $package => $manifest) {
@@ -1764,13 +1066,13 @@ final class Capabilities
                 }
                 $arrived[] = [
                     'package' => $package,
-                    'registered' => self::registerOperations($at, self::providersFor($manifest)),
-                    'plugins_declared' => self::registerPlugins($at, self::pluginsFor($manifest)),
+                    'registered' => self::registerOperations($at, CapabilityRequirementPlanner::providersFor($manifest)),
+                    'plugins_declared' => self::registerPlugins($at, CapabilityRequirementPlanner::pluginsFor($manifest)),
                 ];
                 $identityArrived = $identityArrived || ($manifest['id'] ?? null) === 'identity';
             }
             $relyingParty = $deliveredId === 'identity' || $identityArrived ? self::declareRelyingParty($at) : null;
-            $requiredWired = self::applyRequirements($at, $requirements['wire']);
+            $requiredWired = CapabilityRequirementPlanner::applyRequirements($at, $requirements['wire']);
 
             return [$registered, $pluginsDeclared, $arrived, $identityArrived, $relyingParty, $requiredWired];
         }, $witness);
@@ -1787,7 +1089,7 @@ final class Capabilities
         }
         [$registered, $pluginsDeclared, $arrived, $identityArrived, $relyingParty, $requiredWired] = $wrote + [[], [], [], false, null, []];
         $phpstanWired = self::registerPhpstanExtensions($root, self::phpstanExtensionsFor((string) $objetivo['package'], $delivered0));
-        $doorWired = $deliveredId === 'identity' || $identityArrived || self::wiresTheDoor($requiredWired);
+        $doorWired = $deliveredId === 'identity' || $identityArrived || CapabilityRelyingParty::wiresTheDoor($requiredWired);
         $okOut = [
             'ok' => true,
             'capability' => $objetivo['package'],

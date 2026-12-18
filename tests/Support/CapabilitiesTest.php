@@ -16,6 +16,8 @@ namespace Milpa\AppRuntime\Tests\Support;
 
 use Milpa\AppRuntime\Operations\CapabilityOperations;
 use Milpa\AppRuntime\Support\Capabilities;
+use Milpa\AppRuntime\Support\CapabilityComposerManifest;
+use Milpa\AppRuntime\Support\CapabilityInstallPolicy;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -824,8 +826,7 @@ final class CapabilitiesTest extends TestCase
         ];
         file_put_contents($root . '/composer.json', json_encode($manifest, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES) . "\n");
 
-        $hashMethod = new \ReflectionMethod(Capabilities::class, 'composerContentHash');
-        $beforeHash = (string) $hashMethod->invoke(null, $manifest);
+        $beforeHash = \Milpa\AppRuntime\Support\CapabilityComposerManifest::composerContentHash($manifest);
 
         $lockPayload = [
             '_readme' => ['test lock'],
@@ -850,15 +851,14 @@ final class CapabilitiesTest extends TestCase
         ];
         file_put_contents($root . '/composer.lock', json_encode($lockPayload, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES) . "\n");
 
-        $widen = new \ReflectionMethod(Capabilities::class, 'widenFirstPartyPin');
-        self::assertSame('>=0.2.0 <1.0', $widen->invoke(null, 'milpa/sql', $root));
+        self::assertSame('>=0.2.0 <1.0', \Milpa\AppRuntime\Support\CapabilityComposerManifest::widenFirstPartyPin('milpa/sql', $root));
 
         /** @var array<string, mixed> $updatedManifest */
         $updatedManifest = json_decode((string) file_get_contents($root . '/composer.json'), true, 512, \JSON_THROW_ON_ERROR);
         /** @var array<string, mixed> $updatedLock */
         $updatedLock = json_decode((string) file_get_contents($root . '/composer.lock'), true, 512, \JSON_THROW_ON_ERROR);
 
-        $expectedHash = (string) $hashMethod->invoke(null, $updatedManifest);
+        $expectedHash = \Milpa\AppRuntime\Support\CapabilityComposerManifest::composerContentHash($updatedManifest);
         self::assertNotSame($beforeHash, $expectedHash);
         self::assertSame($expectedHash, $updatedLock['content-hash']);
 
@@ -942,5 +942,216 @@ final class CapabilitiesTest extends TestCase
         self::assertSame('composer require --dev milpa/phpstan-rules', $ran);
         self::assertSame(['vendor/milpa/phpstan-rules/extension.neon'], $out['phpstan_extensions_wired'] ?? null);
         self::assertStringContainsString('vendor/milpa/phpstan-rules/extension.neon', (string) file_get_contents($root2 . '/phpstan.neon'));
+    }
+
+    /**
+     * Production `--no-dev` houses (`vendor/composer/installed.json` with `"dev": false`) are detected
+     * and propagate `COMPOSER_NO_DEV=1` into default Composer execution so enabling a production opt-in
+     * does not pull dev dependencies into `vendor/`.
+     */
+    public function testProductionOnlyVendorDetectionAndNoDevEnvPropagation(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-cap-nodev-' . bin2hex(random_bytes(4));
+        mkdir($root . '/vendor/composer', 0o775, true);
+        $this->extras[] = $root;
+
+        self::assertFalse(CapabilityInstallPolicy::isProductionOnlyVendor($root . '/vendor'));
+
+        file_put_contents($root . '/vendor/composer/installed.json', json_encode(['packages' => [], 'dev' => true]));
+        self::assertFalse(CapabilityInstallPolicy::isProductionOnlyVendor($root . '/vendor'));
+
+        file_put_contents($root . '/vendor/composer/installed.json', json_encode(['packages' => [], 'dev' => false]));
+        self::assertTrue(CapabilityInstallPolicy::isProductionOnlyVendor($root . '/vendor'));
+
+        $preserved = CapabilityInstallPolicy::runComposer(
+            'milpa/sql',
+            'php -r "echo getenv(\'COMPOSER_NO_DEV\') ?: \'unset\';" --',
+            $root,
+            true,
+            null,
+            null,
+        );
+        self::assertNull($preserved['failed']);
+        self::assertSame('1', trim(implode("\n", $preserved['output'])));
+
+        $previous = getenv('COMPOSER_NO_DEV');
+        putenv('COMPOSER_NO_DEV');
+        try {
+            $regular = CapabilityInstallPolicy::runComposer(
+                'milpa/sql',
+                'php -r "echo getenv(\'COMPOSER_NO_DEV\') ?: \'unset\';" --',
+                $root,
+                false,
+                null,
+                null,
+            );
+            self::assertNull($regular['failed']);
+            self::assertSame('unset', trim(implode("\n", $regular['output'])));
+        } finally {
+            putenv($previous === false ? 'COMPOSER_NO_DEV' : 'COMPOSER_NO_DEV=' . $previous);
+        }
+    }
+
+    /**
+     * Under `COMPOSER_NO_DEV=1`, enabling a dev-only capability (`milpa/testing`) that Composer writes to
+     * `require-dev` and locks in `composer.lock` (`packages-dev`) succeeds cleanly without installing into
+     * `vendor/`, widens its pin with synced `content-hash`, and is byte-idempotent on repeat.
+     */
+    public function testDevOnlyCapabilityUnderComposerNoDevSucceedsAndIsIdempotent(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-cap-devlock-' . bin2hex(random_bytes(4));
+        mkdir($root . '/vendor/composer', 0o775, true);
+        $this->extras[] = $root;
+
+        file_put_contents($root . '/vendor/composer/installed.json', json_encode(['packages' => [], 'dev' => false]));
+        file_put_contents($root . '/composer.json', json_encode([
+            'name' => 'demo/house',
+            'require' => ['php' => '>=8.3'],
+        ], \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES) . "\n");
+        file_put_contents($root . '/composer.lock', json_encode([
+            'content-hash' => 'initial',
+            'packages' => [],
+            'packages-dev' => [],
+        ], \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES) . "\n");
+
+        $calls = 0;
+        $runner = static function (string $cmd) use ($root, &$calls): array {
+            ++$calls;
+            $manifest = [
+                'name' => 'demo/house',
+                'require' => ['php' => '>=8.3'],
+                'require-dev' => ['milpa/testing' => '^0.2.0'],
+            ];
+            file_put_contents($root . '/composer.json', json_encode($manifest, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES) . "\n");
+            file_put_contents($root . '/composer.lock', json_encode([
+                'content-hash' => CapabilityComposerManifest::composerContentHash($manifest),
+                'packages' => [],
+                'packages-dev' => [[
+                    'name' => 'milpa/testing',
+                    'version' => 'v0.2.0',
+                    'extra' => [
+                        'milpa' => [
+                            'capability' => [
+                                'id' => 'testing',
+                                'title' => 'Testing',
+                                'unlocks' => ['test-harness'],
+                            ],
+                        ],
+                    ],
+                ]],
+            ], \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES) . "\n");
+
+            return [0, ['locked ' . $cmd]];
+        };
+
+        $previous = getenv('COMPOSER_NO_DEV');
+        putenv('COMPOSER_NO_DEV=1');
+        try {
+            $first = Capabilities::install(
+                'milpa/testing',
+                vendor: $root . '/vendor',
+                runner: $runner,
+                vendorAfter: $root . '/vendor',
+                root: $root,
+            );
+            self::assertTrue($first['ok']);
+            self::assertTrue($first['dev_only'] ?? false);
+            self::assertFalse($first['installed_in_vendor'] ?? true);
+            self::assertSame('>=0.2.0 <1.0', $first['pinned'] ?? null);
+            self::assertSame(['test-harness'], $first['unlocked'] ?? null);
+            self::assertSame(1, $calls);
+
+            $manifestBytes = (string) file_get_contents($root . '/composer.json');
+            $lockBytes = (string) file_get_contents($root . '/composer.lock');
+            /** @var array<string, mixed> $decodedManifest */
+            $decodedManifest = json_decode($manifestBytes, true, 512, \JSON_THROW_ON_ERROR);
+            /** @var array<string, mixed> $decodedLock */
+            $decodedLock = json_decode($lockBytes, true, 512, \JSON_THROW_ON_ERROR);
+            self::assertSame(
+                CapabilityComposerManifest::composerContentHash($decodedManifest),
+                $decodedLock['content-hash'],
+            );
+
+            $second = Capabilities::install(
+                'milpa/testing',
+                vendor: $root . '/vendor',
+                runner: $runner,
+                vendorAfter: $root . '/vendor',
+                root: $root,
+            );
+            self::assertTrue($second['ok']);
+            self::assertTrue($second['dev_only'] ?? false);
+            self::assertFalse($second['installed_in_vendor'] ?? true);
+            self::assertSame(1, $calls, 'repeat enable under COMPOSER_NO_DEV=1 does not re-run composer');
+            self::assertSame($manifestBytes, file_get_contents($root . '/composer.json'));
+            self::assertSame($lockBytes, file_get_contents($root . '/composer.lock'));
+        } finally {
+            putenv($previous === false ? 'COMPOSER_NO_DEV' : 'COMPOSER_NO_DEV=' . $previous);
+        }
+    }
+
+    /**
+     * When Composer exits 0 without delivering capability metadata in `vendor/`, `Capabilities::install()`
+     * refuses AND restores `composer.json` and `composer.lock` byte-for-byte.
+     */
+    public function testUndeliveredCapabilityRestoresManifestsAtomically(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-cap-rollback-' . bin2hex(random_bytes(4));
+        mkdir($root . '/vendor/composer', 0o775, true);
+        $this->extras[] = $root;
+
+        file_put_contents($root . '/vendor/composer/installed.json', json_encode(['packages' => [], 'dev' => false]));
+        $originalManifest = "{\"name\":\"demo/house\",\"require\":{\"php\":\">=8.3\"}}\n";
+        $originalLock = "{\"content-hash\":\"orig\",\"packages\":[],\"packages-dev\":[]}\n";
+        file_put_contents($root . '/composer.json', $originalManifest);
+        file_put_contents($root . '/composer.lock', $originalLock);
+
+        $out = Capabilities::install(
+            'milpa/sql',
+            vendor: $root . '/vendor',
+            runner: static function (string $cmd) use ($root): array {
+                file_put_contents($root . '/composer.json', "{\"mutated\":true}\n");
+                file_put_contents($root . '/composer.lock', "{\"mutated\":true}\n");
+
+                return [0, ['pretended ' . $cmd]];
+            },
+            vendorAfter: $root . '/vendor',
+            root: $root,
+        );
+
+        self::assertFalse($out['ok']);
+        self::assertSame($originalManifest, file_get_contents($root . '/composer.json'));
+        self::assertSame($originalLock, file_get_contents($root . '/composer.lock'));
+    }
+
+    /**
+     * Covers every refusal-hint branch, missing-manifest guard, and null-snapshot unlink in {@see CapabilityInstallPolicy}.
+     */
+    public function testInstallPolicyCoversRefusalHintsMissingFilesAndNullRestore(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-cap-policy-' . bin2hex(random_bytes(4));
+        mkdir($root, 0o775, true);
+        $this->extras[] = $root;
+
+        self::assertNull(CapabilityInstallPolicy::lockedDevCapability($root, 'milpa/testing'));
+        file_put_contents($root . '/composer.json', json_encode(['require-dev' => ['milpa/testing' => '^0.1']]));
+        self::assertNull(CapabilityInstallPolicy::lockedDevCapability($root, 'milpa/testing'));
+        file_put_contents($root . '/composer.lock', json_encode(['packages-dev' => [['name' => 'other/pkg']]]));
+        self::assertNull(CapabilityInstallPolicy::lockedDevCapability($root, 'milpa/testing'));
+
+        $snap = CapabilityInstallPolicy::snapshotManifests($root . '/fresh');
+        mkdir($root . '/fresh', 0o775, true);
+        file_put_contents($root . '/fresh/composer.json', '{}');
+        CapabilityInstallPolicy::restoreManifests($root . '/fresh', $snap);
+        self::assertFileDoesNotExist($root . '/fresh/composer.json');
+
+        $unconfined = CapabilityInstallPolicy::composerRefusalResponse('milpa/sql', 'composer require milpa/sql', 'no bwrap', ['unconfined_accepted' => null]);
+        self::assertStringContainsString('--accept-unconfined', (string) $unconfined['hint']);
+
+        $noBoot = CapabilityInstallPolicy::composerRefusalResponse('milpa/sql', 'composer require milpa/sql', 'boom', ['house_boots' => true]);
+        self::assertStringContainsString('does not boot', (string) $noBoot['hint']);
+
+        $generic = CapabilityInstallPolicy::composerRefusalResponse('milpa/sql', 'composer require milpa/sql', 'refused', []);
+        self::assertStringContainsString('nothing was installed', (string) $generic['hint']);
     }
 }

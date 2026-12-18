@@ -108,6 +108,45 @@ final class ScreenStore
     }
 
     /**
+     * Returns the word reference (`name`, `version`, and optional `inputs`) recorded when `$name` was
+     * declared from a house word, or null when the screen was declared directly from a primitive.
+     *
+     * @return array{name: string, version: int, inputs?: array<string, mixed>}|null
+     */
+    public function wordBinding(string $name): ?array
+    {
+        $all = $this->all();
+        if (!isset($all[$name]) || !\is_array($all[$name])) {
+            return null;
+        }
+
+        return self::extractWordBinding($all[$name]);
+    }
+
+    /**
+     * @param array<array-key, mixed> $entry
+     *
+     * @return array{name: string, version: int, inputs?: array<string, mixed>}|null
+     */
+    private static function extractWordBinding(array $entry): ?array
+    {
+        if (!isset($entry['word']) || !\is_array($entry['word'])) {
+            return null;
+        }
+        $word = $entry['word'];
+        if (!isset($word['name'], $word['version']) || !\is_string($word['name']) || !is_numeric($word['version'])) {
+            return null;
+        }
+
+        $result = ['name' => $word['name'], 'version' => (int) $word['version']];
+        if (isset($word['inputs']) && \is_array($word['inputs'])) {
+            $result['inputs'] = $word['inputs'];
+        }
+
+        return $result;
+    }
+
+    /**
      * Every declared screen's component type, keyed by name, in declaration order — what {@see LivePlugin}
      * reads to register each screen under the class for its type.
      *

@@ -15,6 +15,10 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Support;
 
 use Milpa\AppRuntime\Support\Capabilities;
+use Milpa\AppRuntime\Support\CapabilityComposerManifest;
+use Milpa\AppRuntime\Support\CapabilityInstallPolicy;
+use Milpa\AppRuntime\Support\CapabilityRelyingParty;
+use Milpa\AppRuntime\Support\CapabilityRequirementPlanner;
 use Milpa\AppRuntime\Support\DeclarationLedger;
 use Milpa\AppRuntime\Web\PasskeyPlugin;
 use Milpa\Plugin\Contracts\BootWitnessInterface;
@@ -41,6 +45,10 @@ use PHPUnit\Framework\TestCase;
  * @subject-in milpa/app-runtime
  */
 #[CoversClass(Capabilities::class)]
+#[CoversClass(CapabilityComposerManifest::class)]
+#[CoversClass(CapabilityInstallPolicy::class)]
+#[CoversClass(CapabilityRelyingParty::class)]
+#[CoversClass(CapabilityRequirementPlanner::class)]
 #[CoversClass(DeclarationLedger::class)]
 final class EnablingWiresWhatItRequiresTest extends TestCase
 {
