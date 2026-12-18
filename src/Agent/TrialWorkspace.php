@@ -48,7 +48,8 @@ final class TrialWorkspace
     // Top-level directories the trial never copies, hashes or diffs: `var/` (state — a second stream
     // would fork the truth) and `vendor/` (bound READ-ONLY at run time, so a mutation cannot touch it,
     // and copying/hashing 160 MB of it is the tax decisions/0070 removes).
-    private const PRUNE = ['var', 'vendor'];
+    // Tool caches at the root record local runs and can change independently on either side.
+    private const PRUNE = ['var', 'vendor', '.phpunit.cache', '.phpstan.cache', '.php-cs-fixer.cache'];
 
     private function __construct(
         public readonly string $root,
@@ -198,7 +199,7 @@ final class TrialWorkspace
             }
         }
         foreach (array_keys($baseline) as $rel) {
-            if (str_starts_with($rel, 'var/') || $rel === '.env') {
+            if (self::pruned($rel) || $rel === '.env') {
                 continue;
             }
             if (! is_file($this->copy . '/' . $rel)) {
@@ -249,7 +250,8 @@ final class TrialWorkspace
             $current = array_filter($current, static fn (string $rel): bool => !self::withheld($rel), \ARRAY_FILTER_USE_KEY);
             // …and the same on the copy's side: a copier that let one in (a secret kept as a link, by rsync) must not
             // make a fresh copy look stale (the review of 0625, L2).
-            $baseline = array_filter($baseline, static fn (string $rel): bool => !self::withheld($rel), \ARRAY_FILTER_USE_KEY);
+            // Older manifests may still contain caches. Keep their recorded bytes intact.
+            $baseline = array_filter($baseline, static fn (string $rel): bool => !self::pruned($rel) && !self::withheld($rel), \ARRAY_FILTER_USE_KEY);
             ksort($baseline);
 
             return $baseline === $current;
@@ -464,10 +466,10 @@ final class TrialWorkspace
         // the copy is swept with the rule, path by path, as the walk asks it — and that also takes out a secret
         // rsync carried as a link (the second independent review of decisions/0625, L-A and L1).
         if (self::hasRsync()) {
-            $secrets = implode(' ', array_map(static fn (string $rel): string => ShellArgument::quote('--exclude=/' . $rel), SecretFiles::withheldUnder($root)));
+            $excluded = [...self::PRUNE, ...SecretFiles::withheldUnder($root)];
             $cmd = sprintf(
-                'rsync -a --exclude=/var/ --exclude=/vendor/ %s %s %s',
-                $secrets,
+                'rsync -a %s %s %s',
+                implode(' ', array_map(static fn (string $rel): string => ShellArgument::quote('--exclude=/' . $rel), $excluded)),
                 ShellArgument::quote(rtrim($root, '/') . '/'),
                 ShellArgument::quote(rtrim($copy, '/') . '/'),
             );
@@ -480,8 +482,7 @@ final class TrialWorkspace
         }
 
         foreach (self::relFiles($root) as $rel) {
-            $top = explode('/', $rel)[0];
-            if ($top === 'var' || self::withheld($rel)) {
+            if (self::withheld($rel)) {
                 continue;
             }
             $dest = $copy . '/' . $rel;
@@ -498,6 +499,11 @@ final class TrialWorkspace
             }
             copy($root . '/' . $rel, $dest);
         }
+    }
+
+    private static function pruned(string $rel): bool
+    {
+        return \in_array(explode('/', $rel, 2)[0], self::PRUNE, true);
     }
 
     /** Whether no copy of the house carries this path: the one rule ({@see SecretFiles::withheldFromCopy}). */
@@ -671,7 +677,7 @@ final class TrialWorkspace
         $prune = static function (\SplFileInfo $f) use ($base): bool {
             $rel = ltrim(substr($f->getPathname(), $base), '/');
 
-            return ! \in_array(explode('/', $rel)[0], self::PRUNE, true);
+            return !self::pruned($rel);
         };
         $out = [];
         $it = new \RecursiveIteratorIterator(

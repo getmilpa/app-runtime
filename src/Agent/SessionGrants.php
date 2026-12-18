@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Agent\Principal;
+use Milpa\Agent\Session;
 use Milpa\Command\Consent\ConsentGrant;
 use Milpa\Command\Consent\OperationId;
 use Milpa\Command\Effect\EffectProfile;
@@ -44,27 +45,25 @@ final class SessionGrants
      *
      * @param list<array<string, mixed>> $decisions what the session already decided, each with its fact inside (`why`)
      * @param list<Operation>            $catalogue the operations whose DECLARED ceilings judge an intent claim
+     * @param ?Session                   $session   the live permissions and envelopes for a combined capability question
      *
      * @return list<ConsentGrant>
      */
-    public static function of(array $decisions, ?string $sessionId, \DateTimeImmutable $ahora, array $catalogue): array
+    public static function of(array $decisions, ?string $sessionId, \DateTimeImmutable $ahora, array $catalogue, ?Session $session = null): array
     {
-        if ($decisions === []) {
-            return [];
-        }
-
         $grants = [];
 
         foreach ($decisions as $decision) {
             $reason = $decision['reason'] ?? null;
-            if ($reason !== 'permission' && $reason !== 'target_not_named') {
+            if (!\in_array($reason, ['permission', 'target_not_named'], true)) {
                 continue;
             }
-            if (! AffirmativeAnswer::is((string) ($decision['answer'] ?? ''))) {
+            $hecho = self::affirmedFact($decision);
+            if ($hecho === null) {
                 continue;
             }
-            $hecho = json_decode(\is_string($decision['why'] ?? null) ? $decision['why'] : '', true);
-            if (! \is_array($hecho) || ! \is_string($hecho['operation'] ?? null)) {
+            if (\array_key_exists('target_not_named', $hecho)) {
+                $grants[] = CapabilityConsent::grant($decision, $hecho, $session, $sessionId, $catalogue, $ahora);
                 continue;
             }
 
@@ -73,11 +72,7 @@ final class SessionGrants
             // tiers the policy rules admissible, judged from the operation's declared ceiling. The
             // PolicyGate layer then honours the same semantics with its exact `covers()`.
             if ($reason === 'target_not_named') {
-                $grant = self::grantFromIntentClaim($decision, $hecho, $ahora, $sessionId, $catalogue);
-                if ($grant !== null) {
-                    $grants[] = $grant;
-                }
-
+                $grants[] = self::grantFromIntentClaim($decision, $hecho, $ahora, $sessionId, $catalogue);
                 continue;
             }
 
@@ -112,7 +107,46 @@ final class SessionGrants
             );
         }
 
-        return $grants;
+        return array_values(array_filter($grants));
+    }
+
+    /**
+     * Read the operation the person affirmed from the structured question at either gate.
+     *
+     * @param array<string, mixed> $decision
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function affirmedFact(array $decision): ?array
+    {
+        if (!AffirmativeAnswer::is((string) ($decision['answer'] ?? '')) || !\is_string($decision['why'] ?? null)) {
+            return null;
+        }
+        $fact = json_decode($decision['why'], true);
+
+        return \is_array($fact) && \is_string($fact['operation'] ?? null) ? $fact : null;
+    }
+
+    /**
+     * Null means no grant names the operation. Only that case can fall back to a legacy permission.
+     *
+     * @param list<ConsentGrant>   $grants
+     * @param array<string, mixed> $arguments
+     */
+    public static function covers(array $grants, string $operation, array $arguments): ?bool
+    {
+        $match = null;
+        foreach ($grants as $grant) {
+            if (!$grant->operation->is($operation)) {
+                continue;
+            }
+            if (CapabilityConsent::covers($grant, $operation, $arguments)) {
+                return true;
+            }
+            $match = false;
+        }
+
+        return $match;
     }
 
     /**

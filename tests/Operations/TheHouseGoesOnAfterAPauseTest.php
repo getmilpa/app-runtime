@@ -111,7 +111,7 @@ final class TheHouseGoesOnAfterAPauseTest extends TestCase
     public function testAfterTheWindowRunsOutItGoesOnToo(): void
     {
         // The first leg has a small window and reads large results; the one that follows has room.
-        $r = $this->agent(static fn (int $call): string|array => $call <= 8 ? self::reads($call) : 'Done.', windows: [3000], result: str_repeat('lorem ipsum ', 400));
+        $r = $this->agent(static fn (int $call): string|array => $call <= 8 ? self::reads($call) : 'Done.', windows: [3200], result: str_repeat('lorem ipsum ', 400));
 
         self::assertSame('final_answer', $r['termination']['reason']);
         self::assertSame('context_budget_exhausted', $r['wentOn']['after']);
@@ -249,7 +249,7 @@ final class TheHouseGoesOnAfterAPauseTest extends TestCase
         self::assertArrayNotHasKey('wentOn', $r);
 
         // Typed, and the pause came for the window before them: the rest of what was typed is what is left.
-        $r = $this->agent(static fn (int $call): string|array => $call <= 8 ? self::reads($call) : 'Done.', input: ['steps' => 30], windows: [3000], result: str_repeat('lorem ipsum ', 400));
+        $r = $this->agent(static fn (int $call): string|array => $call <= 8 ? self::reads($call) : 'Done.', input: ['steps' => 30], windows: [3200], result: str_repeat('lorem ipsum ', 400));
         self::assertSame(30 - $r['wentOn']['stepsBefore'], $this->ops->ceilings[1]);
     }
 

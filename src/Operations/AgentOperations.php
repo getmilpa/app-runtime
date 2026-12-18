@@ -3404,7 +3404,7 @@ class AgentOperations implements CommandProvider
      */
     private function grantsDeLaSesion(): array
     {
-        return SessionGrants::of($this->decisionesDeLaSesion, $this->sesionDeLosPermisos, new \DateTimeImmutable(), $this->catalogueForIntentClaims);
+        return SessionGrants::of($this->decisionesDeLaSesion, $this->sesionDeLosPermisos, new \DateTimeImmutable(), $this->catalogueForIntentClaims, $this->promptSession);
     }
 
     /** @var list<array<string, mixed>> lo que ESTA sesión ya decidió, con su hecho adentro */
@@ -5841,10 +5841,13 @@ class AgentOperations implements CommandProvider
             // Lo que un agente necesita para no inventar un plugin donde había una línea de config.
             "How this app is built:\n"
             . "- Everything it can do is a declared operation; the tools you see ARE those operations.\n"
-            . "- Plugins are declared in `config/plugins.php`. Scaffolding one does NOT enable it: you must add its class to that list.\n"
+            . "- Plugins are declared in `config/plugins.php`. Scaffolding one registers files without enabling it; add its class to that list so the kernel boots it.\n"
+            . "- Store secrets only in `.milpa/secrets.json`, never in code, tests or logs.\n"
+            . "  `SecretOverlay` automatically merges them into `Milpa\\Runtime\\Config` for `\$container->get(Config::class)->get('section.key')`,\n"
+            . '  and `SecretOverlay::declared($root)` lists only declared paths without exposing values.' . "\n"
             . "- Persistence comes from `config/app.php`, the `storage` block: `driver` is `file`, `sqlite`, `mysql` or `memory`\n"
             . "  (with its `path` or its `dsn`). What `make entity` and `make crud` write already reads that block through\n"
-            . "  `Milpa\\Data\\RepositoryFactory`, so switching backend is that one line and nothing more. You do NOT need a\n"
+            . "  `Milpa\\Data\\RepositoryFactory`, so switching backend is that one line and nothing more. You do not need a\n"
             . "  persistence plugin, and none exists.\n"
             . "- Doctrine belongs to the legacy convention, not this one. The entities `make` writes implement\n"
             . '  `Milpa\\Data\\EntityInterface`: no ORM attributes, no mapping.'
@@ -5853,16 +5856,13 @@ class AgentOperations implements CommandProvider
             // Said only when the tool travels: a name the model cannot call is a step it cannot take.
             . (\in_array('route_observe', $herramientas, true)
                 ? "\n- To confirm a route serves, call `route_observe` with its path (e.g. /<path>): the house requests it the way a\n"
-                    . '  browser does and says the status and, on a server error, its cause. Never conclude it from reading its code.'
+                    . '  browser does and says the status and, on a server error, its cause. Confirm live behavior with `route_observe` rather than inferring it from source code.'
                 : '');
 
-        // WHAT A TOKEN IS, before a model fills the word in (greenhouse decisions/0551). An agent that met
-        // «Bearer token» on a new house called it a JWT and planned around claims that do not exist; the
-        // house never says JWT for its own tokens, so the guess came from silence. Said only where the
-        // house can mint one: without identity there is no token to describe.
+        // Explain opaque tokens only where the house can mint them (greenhouse decisions/0551).
         if (Capabilities::installed('identity')) {
             $partes[count($partes) - 1] .= "\n- A caller authenticates over HTTP with `Authorization: Bearer <token>` (or MILPA_TOKEN in the\n"
-                . "  terminal). The token is OPAQUE: 64 hex characters minted by `token:new`, of which the house keeps only the\n"
+                . "  terminal). The token is opaque: 64 hex characters minted by `token:new`, of which the house keeps only the\n"
                 . '  hash. It is not a JWT — there are no claims to decode; its actor and scopes live in the house.';
         }
 
@@ -5878,8 +5878,8 @@ class AgentOperations implements CommandProvider
         // apareció {@see \Milpa\AiGateway\PlanBoard}. Ésa es la pregunta entera en una frase.
         if ($this->instruccionDePlan($herramientas)) {
             $partes[] = "When the work takes more than two or three steps:\n"
-                . "- Write a plan with `plan` BEFORE you start, and add a todo with `todo` for each part.\n"
-                . "- Mark a `todo` `done` AS SOON AS you finish each one, not at the end.\n"
+                . "- Write a plan with `plan` before you start, and add a todo with `todo` for each part.\n"
+                . "- Mark a `todo` `done` once you finish each one, not at the end.\n"
                 . '- If a session already carries a plan and todos, follow those instead of writing new ones: they are yours, from before.';
         }
 

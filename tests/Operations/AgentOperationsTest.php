@@ -46,6 +46,16 @@ final class AgentOperationsTest extends TestCase
         $this->operations = new AgentOperations($contenedor);
     }
 
+    public function testTheSystemPromptExplainsHowToReadSecretsAndDiscoverOnlyTheirPaths(): void
+    {
+        $prompt = (string) (new \ReflectionMethod($this->operations, 'systemPrompt'))->invoke($this->operations);
+
+        self::assertStringContainsString('Store secrets only in `.milpa/secrets.json`, never in code, tests or logs.', $prompt);
+        self::assertStringContainsString('`SecretOverlay` automatically merges them into `Milpa\\Runtime\\Config`', $prompt);
+        self::assertStringContainsString('$container->get(Config::class)->get(\'section.key\')', $prompt);
+        self::assertStringContainsString('`SecretOverlay::declared($root)` lists only declared paths without exposing values.', $prompt);
+    }
+
     /** Declaring writes the obligation to the SESSION — it outlives the invocation that typed it. */
     public function testDeclaringWritesTheObligationToTheSession(): void
     {
