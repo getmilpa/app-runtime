@@ -1,6 +1,15 @@
 # Changelog
 
 
+## [0.242.6](https://github.com/getmilpa/app-runtime/compare/v0.242.5...v0.242.6) (2026-12-18)
+
+### Bug Fixes
+
+* Trial copies and promotion checks now ignore root-level PHPUnit, PHPStan and PHP CS Fixer caches, including entries in older manifests. Changes to application files still invalidate stale proposals.
+* New requests reopen work that the house had already verified. Simple continuations and automatic notices preserve the existing observation.
+* When a request omits the package name, the built-in `capabilities:enable` operation asks once to confirm the package and authorize that exact call. A preview never authorizes an installation.
+* The system prompt clarifies how to confirm live behavior and read secrets through `Config`. It also explains how to list declared secret paths without exposing their values.
+
 ## [0.242.5](https://github.com/getmilpa/app-runtime/compare/v0.242.4...v0.242.5) (2026-12-18)
 
 
