@@ -1,6 +1,39 @@
 # Changelog
 
 
+## [0.242.2](https://github.com/getmilpa/app-runtime/compare/v0.242.1...v0.242.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **capabilities:** preserve `--no-dev` production installs, handle locked dev-only capabilities under `COMPOSER_NO_DEV=1` atomically and idempotently, and restore manifests on undelivered installs
+* **web:** evaluate `visibleWhen` (`hasScope`) per request on ordinary house words and fail closed on word version drift
+
+### Code Refactoring
+
+* **capabilities:** extract `CapabilityComposerManifest`, `CapabilityInstallPolicy`, `CapabilityRelyingParty`, and `CapabilityRequirementPlanner` collaborators from `Capabilities`
+
+## [0.242.1](https://github.com/getmilpa/app-runtime/compare/v0.242.0...v0.242.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* sync `composer.lock` `content-hash` after widening first-party pins ([#905](https://github.com/getmilpa/app-runtime/issues/905)) ([9baab00](https://github.com/getmilpa/app-runtime/commit/9baab00))
+
+## [0.242.0](https://github.com/getmilpa/app-runtime/compare/v0.241.1...v0.242.0) (2026-12-17)
+
+
+### Features
+
+* add `recipe:list`, parent word re-validation, and composable UI trials ([#903](https://github.com/getmilpa/app-runtime/issues/903)) ([d249bf6](https://github.com/getmilpa/app-runtime/commit/d249bf6))
+
+## [0.241.1](https://github.com/getmilpa/app-runtime/compare/v0.241.0...v0.241.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* emit JSON error document on boot failures when `--json` is passed ([#901](https://github.com/getmilpa/app-runtime/issues/901)) ([59b8c82](https://github.com/getmilpa/app-runtime/commit/59b8c82))
+
 ## [0.241.0](https://github.com/getmilpa/app-runtime/compare/v0.240.0...v0.241.0) (2026-12-16)
 
 

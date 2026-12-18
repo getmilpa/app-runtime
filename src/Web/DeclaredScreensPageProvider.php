@@ -56,12 +56,61 @@ final class DeclaredScreensPageProvider implements LivePageProvider
             return null;
         }
 
-        $props = $this->resolveProps($screen['props'], $request);
+        $props = $this->recompileWordProps($component, $screen['props'], $request);
+        $props = $this->resolveProps($props, $request);
         if (\is_array($props['children'] ?? null) && array_is_list($props['children'])) {
             $props['children'] = $this->resolveChildren($props['children'], $request);
         }
 
         return $props;
+    }
+
+    /**
+     * Recompiles a screen declared from an ordinary house word against the current request principal's
+     * scopes so child `visibleWhen: {"hasScope": ...}` predicates are evaluated per request rather than
+     * dropped at declare time.
+     *
+     * @param array<string, mixed> $props
+     *
+     * @return array<string, mixed>
+     */
+    private function recompileWordProps(string $component, array $props, ServerRequestInterface $request): array
+    {
+        if ($this->words === null || ReadingSource::is($props['source'] ?? null)) {
+            return $props;
+        }
+        $word = $this->store->wordBinding($component);
+        if ($word === null || !\is_array($word['inputs'] ?? null)) {
+            return $props;
+        }
+
+        $current = $this->words->word($word['name']);
+        if ($current === null || (int) $current['version'] !== $word['version']) {
+            throw new InvalidScreenTree('type', "the word «{$word['name']}» this screen was declared with has changed or is gone; declare the screen again");
+        }
+
+        $principal = LivePrincipal::fromRequest($request);
+        $scopes = $principal !== null ? array_values($principal->scopes) : [];
+        $compiled = $this->words->compile($word['name'], $word['inputs'], $scopes);
+
+        return self::mergeOuterScreenProps($compiled['props'], $props);
+    }
+
+    /**
+     * @param array<string, mixed> $recompiled
+     * @param array<string, mixed> $stored
+     *
+     * @return array<string, mixed>
+     */
+    private static function mergeOuterScreenProps(array $recompiled, array $stored): array
+    {
+        foreach (['source', 'name'] as $preserved) {
+            if (\array_key_exists($preserved, $stored) && !\array_key_exists($preserved, $recompiled)) {
+                $recompiled[$preserved] = $stored[$preserved];
+            }
+        }
+
+        return $recompiled;
     }
 
     /**

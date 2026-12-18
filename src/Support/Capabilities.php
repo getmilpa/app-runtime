@@ -999,20 +999,14 @@ final class Capabilities
             ];
         }
 
-        // DOS COMANDOS, PORQUE SON DOS COSAS (greenhouse decisions/0241).
-        //
-        // El catálogo ofrece lo que un HUMANO O UN AGENTE debe teclear: la puerta gobernada. Lo que
-        // esta operación EJECUTA es el `composer require` que trae el paquete. Eran la misma cadena, y
-        // al volver gobernada la del catálogo esta línea se volvió recursiva —`capabilities:enable`
-        // ejecutándose a sí misma— hasta que la suite lo cazó. Se arma aquí, del nombre del paquete
-        // que ya se resolvió, en vez de heredarse de una entrada que existe para mostrarse.
-        $comando = 'composer require '
-            . (self::isDevOnly((string) $objetivo['package'], $index) ? '--dev ' : '')
-            . (string) $objetivo['package'];
+        $isDevOnly = self::isDevOnly((string) $objetivo['package'], $index);
+        $resolvedRoot = $root ?? self::raizDeLaApp();
+        $alreadyLocked = CapabilityInstallPolicy::alreadyLockedDevResponse($resolvedRoot, (string) $objetivo['package'], $isDevOnly);
+        if ($alreadyLocked !== null) {
+            return $alreadyLocked;
+        }
 
-        // DRY-RUN SALE AQUÍ y no en la operación, para que la línea que se enseña sea LA MISMA que se
-        // ejecutaría. Armarla aparte permitiría que el texto dijera una cosa y el código hiciera otra,
-        // y quien autoriza estaría consintiendo la versión escrita.
+        $comando = 'composer require ' . ($isDevOnly ? '--dev ' : '') . (string) $objetivo['package'];
         if ($dryRun) {
             return [
                 'ok' => true,
@@ -1023,100 +1017,29 @@ final class Capabilities
             ];
         }
 
-        // WHAT WAS HERE BEFORE, so what arrives WITH the capability can be told apart from it below.
         $antes = array_keys(self::declaredBy($vendor));
-
-        // COMPOSER BOOTS A STAGE BEFORE IT LANDS (greenhouse decisions/0527). The house's own witness runs the
-        // `require` on a staged copy — `vendor/` a copy of its own — boots it, and swaps it in only if it booted:
-        // a package whose autoloaded files kill every boot, or a require that moves a dependency the house cannot
-        // boot with, is refused with the live `vendor/` untouched. A witness that is not the house's (a test's)
-        // has no stage, and the runner runs where it always did.
-        $composed = ['said' => []];
-        if ($witness instanceof HouseBootWitness) {
-            $composed = $witness->composeIfItBoots($comando, $runner === null ? null : static fn (string $cmd, string $cwd): array => $runner($cmd, $cwd));
-            if ($composed['refused'] !== null) {
-                return [
-                    'ok' => false,
-                    'capability' => $objetivo['package'],
-                    'command' => $comando,
-                    'error' => $composed['refused'],
-                    'installed' => false,
-                    // A refusal for want of confinement booted nothing: say so, and say who accepts that boot and where
-                    // (decisions/0627; C11 review of 0627, L-1; decisions/0630).
-                    'hint' => \array_key_exists('unconfined_accepted', $composed['said']) && $composed['said']['unconfined_accepted'] === null
-                        ? 'this machine cannot confine (no bwrap), so nothing was installed. Enable it where bwrap can confine; or a person '
-                            . 'accepts the unconfined boot by name, on the console: `' . self::cli() . 'capabilities:enable '
-                            . (string) $objetivo['package'] . ' --sign --accept-unconfined="<the risk you accept>"`. No operation carries '
-                            . 'that acceptance in its input.'
-                        : (\array_key_exists('house_boots', $composed['said'])
-                            ? 'the house does not boot with what composer would install, so nothing was installed: '
-                                . 'the house boots as before. Fix the package, or require a version that boots.'
-                            : 'nothing was installed, and the house is as it was.'),
-                ] + $composed['said'];
-            }
-            [$codigo, $salida] = [$composed['code'], $composed['output']];
-        } else {
-            if ($runner === null) {
-                $raiz = self::raizDeLaApp();
-                $runner = static function (string $cmd) use ($raiz): array {
-                    $salida = [];
-                    $codigo = 1;
-                    exec('cd ' . ShellArgument::quote($raiz) . ' && ' . $cmd . ' --no-interaction 2>&1', $salida, $codigo);
-
-                    return [$codigo, $salida];
-                };
-            }
-            [$codigo, $salida] = $runner($comando);
+        $manifestSnapshot = CapabilityInstallPolicy::snapshotManifests($resolvedRoot);
+        $preserveNoDev = !$isDevOnly && CapabilityInstallPolicy::isProductionOnlyVendor($vendor ?? $resolvedRoot . '/vendor');
+        $composed = CapabilityInstallPolicy::runComposer((string) $objetivo['package'], $comando, $resolvedRoot, $preserveNoDev, $runner, $witness);
+        if ($composed['failed'] !== null) {
+            return $composed['failed'];
         }
+        $salida = $composed['output'];
 
-        if ($codigo !== 0) {
-            return [
-                'ok' => false,
-                'capability' => $objetivo['package'],
-                'command' => $comando,
-                // THE REAL OUTPUT, not a summary. Composer refuses for reasons only it knows — a
-                // version conflict, no network, a locked platform — and hiding them turns a fixable
-                // problem into "it did not work".
-                'error' => implode("\n", \array_slice($salida, -12)),
-            ] + $composed['said'];
-        }
-
-        // UN CERO DE COMPOSER NO ES LA PRUEBA DE QUE LA CAPACIDAD LLEGÓ.
-        //
-        // El código de salida es una afirmación del subproceso **sobre sí mismo**: dice que composer
-        // terminó, no que esta app pueda algo nuevo. Los dos casos se separan porque se dan en la
-        // vida real — un `require` que resuelve a una versión sin la declaración, un paquete que la
-        // trae mal formada, un «Nothing to install or update» sobre un nombre que no existía.
-        //
-        // Sin esta comprobación el resultado sería `ok: true` con `unlocked: []`, y un campo que
-        // siempre puede venir vacío es la clase de defecto que este repositorio lleva una semana
-        // cazando: algo declarado que nunca aterriza. La capacidad se comprueba donde existe —el
-        // disco— releyendo lo que el paquete declara de sí mismo.
-        // LO QUE COMPOSER ESCRIBIÓ CLAVA LA CASA, y hay que corregirlo aquí porque aquí se causó.
-        //
-        // `composer require milpa/data` graba `^0.3.1`, que en un paquete 0.x significa
-        // `>=0.3.1 <0.4.0`: un techo de MINOR. Esta familia corta minors constantemente —`live-web`
-        // pasó de 0.19 a 0.23 en un día— así que instalar una capacidad dejaba a la casa fuera de
-        // todos sus minors siguientes, en silencio y sin que nada fallara: composer simplemente ya no
-        // ofrece la combinación (greenhouse decisions/0252).
         $ensanchado = self::widenFirstPartyPin((string) $objetivo['package'], $root);
-
         $llego = self::unlocksOf((string) $objetivo['package'], $vendorAfter);
         $delivered0 = self::declaredBy($vendorAfter)[(string) $objetivo['package']] ?? null;
         if ($delivered0 === null) {
-            return [
-                'ok' => false,
-                'capability' => $objetivo['package'],
-                'command' => $comando,
-                'error' => sprintf(
-                    'el comando terminó bien pero la capacidad «%s» no apareció: el paquete no está '
-                    . 'declarando su capacidad en este vendor.',
-                    (string) $objetivo['package'],
-                ),
-                // La salida real, por lo mismo que en el fallo de arriba: composer sabe por qué.
-                'output' => implode("\n", \array_slice($salida, -12)),
-                'hint' => 'corre el comando a mano para ver qué resolvió',
-            ];
+            return CapabilityInstallPolicy::resolveUndelivered(
+                $resolvedRoot,
+                (string) $objetivo['package'],
+                $comando,
+                $isDevOnly,
+                $ensanchado,
+                $manifestSnapshot,
+                $composed['said'],
+                $salida,
+            );
         }
 
         // The capability's operations must be DECLARED to project — composer landed the code, but a
