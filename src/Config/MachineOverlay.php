@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Config;
 
+use Milpa\Runtime\Config;
+
 /**
  * What the machine wrote, laid over what the human wrote.
  *
@@ -51,23 +53,53 @@ final class MachineOverlay
      */
     public static function sobre(array $delHumano, string $root): array
     {
-        $archivo = $root . self::RUTA;
-        if (! is_file($archivo)) {
-            return $delHumano;
+        return array_replace_recursive($delHumano, self::read($root)['values']);
+    }
+
+    /**
+     * Resolve the public settings for both the operator and the per-house session file.
+     * A broken source must never turn a rollback into an opt-in by exposing a lower layer.
+     * Secrets and the booted container are deliberately outside this decision.
+     *
+     * @internal
+     *
+     * @return array{config: array{ledger: array{writeV2: bool, ...}, ...}, declared_twice: list<string>, written_by_the_machine: bool}
+     */
+    public static function agent(string $root): array
+    {
+        $human = self::app($root);
+        $machine = self::read($root);
+        $public = array_replace_recursive($human ?? [], $machine['values']);
+        $agent = \is_array($public['agent'] ?? null) ? $public['agent'] : [];
+        $agent['ledger'] = \is_array($agent['ledger'] ?? null) ? $agent['ledger'] : [];
+        $agent['ledger']['writeV2'] = $human !== null && $machine['valid']
+            && (new Config($public))->get('agent.ledger.writeV2') === true;
+
+        return [
+            'config' => $agent,
+            'declared_twice' => self::conflicts($human ?? [], $machine['values']),
+            'written_by_the_machine' => is_file($root . self::RUTA),
+        ];
+    }
+
+    /** @return array<string, mixed>|null A valid empty configuration still accepts an explicit overlay. */
+    private static function app(string $root): ?array
+    {
+        $file = $root . '/config/app.php';
+        if (!is_file($file)) {
+            return null;
         }
+        // A damaged PHP opening tag would otherwise print the file on every store lookup.
+        ob_start();
+        try {
+            $settings = @include $file;
 
-        $crudo = json_decode((string) file_get_contents($archivo), true);
-
-        // UN ARCHIVO ILEGIBLE NO BORRA LA CONFIGURACIÓN DE NADIE.
-        //
-        // Devolver lo del humano intacto es lo único honesto: la alternativa —arrancar con la
-        // configuración vacía— convertiría un JSON con una coma de más en una app sin instrucciones
-        // y sin plazos, y lo haría en silencio.
-        if (! \is_array($crudo)) {
-            return $delHumano;
+            return \is_array($settings) ? $settings : null;
+        } catch (\Throwable) {
+            return null;
+        } finally {
+            ob_end_clean();
         }
-
-        return self::fundir($delHumano, $crudo);
     }
 
     /**
@@ -86,17 +118,18 @@ final class MachineOverlay
      */
     public static function divergencias(array $delHumano, string $root): array
     {
-        $archivo = $root . self::RUTA;
-        if (! is_file($archivo)) {
-            return [];
-        }
+        return self::conflicts($delHumano, self::read($root)['values']);
+    }
 
-        $crudo = json_decode((string) file_get_contents($archivo), true);
-        if (! \is_array($crudo)) {
-            return [];
-        }
-
-        $rutas = self::comunes($delHumano, $crudo, '');
+    /**
+     * @param array<string, mixed> $human
+     * @param array<string, mixed> $machine
+     *
+     * @return list<string>
+     */
+    private static function conflicts(array $human, array $machine): array
+    {
+        $rutas = self::comunes($human, $machine, '');
         sort($rutas);
 
         return $rutas;
@@ -134,19 +167,37 @@ final class MachineOverlay
     }
 
     /**
-     * @param array<string, mixed> $base
-     * @param array<string, mixed> $encima
+     * An unreadable overlay leaves the human configuration intact. A stray comma must never
+     * erase the application's instructions or deadlines, or manufacture a conflict.
      *
-     * @return array<string, mixed>
+     * Only a missing overlay or a valid JSON object can authorize a format change.
+     * Associative decoding alone cannot distinguish an empty object from an empty list.
+     *
+     * @return array{values: array<string, mixed>, valid: bool}
      */
-    private static function fundir(array $base, array $encima): array
+    private static function read(string $root): array
     {
-        foreach ($encima as $llave => $valor) {
-            $base[$llave] = \is_array($valor) && \is_array($base[$llave] ?? null)
-                ? self::fundir($base[$llave], $valor)
-                : $valor;
+        $file = $root . self::RUTA;
+        if (!is_file($file)) {
+            return ['values' => [], 'valid' => self::absent($file)];
+        }
+        $json = (string) @file_get_contents($file);
+        $overlay = json_decode($json, true);
+
+        return [
+            'values' => \is_array($overlay) ? $overlay : [],
+            'valid' => \is_array($overlay) && str_starts_with(ltrim($json), '{'),
+        ];
+    }
+
+    /** A failed lookup under an inaccessible directory cannot prove the overlay is absent. */
+    private static function absent(string $file): bool
+    {
+        $parent = \dirname($file);
+        if (!file_exists($parent) && !is_link($parent)) {
+            return true;
         }
 
-        return $base;
+        return is_dir($parent) && is_executable($parent) && !file_exists($file) && !is_link($file);
     }
 }

@@ -16,6 +16,9 @@ namespace Milpa\AppRuntime\Tests\Operations;
 
 use Milpa\AppRuntime\Config\AgentKeys;
 use Milpa\AppRuntime\Operations\AgentOperations;
+use Milpa\Container\DIContainer;
+use Milpa\Interfaces\Di\DIContainerInterface;
+use Milpa\Runtime\Config;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -75,6 +78,22 @@ final class CompactionConfigTest extends TestCase
         self::assertSame(12, $this->readInt($compactor, 'keepRecent'));
     }
 
+    public function testEachResolutionUsesTheCurrentTypedServiceOrTheDefaults(): void
+    {
+        $container = $this->createMock(DIContainerInterface::class);
+        $container->expects(self::exactly(3))->method('has')->with(Config::class)->willReturn(false, true, true);
+        $container->expects(self::exactly(2))->method('get')->with(Config::class)->willReturn(
+            new Config(['agent' => ['compaction' => ['keepLast' => 3]]]),
+            new \stdClass(),
+        );
+        $operations = new AgentOperations($container);
+        $method = new \ReflectionMethod($operations, 'compactor');
+
+        foreach ([12, 3, 12] as $keep) {
+            self::assertSame($keep, $this->readInt($method->invoke($operations), 'keepRecent'));
+        }
+    }
+
     /** The declaration this test is defending actually says `keepLast`. */
     public function testTheDeclarationStillNamesKeepLast(): void
     {
@@ -87,66 +106,17 @@ final class CompactionConfigTest extends TestCase
     /** @param array<string, mixed>|null $ajustes */
     private function compactorFor(?array $ajustes): object
     {
-        $ops = (new \ReflectionClass(AgentOperations::class))->newInstanceWithoutConstructor();
+        $container = new DIContainer();
+        $container->registerService(Config::class, new Config(
+            $ajustes === null ? [] : ['agent' => ['compaction' => $ajustes]],
+        ));
+        $operations = new AgentOperations($container);
 
-        $contenedor = new class ($ajustes) implements \Milpa\Interfaces\Di\DIContainerInterface {
-            public function __construct(private readonly ?array $ajustes)
-            {
-            }
-
-            public function getContainer(): \Psr\Container\ContainerInterface
-            {
-                throw new \LogicException('el doble sólo contesta lo que el puente pregunta');
-            }
-
-            public function registerService(string $id, string|object $classOrInstance): void
-            {
-            }
-
-            public function compileContainer(): void
-            {
-            }
-
-            public function resolve(string $className, bool $singleton = true): mixed
-            {
-                return null;
-            }
-
-            public function tryGet(string $id): mixed
-            {
-                return $this->has($id) ? $this->get($id) : null;
-            }
-
-            public function has(string $id): bool
-            {
-                return $id === \Milpa\Runtime\Config::class;
-            }
-
-            public function get(string $id): mixed
-            {
-                // Una `Config` DE VERDAD, no un doble: el puente lee por notación de punto, y un
-                // doble que contesta la llave entera se saltaría justo el camino que se está midiendo.
-                return new \Milpa\Runtime\Config(
-                    $this->ajustes === null ? [] : ['agent' => ['compaction' => $this->ajustes]],
-                );
-            }
-        };
-
-        $p = (new \ReflectionClass(AgentOperations::class))->getProperty('container');
-        $p->setAccessible(true);
-        $p->setValue($ops, $contenedor);
-
-        $m = (new \ReflectionClass(AgentOperations::class))->getMethod('compactor');
-        $m->setAccessible(true);
-
-        return $m->invoke($ops);
+        return (new \ReflectionMethod($operations, 'compactor'))->invoke($operations);
     }
 
     private function readInt(object $compactor, string $prop): int
     {
-        $p = (new \ReflectionClass($compactor))->getProperty($prop);
-        $p->setAccessible(true);
-
-        return (int) $p->getValue($compactor);
+        return (int) (new \ReflectionProperty($compactor, $prop))->getValue($compactor);
     }
 }

@@ -143,18 +143,7 @@ final class AgentKeys
                     . 'Must leave input room inside a known context window. The intake records the '
                     . 'actual provider limit; truncation never raises it or executes partial tools',
             ],
-            'agent.permissionWindow' => [
-                'type' => DeclaredType::text('ISO-8601 duration, e.g. PT1H'),
-                'does' => 'How long a paused question waits for its answer before it dies',
-            ],
-            'agent.compaction' => [
-                'type' => DeclaredType::shape([
-                    'maxTurns' => ['type' => DeclaredType::integer(), 'optional' => true],
-                    'keepLast' => ['type' => DeclaredType::integer(), 'optional' => true],
-                    'maxTokens' => ['type' => DeclaredType::integer(), 'optional' => true],
-                ]),
-                'does' => 'When a long session gets compacted, and how much of the tail survives it',
-            ],
+            ...self::sessionSettings(),
             'agent.lazyTools' => [
                 'type' => DeclaredType::boolean(),
                 'does' => 'Whether the agent sees tools by name and description only, fetching each schema '
@@ -241,6 +230,30 @@ final class AgentKeys
             'agent.transitions.frontier' => [
                 'type' => DeclaredType::listOf(DeclaredType::text()),
                 'does' => 'THE JUDGE\'S CRITERION: what must hold before frontier work may run',
+            ],
+        ];
+    }
+
+    /** @return array<string, array{type: DeclaredType, does: string}> */
+    private static function sessionSettings(): array
+    {
+        return [
+            'agent.permissionWindow' => [
+                'type' => DeclaredType::text('ISO-8601 duration, e.g. PT1H'),
+                'does' => 'How long a paused question waits for its answer before it dies',
+            ],
+            'agent.compaction' => [
+                'type' => DeclaredType::shape([
+                    'maxTurns' => ['type' => DeclaredType::integer(), 'optional' => true],
+                    'keepLast' => ['type' => DeclaredType::integer(), 'optional' => true],
+                    'maxTokens' => ['type' => DeclaredType::integer(), 'optional' => true],
+                ]),
+                'does' => 'When a long session gets compacted, and how much of the tail survives it',
+            ],
+            'agent.ledger.writeV2' => [
+                'type' => DeclaredType::boolean(),
+                'does' => 'Opt in to adaptive v2 session writes only after upgrading every reader. Defaults to false. '
+                    . 'Set false to resume v1 writes on the same mixed log.',
             ],
         ];
     }

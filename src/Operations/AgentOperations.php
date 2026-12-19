@@ -262,6 +262,14 @@ class AgentOperations implements CommandProvider
         return $kernel instanceof Kernel ? $kernel : null;
     }
 
+    /** Resolve the typed service on demand so a late configuration binding takes effect. */
+    private function config(): ?Config
+    {
+        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
+
+        return $config instanceof Config ? $config : null;
+    }
+
     /**
      * Run one caller-owned finite report task through the native lifecycle and factory.
      * This PHP-only opt-in trusts application code, not prompt text or attributed identity.
@@ -1050,8 +1058,7 @@ class AgentOperations implements CommandProvider
      */
     private function modelReport(bool $ask): array
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $config = $config instanceof Config ? $config : null;
+        $config = $this->config();
 
         $out = [
             'ok' => true,
@@ -1359,8 +1366,7 @@ class AgentOperations implements CommandProvider
             ];
         }
 
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $appName = $config instanceof Config ? $config->get('app.name') : null;
+        $appName = $this->config()?->get('app.name');
 
         // THE SAME ANSWER `capabilities` GIVES: the derived registry index on top of the offline floor —
         // two doors reading the state through two different sources would disagree the day the index exists.
@@ -1700,8 +1706,7 @@ class AgentOperations implements CommandProvider
         }
 
         $root = $kernel->root();
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $config = $config instanceof Config ? $config : null;
+        $config = $this->config();
 
         $plugins = [];
         $booted = $kernel->bootedPluginNames();
@@ -2048,8 +2053,7 @@ class AgentOperations implements CommandProvider
     {
         $spent = 0;
         $result = $this->runAndResumeAnEcho($input, $context, $authority, $spent);
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $config = $config instanceof Config ? $config : null;
+        $config = $this->config();
         $times = 0;
         while (true) {
             $session = \is_string($result['session'] ?? null) ? $result['session'] : '';
@@ -2148,8 +2152,7 @@ class AgentOperations implements CommandProvider
         if ($this->sessionEvents === null) {
             return;
         }
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $window = AgentEndpoint::contextWindow($config instanceof Config ? $config : null);
+        $window = AgentEndpoint::contextWindow($this->config());
         $this->sessionEvents->append(new \Milpa\EventStore\Event(
             streamId: SessionStore::PREFIX . $sessionId,
             type: self::WINDOW_COMPOSED,
@@ -2290,8 +2293,7 @@ class AgentOperations implements CommandProvider
         // THE LEG'S SHARE OF THE WINDOW (greenhouse decisions/0538): the history it inherits is composed — and the
         // summary it inherits is written — against a fifth of its input limit, and an AUTO leg takes its steps from
         // it. `null` when no window is known, and then every rule below is today's.
-        $configDeLaPierna = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $pierna = LegWindow::of($configDeLaPierna instanceof Config ? $configDeLaPierna : null);
+        $pierna = LegWindow::of($this->config());
         $herencia = $pierna?->inheritedContext();
         $pasos = LegWindow::steps($input['steps'] ?? null, null, $pierna);
 
@@ -3204,9 +3206,9 @@ class AgentOperations implements CommandProvider
         // spoke a single token of usage, and gating it on cost would hide it exactly on the turns where
         // the budget is hardest to explain. Asking costs nothing extra here — `AgentEndpoint` memoises
         // the question, and this run already asked it when it built the orchestrator.
-        $configuracion = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
+        $configuracion = $this->config();
         /** @var ContextWindow $ventana */
-        $ventana = AgentEndpoint::contextWindow($configuracion instanceof Config ? $configuracion : null);
+        $ventana = AgentEndpoint::contextWindow($configuracion);
         $resultado['contextWindow'] = $ventana->tokens;
         $resultado['contextWindowSource'] = $ventana->source->value;
         $resultado['contextWindowCouldNotAsk'] = $ventana->couldNotAsk();
@@ -3219,7 +3221,7 @@ class AgentOperations implements CommandProvider
         $resultado['contextWindowDeclared'] = $ventana->declared;
         $resultado['contextWindowMeasured'] = $ventana->measured;
         // The output limit every call asked for and reserved, and who decided it (decisions/0514).
-        $salida = AgentEndpoint::effectiveOutputTokens($configuracion instanceof Config ? $configuracion : null);
+        $salida = AgentEndpoint::effectiveOutputTokens($configuracion);
         $resultado['outputTokens'] = $salida['tokens'];
         $resultado['outputTokensSource'] = $salida['source'];
         // The memory the leg ran with: what the house declared, what the process had, what it got (decisions/0511).
@@ -3532,8 +3534,7 @@ class AgentOperations implements CommandProvider
         // de falla es el peor: un desajuste de versiones que se ve como un sistema roto.
         // The lazy toolbox is opt-in (agent.lazyTools). It serves tool schemas on demand instead of
         // inlining all of them — worth it for a small-context model, at one describe round-trip per tool.
-        $configTB = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $lazyTools = ($configTB instanceof Config ? $configTB->get('agent.lazyTools') : null) === true;
+        $lazyTools = $this->config()?->get('agent.lazyTools') === true;
 
         // THE PROGRESS PROBE (greenhouse decisions/0185), built from the SAME captured state the
         // grants and the intent catalogue already ride — `ask()` is protected and overridden, so
@@ -3645,30 +3646,30 @@ class AgentOperations implements CommandProvider
         bool $lazyTools,
         ?SessionProgressProbe $sonda,
     ): AgentOrchestrator {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $contexto = AgentEndpoint::contextTokens($config instanceof Config ? $config : null) ?? 0;
-        $thinking = AgentEndpoint::miniMaxThinking($config instanceof Config ? $config : null);
+        $config = $this->config();
+        $contexto = AgentEndpoint::contextTokens($config) ?? 0;
+        $thinking = AgentEndpoint::miniMaxThinking($config);
         if ($thinking !== null) {
             if (!$this->miniMaxThinkingAvailable()) {
                 throw new \RuntimeException('Explicit MiniMax thinking requires a profile-aware gateway and agent intake.');
             }
             $modeloRemoto = $modeloRemoto->withMiniMaxThinking($thinking);
         }
-        $reasoningEffort = AgentEndpoint::ollamaReasoningEffort($config instanceof Config ? $config : null);
+        $reasoningEffort = AgentEndpoint::ollamaReasoningEffort($config);
         if ($reasoningEffort !== null) {
             if (!$this->ollamaReasoningEffortAvailable()) {
                 throw new \RuntimeException('Explicit Ollama reasoning effort requires a profile-aware gateway.');
             }
             $modeloRemoto = $modeloRemoto->withOllamaReasoningEffort($reasoningEffort);
         }
-        $openAiThinking = AgentEndpoint::openAiThinking($config instanceof Config ? $config : null);
+        $openAiThinking = AgentEndpoint::openAiThinking($config);
         if ($openAiThinking !== null) {
             if (!$this->openAiThinkingAvailable()) {
                 throw new \RuntimeException('Explicit OpenAI chat-template thinking requires a compatible gateway.');
             }
             $modeloRemoto = $modeloRemoto->withOpenAiThinking($openAiThinking);
         }
-        $salida = AgentEndpoint::outputTokens($config instanceof Config ? $config : null);
+        $salida = AgentEndpoint::outputTokens($config);
         if ($salida !== null && (!$this->orchestratorAdmitsOutputTokens()
             || !property_exists(\Milpa\Agent\ModelCallIntake::class, 'outputBudget'))) {
             throw new \RuntimeException('Explicit output requires an output-budget-aware gateway and agent intake.');
@@ -3678,7 +3679,7 @@ class AgentOperations implements CommandProvider
         // its default, as before.
         if ($salida === null && $contexto > 0 && $this->orchestratorAdmitsOutputTokens()
             && property_exists(\Milpa\Agent\ModelCallIntake::class, 'outputBudget')) {
-            $salida = AgentEndpoint::derivedOutputTokens($config instanceof Config ? $config : null);
+            $salida = AgentEndpoint::derivedOutputTokens($config);
         }
         $outputArguments = $salida === null ? [] : ['outputTokens' => $salida];
 
@@ -4115,8 +4116,8 @@ class AgentOperations implements CommandProvider
      */
     protected function compactor(): Compactor
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $ajustes = $config instanceof Config ? $config->get('agent.compaction') : null;
+        $config = $this->config();
+        $ajustes = $config?->get('agent.compaction');
 
         $maximo = 40;
         $recientes = 12;
@@ -4157,7 +4158,7 @@ class AgentOperations implements CommandProvider
         // Handed as the LEG'S inherited share of it (greenhouse decisions/0538 §2): the summary is written to the
         // size the leg will read it in — a fifth of the input limit — not to 60 % of the whole window, which wrote
         // ~35k characters of facts into every `continue` of evidence/1071.
-        $contexto = LegWindow::of($config instanceof Config ? $config : null)?->inheritedContext();
+        $contexto = LegWindow::of($config)?->inheritedContext();
 
         return new Compactor(
             maxTurns: $maximo,
@@ -4813,8 +4814,7 @@ class AgentOperations implements CommandProvider
      */
     private function renewalTool(): array
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $declared = $config instanceof Config ? $config->get('agent.renewalTool') : null;
+        $declared = $this->config()?->get('agent.renewalTool');
 
         if ($declared === false) {
             return [];
@@ -4850,8 +4850,7 @@ class AgentOperations implements CommandProvider
      */
     private function foundationArrow(): ?TransitionGate
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $declared = $config instanceof Config ? $config->get('agent.transitions.foundation') : null;
+        $declared = $this->config()?->get('agent.transitions.foundation');
         if (!\is_array($declared)) {
             return null;
         }
@@ -4866,8 +4865,7 @@ class AgentOperations implements CommandProvider
 
     private function permissionWindow(): ?\DateInterval
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $declarada = $config instanceof Config ? $config->get('agent.permissionWindow') : null;
+        $declarada = $this->config()?->get('agent.permissionWindow');
         if (!\is_string($declarada) || $declarada === '') {
             return null;
         }
@@ -4904,8 +4902,7 @@ class AgentOperations implements CommandProvider
             return null;
         }
 
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        if (($config instanceof Config ? $config->get('agent.reprojectPlan') : null) !== true) {
+        if ($this->config()?->get('agent.reprojectPlan') !== true) {
             return null;
         }
 
@@ -4938,8 +4935,7 @@ class AgentOperations implements CommandProvider
      */
     private function presupuestoDelArbol(int $pasos): ?TreeBudget
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $valor = $config instanceof Config ? $config->get('agent.treeBudget') : null;
+        $valor = $this->config()?->get('agent.treeBudget');
 
         if (\is_int($valor)) {
             // Un cero o un negativo declarado NO es «sin techo»: es «no delegues», y se respeta. Caer
@@ -4964,8 +4960,7 @@ class AgentOperations implements CommandProvider
      */
     public function sterileLoopGuard(): ?SterileLoopGuard
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $declared = $config instanceof Config ? $config->get('agent.sterileLoopGuard') : null;
+        $declared = $this->config()?->get('agent.sterileLoopGuard');
 
         if ($declared === false || $declared === 0) {
             return null;
@@ -4982,9 +4977,7 @@ class AgentOperations implements CommandProvider
      */
     private function instruccionDePlan(array $herramientas): bool
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-
-        if (($config instanceof Config ? $config->get('agent.planInstruction') : null) === false) {
+        if ($this->config()?->get('agent.planInstruction') === false) {
             return false;
         }
 
@@ -5037,8 +5030,7 @@ class AgentOperations implements CommandProvider
      */
     private function retiraOpciones(): bool|string
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $valor = $config instanceof Config ? $config->get('agent.removeRefusedOptions') : null;
+        $valor = $this->config()?->get('agent.removeRefusedOptions');
 
         // `record-only` es un valor de LABORATORIO y se llama así para que nadie lo confunda con una
         // política: apenda que la opción se fue y la sigue ofreciendo, que es lo peor de las dos. Existe
@@ -5058,8 +5050,7 @@ class AgentOperations implements CommandProvider
      */
     private function segundaOpinion(): array
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $declarado = $config instanceof Config ? $config->get('agent.secondOpinion') : null;
+        $declarado = $this->config()?->get('agent.secondOpinion');
 
         return \is_array($declarado)
             ? array_values(array_filter($declarado, static fn ($x): bool => \is_string($x)))
@@ -5077,8 +5068,7 @@ class AgentOperations implements CommandProvider
      */
     private function alternativasObservables(): array
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $mapa = $config instanceof Config ? $config->get('agent.observableAlternatives') : null;
+        $mapa = $this->config()?->get('agent.observableAlternatives');
 
         if (!\is_array($mapa)) {
             return [];
@@ -5123,8 +5113,7 @@ class AgentOperations implements CommandProvider
      */
     private function clasificarPeticion(string $prompt): string
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        if (($config instanceof Config ? $config->get('agent.conditionalCatalog') : null) !== true) {
+        if ($this->config()?->get('agent.conditionalCatalog') !== true) {
             return 'off';
         }
 
@@ -5792,7 +5781,7 @@ class AgentOperations implements CommandProvider
             $skillRegistry = null;
         }
 
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
+        $config = $this->config();
 
         // El resumen de arquitectura, APAGADO por default (`agent.architectureSummary`).
         //
@@ -5806,7 +5795,7 @@ class AgentOperations implements CommandProvider
         // observó: si el puntero solo basta, el resumen son 68 tokens que no compran nada. Misma
         // ranura y mismo texto a propósito — en otra posición, una diferencia podría deberse a dónde
         // está y no a qué dice.
-        $modo = $config instanceof Config ? $config->get('agent.architectureSummary') : null;
+        $modo = $config?->get('agent.architectureSummary');
         if ($modo === true || $modo === 'pointer' || $modo === 'state') {
             $proyector = new ArchitectureSummaryProjector();
             $resumen = match ($modo) {
@@ -5819,7 +5808,7 @@ class AgentOperations implements CommandProvider
             }
         }
 
-        $propias = $config instanceof Config ? $config->get('agent.instructions') : null;
+        $propias = $config?->get('agent.instructions');
         if (\is_string($propias) && trim($propias) !== '') {
             $partes[] = trim($propias);
         }
@@ -6003,9 +5992,7 @@ class AgentOperations implements CommandProvider
     {
         // La precedencia vive en UN lugar (greenhouse evidence/0166): estaba escrita aquí y otra vez
         // en el banner del chat, y las dos copias no coincidían.
-        return AgentEndpoint::baseUrl(
-            $this->container->has(Config::class) && ($c = $this->container->get(Config::class)) instanceof Config ? $c : null,
-        );
+        return AgentEndpoint::baseUrl($this->config());
     }
 
     /**
@@ -6076,8 +6063,8 @@ class AgentOperations implements CommandProvider
      */
     private function credential(): ?array
     {
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
-        $modeloDeclarado = AgentEndpoint::model($config instanceof Config ? $config : null);
+        $config = $this->config();
+        $modeloDeclarado = AgentEndpoint::model($config);
 
         // Un endpoint propio manda: quien apuntó su agente a un modelo local no quiere que una
         // ANTHROPIC_API_KEY olvidada en el entorno lo mande a otro lado —y a cobrar.
@@ -6094,7 +6081,7 @@ class AgentOperations implements CommandProvider
                 // a declared model wins, then the ONE model the endpoint serves. It remains for an endpoint that
                 // serves several or does not answer; a llama.cpp server ignores it, and the return records who
                 // actually answered.
-                AgentEndpoint::requestedModel($config instanceof Config ? $config : null) ?? 'qwen3-coder:30b',
+                AgentEndpoint::requestedModel($config) ?? 'qwen3-coder:30b',
             ];
         }
 
@@ -6310,9 +6297,9 @@ class AgentOperations implements CommandProvider
         // teaching loses to refusal with teaching. So the law (refusal) is what
         // `agent.transitions.foundation` enables; this presentation experiment only runs where a
         // lab declares `agent.transitions.frontier` — until the fuller frontier earns its acta.
-        $config = $this->container->has(Config::class) ? $this->container->get(Config::class) : null;
+        $config = $this->config();
         $flecha = $this->foundationArrow();
-        if ($flecha !== null && $config instanceof Config && $config->get('agent.transitions.frontier') === true) {
+        if ($flecha !== null && $config?->get('agent.transitions.frontier') === true) {
             $todas = array_values(array_filter(
                 $todas,
                 static fn ($op): bool => $flecha->offers(McpProjector::toolName($op->name)),

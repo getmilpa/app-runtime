@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Operations;
 
+use Milpa\AppRuntime\Agent\ConsentBridge;
 use Milpa\AppRuntime\Config\MachineOverlay;
 use Milpa\AppRuntime\Operations\ConfigOperations;
 use Milpa\Command\Effect\Authority;
@@ -21,7 +22,12 @@ use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Mutation;
 use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
+use Milpa\Console\Consent;
+use Milpa\Console\McpProjector;
+use Milpa\Container\DIContainer;
+use Milpa\ToolRuntime\ToolRegistry;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
 
 /**
  * Configuration as a governed act — the last step of the pin's rung.
@@ -57,6 +63,48 @@ final class ConfigOperationsTest extends TestCase
 
         self::assertSame(Subject::Executable, $escribe->effectCeiling()->subject);
         self::assertSame(Authority::Privileged, $escribe->effectCeiling()->authority);
+    }
+
+    public function testTheLedgerSwitchNeedsTheSameConsentAsOtherDeclaredBooleans(): void
+    {
+        $write = $this->operacion('config:set');
+        $arguments = ['key' => 'agent.ledger.writeV2', 'value' => true];
+        self::assertTrue($write->mutating);
+        self::assertSame(['config:write'], $write->scopes);
+        self::assertTrue(Consent::demanded($write, $arguments));
+        self::assertSame(
+            $write->ceilingForCall(['key' => 'agent.lazyTools', 'value' => true])->toArray(),
+            $write->ceilingForCall($arguments)->toArray(),
+        );
+
+        $registry = new ToolRegistry(new NullLogger());
+        (new McpProjector())->projectAll([$write], $registry, new DIContainer());
+        $bridge = new ConsentBridge($registry, []);
+        $this->expectException(\Exception::class);
+        $this->expectExceptionMessage('needs explicit consent');
+        try {
+            $bridge->callTool('config:set', $arguments);
+        } finally {
+            self::assertSame([], $bridge->consentChain());
+            self::assertFileDoesNotExist($this->root . MachineOverlay::RUTA);
+        }
+    }
+
+    public function testOnlyTheDeclaredTransportSpellingBecomesAPersistedBoolean(): void
+    {
+        $write = $this->operacion('config:set')->handler;
+        $read = $this->operacion('config')->handler;
+        $key = 'agent.ledger.writeV2';
+        self::assertFalse($write(['key' => $key, 'value' => '1'])['ok']);
+        self::assertFileDoesNotExist($this->root . MachineOverlay::RUTA);
+        foreach (['true' => true, 'false' => false] as $input => $expected) {
+            self::assertTrue($write(['key' => $key, 'value' => $input])['ok']);
+            $stored = json_decode(file_get_contents($this->root . MachineOverlay::RUTA), true, flags: \JSON_THROW_ON_ERROR);
+            self::assertSame($expected, $stored['agent']['ledger']['writeV2']);
+            $visible = $read([]);
+            self::assertSame($expected, $visible['config']['ledger']['writeV2']);
+            self::assertSame('from the human', $visible['config']['instructions']);
+        }
     }
 
     /** THE CONTROL: reading stays a read, or this is one expensive surface wearing two names. */

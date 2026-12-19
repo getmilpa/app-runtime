@@ -81,6 +81,18 @@ final class MachineOverlayTest extends TestCase
         self::assertSame(['driver' => 'sqlite'], $merged['storage'], 'a sibling section was erased');
     }
 
+    public function testAnOverlayReplacesByIndexAndPreservesUnmentionedSiblings(): void
+    {
+        $human = ['agent' => ['items' => [['name' => 'a', 'enabled' => true], ['name' => 'b']], 'limit' => 2]];
+        $this->machineWrote(['agent' => ['items' => [['enabled' => false]], 'limit' => null]]);
+
+        self::assertSame(
+            ['agent' => ['items' => [['name' => 'a', 'enabled' => false], ['name' => 'b']], 'limit' => null]],
+            MachineOverlay::sobre($human, $this->root),
+        );
+        self::assertSame(['agent.items.0.enabled', 'agent.limit'], MachineOverlay::divergencias($human, $this->root));
+    }
+
     /** 4 · no file at all means the human's configuration is exactly what it was. */
     public function testWithoutTheFileNothingChanges(): void
     {

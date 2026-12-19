@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Agent\SessionFile;
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Config\MachineOverlay;
 use Milpa\EventStore\EventStoreInterface;
 use Milpa\EventStore\FileEventStore;
 use Milpa\Interfaces\Di\DIContainerInterface;
@@ -36,7 +37,7 @@ final class SessionStores
      * the same 21 MiB stream (greenhouse evidence/1042, 1045). The file reader itself verifies its
      * position on each read and sees subsequent appends, including those made by other processes.
      *
-     * @var array{string, FileEventStore}|null
+     * @var array{path: string, writeV2: bool, store: FileEventStore}|null
      */
     private static ?array $last = null;
 
@@ -102,12 +103,13 @@ final class SessionStores
         }
 
         $path = $dir . '/agent-sessions.jsonl';
-        if (self::$last === null || self::$last[0] !== $path) {
-            // Read both formats. New rows stay on v1 until every consumer understands the new format (0656).
-            $reader = class_exists(SessionFile::class) ? SessionFile::open($path, writeV2: false) : new FileEventStore($path);
-            self::$last = [$path, $reader];
+        $writeV2 = MachineOverlay::agent($root)['config']['ledger']['writeV2'];
+        if (self::$last === null || self::$last['path'] !== $path || self::$last['writeV2'] !== $writeV2) {
+            // A mode change replaces the cached writer. Both modes replay the same mixed log.
+            $reader = class_exists(SessionFile::class) ? SessionFile::open($path, writeV2: $writeV2) : new FileEventStore($path);
+            self::$last = ['path' => $path, 'writeV2' => $writeV2, 'store' => $reader];
         }
 
-        return self::$last[1];
+        return self::$last['store'];
     }
 }
