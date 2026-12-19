@@ -449,8 +449,8 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
     }
 
     /**
-     * @param array<string, mixed> $tree
-     * @param list<string>         $path
+     * @param array<string, mixed>   $tree
+     * @param non-empty-list<string> $path
      *
      * @return array<string, mixed>
      */
@@ -468,8 +468,8 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
     }
 
     /**
-     * @param array<string, mixed> $tree
-     * @param list<string>         $path
+     * @param array<string, mixed>   $tree
+     * @param non-empty-list<string> $path
      *
      * @return array<string, mixed>
      */
@@ -497,13 +497,11 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
     /** @return array<string, mixed> */
     private function show(): array
     {
-        $delHumano = \is_array($c = @include $this->raiz() . '/config/app.php') ? $c : [];
+        $root = $this->raiz();
 
         return [
             'ok' => true,
-            'config' => MachineOverlay::sobre($delHumano, $this->raiz())['agent'] ?? [],
-            'declared_twice' => MachineOverlay::divergencias($delHumano, $this->raiz()),
-            'written_by_the_machine' => is_file($this->raiz() . MachineOverlay::RUTA),
+            ...MachineOverlay::agent($root),
 
             // WHICH PATHS HOLD A CREDENTIAL — never what they hold.
             //
@@ -513,7 +511,7 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
             // surface {@see SecretOverlay} offers — «there is a key» or «there is none». Nothing here
             // can reach the value, which is why the answer is safe to print, log and screenshot
             // (greenhouse decisions/0267).
-            'holds_secrets' => SecretOverlay::declared($this->raiz()),
+            'holds_secrets' => SecretOverlay::declared($root),
 
             // WHICH KEYS EXIST, because an agent that cannot see the knobs is being asked to know
             // the architecture — the same thing scaffolding exists to remove. greenhouse

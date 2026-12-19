@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Agent;
 
-use Milpa\Agent\{ModelCallIntake, ProgressReceipt, SessionStore};
+use Milpa\Agent\{ModelCallIntake, ProgressReceipt, SessionFile, SessionStore};
 use Milpa\AppRuntime\Agent\{CallerReportTask, ObservedExecutor, ReportTaskContract, ReportTaskJudge, SessionHouseDebt, SessionReportTaskJudge};
 use Milpa\EventStore\{Event, InMemoryEventStore};
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -31,6 +31,46 @@ final class ReportTaskJudgeTest extends TestCase
         ];
         $store->recordModelCall('s', ModelCallIntake::fromChannelPayload('http://fixture.invalid', ['model' => 'fixture', 'messages' => $messages]));
         return [$events, $store, json_encode(['finding_id' => $report['id']])];
+    }
+
+    public function testResumingV1WritesKeepsTheVerdictAndTheExactDeltaInput(): void
+    {
+        [, $session, $candidate] = $this->ledger();
+        $rows = $session->stream('s');
+        $last = $rows[array_key_last($rows)];
+        $repeat = new Event($last->streamId, $last->type, $last->payload, $last->seq + 1, $last->recordedAt);
+        $expected = ReportTaskJudge::derive('s', [...$rows, $repeat], $candidate, 2);
+        self::assertSame('accepted', $expected->status);
+
+        $file = tempnam(sys_get_temp_dir(), 'ledger-judge-');
+        try {
+            $control = SessionFile::open($file);
+            foreach (\array_slice($rows, 0, -1) as $row) {
+                $control->append($row);
+            }
+            $pilot = SessionFile::open($file, writeV2: true);
+            self::assertSame($last->seq, $pilot->nextSeq());
+            $pilot->append($last);
+            self::assertSame($repeat->seq, $pilot->nextSeq());
+            $pilot->append($repeat);
+            $mixed = file_get_contents($file);
+            $lines = file($file);
+            $input = json_decode($lines[array_key_last($lines)], true, flags: \JSON_THROW_ON_ERROR);
+            self::assertSame('delta', $input['codec']['messages']['mode']);
+
+            $reader = SessionFile::open($file);
+            $actual = (new SessionReportTaskJudge($reader, 's', 2))->judge($candidate);
+            self::assertSame($expected->toArray(), $actual->toArray());
+            self::assertSame(hash('sha256', ReportTaskContract::json($repeat->toArray())), $actual->evidence['nativeInputSha256']);
+            $after = file_get_contents($file);
+            self::assertStringStartsWith($mixed, $after);
+            $receipt = json_decode(substr($after, \strlen($mixed)), true, flags: \JSON_THROW_ON_ERROR);
+            self::assertSame(SessionReportTaskJudge::EVENT, $receipt['type']);
+            self::assertArrayNotHasKey('v', $receipt);
+            self::assertArrayNotHasKey('codec', $receipt);
+        } finally {
+            unlink($file);
+        }
     }
 
     public function testNativeReadbackAcceptsWithoutInventingProgressAndConsumesBeforeDelivery(): void

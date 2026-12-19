@@ -48,13 +48,15 @@ final class AgentKeysTest extends TestCase
     /** 1 · reading names the keys that exist, each with its type and what it decides. */
     public function testTheReadNamesEveryKeyWithItsTypeAndPurpose(): void
     {
-        /** @var array{keys: array<string, array{type: string, does: string}>} $r */
+        /** @var array{keys: array<string, array{type: string, does: string}>, config: array{ledger: array{writeV2: bool}}} $r */
         $r = ($this->op('config')->handler)([]);
 
         self::assertArrayHasKey('agent.instructions', $r['keys']);
         self::assertArrayHasKey('type', $r['keys']['agent.instructions']);
         self::assertNotSame('', $r['keys']['agent.instructions']['does']);
-        self::assertCount(28, $r['keys']);
+        self::assertCount(29, $r['keys']);
+        self::assertSame('bool', $r['keys']['agent.ledger.writeV2']['type']);
+        self::assertFalse($r['config']['ledger']['writeV2']);
         self::assertArrayHasKey('agent.openAiThinking', $r['keys']);
         self::assertArrayHasKey('agent.ollamaReasoningEffort', $r['keys']);
         self::assertArrayHasKey('agent.trialWorkspace', $r['keys'], 'the trial leaf is one of the keys a human can set');
