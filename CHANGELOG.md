@@ -1,6 +1,21 @@
 # Changelog
 
 
+## [0.244.0](https://github.com/getmilpa/app-runtime/compare/v0.243.1...v0.244.0) (2026-12-19)
+
+### Features
+
+* Preview a starter recipe with `php bin/coa recipe:plan --recipe=api-sql-auth --json`. Review the plan and run the `next` command to sign and apply it in a single invocation. A fresh application can do this without installing `milpa/agent`.
+* Bind approval to the current recipe, foundation state, requirements and work. If the inputs change, request a new plan. Each step still checks its authority and effects.
+* Install missing capabilities together in a temporary stage. Composer runs at most once for production and once for development. Production-only installations stay production-only.
+* Omit `--plan` to keep the existing session and per-step consent flow.
+
+## [0.243.1](https://github.com/getmilpa/app-runtime/compare/v0.243.0...v0.243.1) (2026-12-19)
+
+### Features
+
+* Set `agent.ledger.writeV2` to `true` to opt in to v2 session writes after all readers support mixed logs. The default remains v1. Inspect the effective mode with `php bin/coa config --json`.
+
 ## [0.243.0](https://github.com/getmilpa/app-runtime/compare/v0.242.10...v0.243.0) (2026-12-19)
 
 ### Features
