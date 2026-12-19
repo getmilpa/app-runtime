@@ -139,6 +139,22 @@ final class WaveAAppKernelAndWiringTest extends TestCase
         self::assertSame('/tmp/custom-plugin-root', AppRoot::of($container2, 'TestCaller'));
     }
 
+    public function testRebuildingTheCatalogueReadsNewProvidersAndKeepsTheDeclaredOrder(): void
+    {
+        $container = new DIContainer();
+        $kernel = \Milpa\Runtime\Kernel::boot(['root' => $this->tempDir, 'plugins' => [], 'config' => [], 'container' => $container]);
+        $before = array_column(Operations::all($kernel, $this->tempDir), 'name');
+        $classes = [\Milpa\AppRuntime\Operations\FoundationOperations::class, 'UnavailableProvider', \Milpa\AppRuntime\Operations\RecipeOperations::class];
+        file_put_contents($this->tempDir . '/config/operations.php', '<?php return ' . var_export($classes, true) . ';');
+        $live = array_column(Operations::all($kernel, $this->tempDir), 'name');
+        $web = array_column(Operations::declared($container, [], $this->tempDir), 'name');
+
+        self::assertSame([...$before, ...$web], $live);
+        self::assertSame(['recipe:apply', 'recipe:plan', 'recipe:list'], array_slice($web, -3));
+        self::assertContains('foundation:found', $web);
+        self::assertNotContains('recipe:apply', $before);
+    }
+
     public function testOperationsDeclaredResolvesBorrowedCeilingsLikeOperationsAll(): void
     {
         file_put_contents($this->tempDir . '/config/operations.php', <<<'PHP'

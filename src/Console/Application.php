@@ -37,7 +37,6 @@ use Milpa\DevTools\Doctor\Repair;
 use Milpa\Command\CommandProvider;
 use Milpa\Command\Operation;
 use Milpa\Command\RollbackContracts;
-use Milpa\Console\CliProjector;
 use Milpa\Console\CliRunner;
 use Milpa\Console\McpProjector;
 use Milpa\ToolRuntime\Contracts\ToolContext;
@@ -336,9 +335,9 @@ final class Application
             return $this->mcp($argv);
         }
 
-        if ($comando === 'doctor' && !Capabilities::installed('devtools')) {
+        if (\in_array($comando, ['doctor', 'repair', 'update'], true) && !Capabilities::installed('devtools')) {
             return $this->faltaCapability(
-                '`doctor` lives in the dev tools, and this app does not have them yet.',
+                '`' . $comando . '` lives in the dev tools, and this app does not have them yet.',
                 Capabilities::enableCommand() . 'milpa/devtools --sign',
             );
         }
@@ -369,22 +368,8 @@ final class Application
         // corriendo la suite contra el paquete instalado desde Packagist, no una prueba local.
         // ACTUALIZAR TAMBIÉN CORRE SIN KERNEL, por lo mismo que `doctor` y `repair`: una app que no
         // arranca es justo la que puede necesitar mover sus versiones.
-        if ($comando === 'update' && !Capabilities::installed('devtools')) {
-            return $this->faltaCapability(
-                '`update` lives in the dev tools, and this app does not have them yet.',
-                Capabilities::enableCommand() . 'milpa/devtools --sign',
-            );
-        }
-
         if ($comando === 'update') {
             return $this->actualizarSinKernel(\array_slice($argv, 2));
-        }
-
-        if ($comando === 'repair' && !Capabilities::installed('devtools')) {
-            return $this->faltaCapability(
-                '`repair` lives in the dev tools, and this app does not have them yet.',
-                Capabilities::enableCommand() . 'milpa/devtools --sign',
-            );
         }
 
         if ($comando === 'repair') {
@@ -576,7 +561,7 @@ final class Application
                 // so it follows the stream — the same fold the web host renders.
                 tablero: function (): array {
                     foreach ((new \Milpa\AppRuntime\Operations\SessionOperations($this->kernel()->container()))->operations() as $op) {
-                        if ($op->name === 'agent:board') {
+                        if ($op->name === 'agent:board' && \is_callable($op->handler)) {
                             return ($op->handler)(['session' => $this->sesionDelChatId]);
                         }
                     }
@@ -666,11 +651,7 @@ final class Application
                     . '--accept-unconfined is not taken here. Enable the capability where bwrap can confine. Nothing ran.';
             }
             if ($malDicho !== null) {
-                foreach ($renderer->presentError($malDicho) as $line) {
-                    $this->line($line);
-                }
-
-                return 1;
+                return $this->refused($renderer->presentError($malDicho));
             }
             [$aceptado] = self::unconfinedAccepted($resto);
             $resto = array_values(array_diff($resto, $dichos));
@@ -680,43 +661,17 @@ final class Application
         // Use the SAME scope verdict as the agent door; consent remains CliRunner's concern
         // (greenhouse decisions/0314). An absent/unverifiable token keeps 0311's local default.
         $identity = PresentedToken::identity($this->kernel()->container());
-        $base = ToolContext::cli();
-        $scope = (new PolicyGate())->authorizeScopes(
-            new ToolContext(
-                principal: $identity->actor->id ?? $base->principal,
-                channel: $base->channel,
-                scopes: PresentedToken::scopes($identity, $base->scopes),
-            ),
-            McpProjector::toolName($operacion->name),
-            $operacion->scopes,
-        );
+        $caller = CallAdmission::caller($identity);
+        $scope = (new PolicyGate())->authorizeScopes($caller, McpProjector::toolName($operacion->name), $operacion->scopes);
         if (!$scope->allowed) {
-            foreach ($renderer->presentError(PresentedToken::refusal($identity, (string) $scope->reason)) as $line) {
-                $this->line($line);
-            }
-
-            return 1;
+            return $this->refused($renderer->presentError(PresentedToken::refusal($identity, (string) $scope->reason)));
         }
 
         $receipts = $this->recibos();
-        $tokens = $this->tokens($operacion, $resto);
-        // A WORD GIVEN WITH NO FLAG, where the operation takes none that way, was dropped in silence — and an operation
-        // whose optional argument has a powerful default then ran on that default: `identity:invite agent:read` minted
-        // the widest invitation (greenhouse decisions/0616). An operation that closes its schema takes nothing it does
-        // not declare: a flag it does not know is refused by the runner, and a word with no place is refused here.
-        $surplus = ($operacion->inputSchema['additionalProperties'] ?? null) === false ? $this->surplus($operacion, $resto) : null;
+        [$tokens, $surplus] = RunnerInput::terminal($operacion, $resto);
         if ($surplus !== null) {
-            foreach ($renderer->presentError($surplus) as $line) {
-                $this->line($line);
-            }
-
-            return 1;
+            return $this->refused($renderer->presentError($surplus));
         }
-        $caller = new ToolContext(
-            principal: $identity->actor->id ?? $base->principal,
-            channel: $base->channel,
-            scopes: PresentedToken::scopes($identity, $base->scopes),
-        );
         // AN UNSIGNED CALL NEVER MAKES A LASTING CHANGE AS THE TERMINAL (greenhouse decisions/0522). With no signature
         // and no token, a call that changes something that lasts either continues a sequence whose receipt stands — the
         // runner cites it or refuses — or demands consent, or is refused here before anything runs. Measured
@@ -724,30 +679,19 @@ final class Application
         // …and the bearer of a token is asked the same one question as whoever signs ({@see autoridadDelFirmante()}).
         $closed = \Milpa\AppRuntime\Agent\PluginAuthoringPolicy::closedTo($this->kernel()->container(), $this->root, $caller);
         if ($closed !== null) {
-            foreach ($renderer->presentError($closed) as $line) {
-                $this->line($line);
-            }
-
-            return 1;
+            return $this->refused($renderer->presentError($closed));
         }
-        if ($identity === null && !\in_array('--sign', $tokens, true)) {
-            try {
-                $input = $operacion->inputSchema !== null ? (new CliRunner())->deriveInput($operacion, $tokens) : [];
-            } catch (\Throwable) {
-                $input = null; // the runner says what is wrong with the arguments, and runs nothing
-            }
-            $refusal = $input !== null ? UnsignedTerminal::refusal($operacion, $input, $receipts) : null;
-            if ($refusal !== null) {
-                foreach ($renderer->presentError(implode("\n", $refusal)) as $line) {
-                    $this->line($line);
-                }
-
-                return 1;
-            }
+        $refusal = $identity === null ? RunnerInput::unsignedRefusal($operacion, $tokens, $receipts) : null;
+        if ($refusal !== null) {
+            return $this->refused($renderer->presentError($refusal));
         }
 
-        // A STOP IS NEVER REFUSED FOR ITS REASON — NOT BY THE SIGNATURE EITHER (greenhouse decisions/0615, D15; the
-        // fifth review, 5-L1): a reason that is not text is spelled before anybody is asked to sign the call.
+        $changed = RunnerInput::planRefusal($operacion, $tokens, $this->kernel()->container());
+        if ($changed !== null) {
+            return $this->refused($renderer->present($changed, false));
+        }
+
+        // Normalize the reason for a stop before signing the call (0615, D15).
         $tokens = \Milpa\AppRuntime\Standing\StandingOperations::atATerminal($operacion->name, $tokens);
 
         $runner = new CliRunner(
@@ -1872,84 +1816,14 @@ final class Application
         $this->line('');
     }
 
-    /**
-     * The refusal for a word given with no flag that no required argument takes, or null when every word has a place.
-     *
-     * {@see tokens()} gives each bare word to the next REQUIRED argument, in order, and has always dropped the ones
-     * left over. This names the first of those, and the flags the operation does declare.
-     *
-     * @param list<string> $argv tokens after the command name
-     */
-    private function surplus(Operation $operacion, array $argv): ?string
+    /** @param list<string> $lines */
+    private function refused(array $lines): int
     {
-        $modelo = (new CliProjector())->project($operacion);
-        $required = \count(array_filter($modelo->flags, static fn (array $flag): bool => $flag['required']));
-        $words = array_values(array_filter($argv, static fn (string $token): bool => !str_starts_with($token, '--')));
-        if (!isset($words[$required])) {
-            return null;
-        }
-        $flags = array_map(static fn (string $name): string => '--' . str_replace('_', '-', $name), array_keys($modelo->flags));
-
-        return "«{$words[$required]}» was given without a flag, and «" . $this->commandName($operacion) . '» takes '
-            . ($required === 0 ? 'no argument' : "only {$required}") . ' that way. Nothing ran. '
-            . ($flags === [] ? 'It declares no flags.' : 'Name what it is: ' . implode(', ', $flags) . '.');
-    }
-
-    /**
-     * Rearma los tokens que el runner espera, traduciendo de vuelta los nombres de la terminal.
-     *
-     * Lo OBLIGATORIO se escribe posicional —`make entity MiPlugin Cosa`— porque es la convención de
-     * cualquier CLI; lo opcional va como `--bandera`. Y una llave `dry_run` del esquema se escribe
-     * `--dry-run`: un esquema JSON no lleva guiones en sus llaves y una terminal no lleva guiones
-     * bajos en sus opciones, y traducir cuesta menos que pedirle a alguna de las dos que ceda.
-     *
-     * @param list<string> $argv
-     *
-     * @return list<string>
-     */
-    private function tokens(Operation $operacion, array $argv): array
-    {
-        $modelo = (new CliProjector())->project($operacion);
-
-        $posicionales = [];
-        foreach ($modelo->flags as $nombre => $definicion) {
-            if ($definicion['required']) {
-                $posicionales[] = $nombre;
-            }
+        foreach ($lines as $line) {
+            $this->line($line);
         }
 
-        $tokens = [];
-        $siguiente = 0;
-
-        foreach ($argv as $token) {
-            if (!str_starts_with($token, '--')) {
-                if (isset($posicionales[$siguiente])) {
-                    $tokens[] = '--' . $posicionales[$siguiente] . '=' . $token;
-                    ++$siguiente;
-                }
-
-                continue;
-            }
-
-            [$clave, $valor] = str_contains($token, '=')
-                ? explode('=', substr($token, 2), 2)
-                : [substr($token, 2), null];
-
-            // `--sign` es de la compuerta de consentimiento, no del esquema: viaja tal cual.
-            if ($clave === 'sign') {
-                $tokens[] = '--sign';
-
-                continue;
-            }
-            if ($clave === 'json') {
-                continue;
-            }
-
-            $enEsquema = str_replace('-', '_', $clave);
-            $tokens[] = $valor === null ? '--' . $enEsquema : '--' . $enEsquema . '=' . $valor;
-        }
-
-        return $tokens;
+        return 1;
     }
 
     private function find(string $comando): ?Operation
@@ -2075,12 +1949,7 @@ final class Application
         // wildcard and running `test`/`make` IN THE HOUSE. With no token this is the local wildcard (the operator,
         // unchanged); with a token it is that token's actor and scopes.
         $identity = PresentedToken::identity($this->kernel()->container());
-        $base = ToolContext::cli();
-        $caller = new ToolContext(
-            principal: $identity->actor->id ?? $base->principal,
-            channel: $base->channel,
-            scopes: PresentedToken::scopes($identity, $base->scopes),
-        );
+        $caller = CallAdmission::caller($identity);
 
         return new OperationsScreen(
             $this->operacionesDelShell(),
@@ -2160,7 +2029,7 @@ final class Application
      * - a token the house minted is presented → the call runs, as it runs at the terminal with one: the token's actor
      *   and scopes are what the operation's own code and the gates read ({@see PresentedToken}); a consent is still a
      *   signature over the call, and none travels here, so it is refused. AND THE DOOR ASKS WHAT THE TOKEN HOLDS
-     *   ({@see admission()}) where nothing behind it does: the shell's form and the chat call the handler themselves,
+     *   ({@see CallAdmission::judge()}) where nothing behind it does: the shell's form and the chat call the handler themselves,
      *   and until v0.220.2 they asked only WHETHER a token was presented — a token holding one unrelated scope, or
      *   none, made any lasting change that demands no consent (greenhouse decisions/0616). Over `coa mcp` the
      *   server's registry judges the same token on every call, so the door leaves that verdict to it;
@@ -2182,7 +2051,9 @@ final class Application
         $identidad = PresentedToken::identity($this->kernel()->container());
         // SCOPE BEFORE CONSENT, as at the terminal (greenhouse decisions/0314): a call the token may not make is told
         // so, never «sign it» — a signature does not widen a presented token.
-        $admitida = $identidad !== null && !$judgedAfter ? $this->admission($identidad, $operacion, $entrada) : null;
+        $admitida = $identidad !== null && !$judgedAfter
+            ? CallAdmission::judge($this->kernel()->container(), CallAdmission::caller($identidad), $operacion, $entrada)
+            : null;
         if ($admitida !== null && !$admitida->allowed) {
             return ['ok' => false, 'error' => PresentedToken::refusal($identidad, (string) $admitida->reason)];
         }
@@ -2202,48 +2073,6 @@ final class Application
         }
 
         return $correr($entrada);
-    }
-
-    /**
-     * What the judges say of a call made by the bearer of a presented token — the admission the terminal asks first.
-     *
-     * The same three questions {@see CliRunner} asks of a caller before it runs anything, over the token's own
-     * context: the scopes the operation declares ({@see PolicyGate::authorizeCall()}), the host's call policy, and —
-     * for an operation typed by `permission` and a caller without the wildcard — the host's permission judge. A door
-     * that runs a handler itself asks them here; nothing is decided here that the terminal decides otherwise.
-     *
-     * @param array<string, mixed> $input
-     */
-    private function admission(\Milpa\Auth\AuthContext $identity, Operation $operation, array $input): \Milpa\ToolRuntime\Policy\AuthorizationResult
-    {
-        $base = ToolContext::cli();
-        $caller = new ToolContext(
-            principal: $identity->actor->id ?? $base->principal,
-            channel: $base->channel,
-            scopes: PresentedToken::scopes($identity, $base->scopes),
-        );
-        $container = $this->kernel()->container();
-        $gate = new PolicyGate();
-        $host = $container->has(\Milpa\ToolRuntime\Contracts\CallPolicy::class) ? $container->get(\Milpa\ToolRuntime\Contracts\CallPolicy::class) : null;
-        if ($host instanceof \Milpa\ToolRuntime\Contracts\CallPolicy) {
-            $gate->setCallPolicy($host);
-        }
-        $verdict = $gate->authorizeCall($caller, new \Milpa\ToolRuntime\ToolDefinition(
-            McpProjector::toolName($operation->name),
-            $operation->description,
-            $operation->inputSchema ?? [],
-            $operation->handler,
-            scopes: $operation->scopes,
-            mutating: $operation->mutating,
-        ), $input);
-        if (!$verdict->allowed || $operation->permission === null || $caller->hasScope('*')) {
-            return $verdict;
-        }
-        $judge = $container->has(\Milpa\Console\OperationPermissionPolicy::class) ? $container->get(\Milpa\Console\OperationPermissionPolicy::class) : null;
-
-        return $judge instanceof \Milpa\Console\OperationPermissionPolicy
-            ? \Milpa\Console\PermissionCallPolicy::judge($judge, $operation, $caller, $input)
-            : \Milpa\ToolRuntime\Policy\AuthorizationResult::denied("Operation '{$operation->name}' requires the permission '{$operation->permission}' and this host wired no judge for it. Nothing ran.");
     }
 
     /**
@@ -2352,29 +2181,14 @@ final class Application
         // `plugins:write`); with no token here, the local shell's default is what it judges.
         $scope = (new PolicyGate())->authorizeScopes($base, McpProjector::toolName($operacion->name), $operacion->scopes);
         if (!$scope->allowed) {
-            foreach ($renderer->presentError((string) $scope->reason) as $line) {
-                $this->line($line);
-            }
-
-            return 1;
+            return $this->refused($renderer->presentError((string) $scope->reason));
         }
         // THE SAME RULE FOR AN UNSIGNED CALL AS THE ORDINARY DOOR (greenhouse decisions/0522): a lasting change is never
         // made as the terminal. No receipt is cited here: every call signs.
-        $tokens = $this->tokens($operacion, $argv);
-        if (!\in_array('--sign', $tokens, true)) {
-            try {
-                $input = $operacion->inputSchema !== null ? (new CliRunner())->deriveInput($operacion, $tokens) : [];
-            } catch (\Throwable) {
-                $input = null; // the runner says what is wrong with the arguments, and runs nothing
-            }
-            $refusal = $input !== null ? UnsignedTerminal::refusal($operacion, $input, null) : null;
-            if ($refusal !== null) {
-                foreach ($renderer->presentError(implode("\n", $refusal)) as $line) {
-                    $this->line($line);
-                }
-
-                return 1;
-            }
+        [$tokens] = RunnerInput::terminal($operacion, $argv, recovery: true);
+        $refusal = RunnerInput::unsignedRefusal($operacion, $tokens, null);
+        if ($refusal !== null) {
+            return $this->refused($renderer->presentError($refusal));
         }
         $salida = (new CliRunner(
             signer: $this->firmanteEfectivo(),
@@ -2410,6 +2224,7 @@ final class Application
             $declarados = [];
             try {
                 $leidos = is_file($this->root . '/config/plugins.php') ? require $this->root . '/config/plugins.php' : [];
+                /** @var list<class-string> $declarados */
                 $declarados = \is_array($leidos) ? array_values(array_filter($leidos, 'is_string')) : [];
             } catch (\Throwable) {
             }

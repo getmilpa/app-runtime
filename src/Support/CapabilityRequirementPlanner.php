@@ -31,8 +31,8 @@ final class CapabilityRequirementPlanner
      */
     public static function requiredCapabilities(string $package, string $vendor): array
     {
-        $requires = self::readPackageRequires($vendor);
-        $manifests = Capabilities::declaredBy($vendor);
+        $records = Capabilities::installedPackages($vendor);
+        $requires = array_map(self::requireNamesOf(...), $records);
         $seen = [$package => true];
         $queue = $requires[$package] ?? [];
         $found = [];
@@ -43,8 +43,9 @@ final class CapabilityRequirementPlanner
                 continue;
             }
             $seen[$next] = true;
-            if (isset($manifests[$next])) {
-                $found[$next] = $manifests[$next];
+            $manifest = Capabilities::contract($records[$next]);
+            if ($manifest !== null) {
+                $found[$next] = $manifest;
             }
             array_push($queue, ...$requires[$next]);
         }
@@ -171,6 +172,41 @@ final class CapabilityRequirementPlanner
     }
 
     /**
+     * Build all declarations in scratch space. Commit only the exact bytes that booted,
+     * once per file, after rechecking the original files. No recovery mode for an install.
+     *
+     * @param array<string, array<string, mixed>> $manifests
+     */
+    public static function declareBatch(string $root, array $manifests, BootWitnessInterface $witness): ?string
+    {
+        $expected = [];
+        foreach (DeclarationLedger::LISTS as $path) {
+            $expected[$path] = HouseFile::digest((new HouseFile($root, $path))->read());
+        }
+        $writes = self::rehearseDeclarationDiff($root, static function (string $at) use ($manifests): array {
+            foreach ($manifests as $package => $manifest) {
+                Capabilities::registerOperations($at, self::providersFor($manifest));
+                Capabilities::registerPlugins($at, self::pluginsFor($manifest));
+                Capabilities::registerPhpstanExtensions($at, Capabilities::phpstanExtensionsFor($package, $manifest));
+                if (CapabilityRelyingParty::missing($at, $manifest) !== null) {
+                    CapabilityRelyingParty::declare($at);
+                }
+                if (Capabilities::unwired($at, $manifest, $package) !== []) {
+                    throw new \RuntimeException('Incomplete capability declaration.');
+                }
+            }
+
+            return [];
+        });
+        if ($writes === []) {
+            return null;
+        }
+        $change = new VerifiedHouseChange($root, $expected, $writes, recovery: false);
+
+        return DeclarationLedger::around($root, static fn (): array => $change->apply($witness))['refused'];
+    }
+
+    /**
      * @param callable(string): array<mixed> $declare
      *
      * @return array<string, string>
@@ -203,31 +239,6 @@ final class CapabilityRequirementPlanner
         }
 
         return $writes;
-    }
-
-    /**
-     * @return array<string, list<string>>
-     */
-    private static function readPackageRequires(string $vendor): array
-    {
-        $file = $vendor . '/composer/installed.json';
-        if (!is_file($file)) {
-            return [];
-        }
-        $json = json_decode((string) file_get_contents($file), true);
-        $packages = \is_array($json) ? ($json['packages'] ?? null) : null;
-        if (!\is_array($packages)) {
-            return [];
-        }
-
-        $requires = [];
-        foreach ($packages as $entry) {
-            if (\is_array($entry) && \is_string($entry['name'] ?? null)) {
-                $requires[$entry['name']] = self::requireNamesOf($entry);
-            }
-        }
-
-        return $requires;
     }
 
     /**

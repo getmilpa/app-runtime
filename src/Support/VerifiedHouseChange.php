@@ -39,6 +39,7 @@ final class VerifiedHouseChange
         private readonly array $after,
         private readonly ?string $directory = null,
         private readonly array $promotion = [],
+        private readonly bool $recovery = true,
     ) {
     }
 
@@ -144,9 +145,11 @@ final class VerifiedHouseChange
         }
         $writes = array_filter($this->after, 'is_string');
         $deletes = array_keys(array_diff_key($this->after, $writes));
+        $recover = $this->recovery && $this->directory === null;
+
         return $witness instanceof HouseBootWitness
-            ? $witness->writeIfItBoots($writes, $this, $this->directory === null, $deletes, $judge)
-            : $witness->writeIfItBoots($writes, $this, $this->directory === null, $deletes);
+            ? $witness->writeIfItBoots($writes, $this, $recover, $deletes, $judge)
+            : $witness->writeIfItBoots($writes, $this, $recover, $deletes);
     }
 
     /** @param array<string, ?string> $originals */

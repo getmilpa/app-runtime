@@ -15,16 +15,14 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Operations;
 
 use Milpa\Agent\AutonomyMode;
-use Milpa\Agent\Session;
-use Milpa\AppRuntime\Agent\ConsentBridge;
-use Milpa\AppRuntime\Agent\SessionToolGate;
 use Milpa\AppRuntime\Recipe\Recipe;
 use Milpa\AppRuntime\Recipe\RecipeDriver;
+use Milpa\AppRuntime\Recipe\RecipePlan;
+use Milpa\AppRuntime\Recipe\SignedRecipe;
 use Milpa\AppRuntime\Agent\ObservedExecutor;
 use Milpa\AppRuntime\Sequence\GovernedDoor;
 use Milpa\AppRuntime\Support\Capabilities;
 use Milpa\AppRuntime\Support\Foundation;
-use Milpa\AppRuntime\Support\Operations;
 use Milpa\Command\CommandProvider;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
@@ -39,11 +37,9 @@ use Milpa\Runtime\Kernel;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 
 /**
- * The `recipe:apply` capability: read a declared recipe from `recipes/<name>.json` and drive it
- * through the ONE governed door, pausing for consent and resuming a persisted pause. It is the
- * container glue — it resolves the app root, builds the SAME governed executor and session store
- * `AgentOperations::ask` uses, and hands the pure orchestration to {@see RecipeDriver}, which holds
- * every decision this class must not: what a step means, where it pauses, how a pause is persisted.
+ * Read a declared recipe and expose the exact work a person can authorize in one signature.
+ * A signed plan has its own grant for this invocation. The session path remains governed by
+ * {@see RecipeDriver} and keeps its pause, consent and resumption semantics (0076).
  */
 final class RecipeOperations implements CommandProvider
 {
@@ -76,7 +72,7 @@ final class RecipeOperations implements CommandProvider
                     Authority::Privileged,
                     subject: Subject::Executable,
                 ),
-                description: 'Apply a declared recipe — found, enable and make in one governed sequence, pausing for consent',
+                description: 'Apply a signed recipe plan or run the step-by-step sequence with consent pauses',
                 handler: fn (array $input, ?InvocationContext $context = null, ?ToolContext $authority = null): array => $this->apply($input, $context, $authority),
                 inputSchema: [
                     'type' => 'object',
@@ -84,6 +80,11 @@ final class RecipeOperations implements CommandProvider
                         'recipe' => [
                             'type' => 'string',
                             'description' => 'The recipe to apply — read from recipes/<recipe>.json under the app root',
+                        ],
+                        'plan' => [
+                            'type' => 'string',
+                            'pattern' => '^sha256:[0-9a-f]{64}$',
+                            'description' => 'The current recipe:plan digest. Sign this exact call at the terminal.',
                         ],
                         'session' => [
                             'type' => 'string',
@@ -107,9 +108,13 @@ final class RecipeOperations implements CommandProvider
                 // ITS SEQUENCE IS THE SESSION IT PAUSES IN — the one named, or `recipe:<name>` — so the
                 // resume after each answer cites the signature that opened it instead of asking for
                 // a new one (greenhouse decisions/0458: eight signatures for one blog, now one).
-                continues: static fn (array $arguments): ?string => \is_string($arguments['session'] ?? null) && trim($arguments['session']) !== ''
-                    ? $arguments['session']
-                    : (\is_string($arguments['recipe'] ?? null) && trim($arguments['recipe']) !== '' ? self::sessionIdFor(trim($arguments['recipe'])) : null),
+                // Signing a complete plan never cites or creates a session receipt.
+                continues: static fn (array $arguments): ?string => match (true) {
+                    \array_key_exists('plan', $arguments) => null,
+                    \is_string($arguments['session'] ?? null) && trim($arguments['session']) !== '' => $arguments['session'],
+                    \is_string($arguments['recipe'] ?? null) && trim($arguments['recipe']) !== '' => self::sessionIdFor(trim($arguments['recipe'])),
+                    default => null,
+                },
             ),
             // 🚨 THE PLAN IS A READ, AND ASKING FOR IT MUST NOT COST A CEREMONY.
             //
@@ -132,7 +137,7 @@ final class RecipeOperations implements CommandProvider
                 name: 'recipe:plan',
                 effects: EffectProfile::readOnly(),
                 description: 'What a recipe would do and what it needs first — free, before any signature',
-                handler: fn (array $input): array => $this->planFor($input),
+                handler: fn (array $input): ?array => $this->planFor($input),
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
@@ -186,10 +191,7 @@ final class RecipeOperations implements CommandProvider
      */
     public static function recipeInSession(string $sessionId): ?string
     {
-        if (! str_starts_with($sessionId, 'recipe:')) {
-            return null;
-        }
-        $name = substr($sessionId, \strlen('recipe:'));
+        $name = str_starts_with($sessionId, 'recipe:') ? substr($sessionId, \strlen('recipe:')) : '';
 
         return $name === '' ? null : $name;
     }
@@ -269,7 +271,8 @@ final class RecipeOperations implements CommandProvider
         }
 
         try {
-            $decoded = json_decode((string) file_get_contents($file), true, 512, \JSON_THROW_ON_ERROR);
+            $bytes = (string) file_get_contents($file);
+            $decoded = json_decode($bytes, true, 512, \JSON_THROW_ON_ERROR);
         } catch (\JsonException $e) {
             return ['ok' => false, 'error' => "recipes/{$name}.json is not valid JSON: " . $e->getMessage()];
         }
@@ -277,7 +280,38 @@ final class RecipeOperations implements CommandProvider
             return ['ok' => false, 'error' => "recipes/{$name}.json must be a JSON object"];
         }
 
-        return Recipe::fromArray($name, $decoded);
+        if (!self::validDeclaration($decoded)) {
+            return ['ok' => false, 'error' => "recipes/{$name}.json has an invalid foundation, capability list or work step"];
+        }
+
+        return Recipe::fromArray($name, $decoded, hash('sha256', $bytes));
+    }
+
+    /** @param array<array-key, mixed> $declaration */
+    private static function validDeclaration(array $declaration): bool
+    {
+        $foundation = $declaration['foundation'] ?? null;
+
+        return ($foundation === null || (\is_string($foundation['domain'] ?? null) && \is_string($foundation['objective'] ?? null)))
+            && self::validList($declaration['requires']['capabilities'] ?? [], 'is_string')
+            && self::validList($declaration['work'] ?? [], self::validStep(...));
+    }
+
+    private static function validList(mixed $value, callable $accept): bool
+    {
+        return \is_array($value) && array_is_list($value) && array_filter($value, $accept) === $value;
+    }
+
+    private static function validStep(mixed $step): bool
+    {
+        return \is_string($step['op'] ?? null) && $step['op'] !== '' && \is_array($step['args'] ?? []);
+    }
+
+    private function kernel(): ?Kernel
+    {
+        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
+
+        return $kernel instanceof Kernel ? $kernel : null;
     }
 
     /**
@@ -287,15 +321,15 @@ final class RecipeOperations implements CommandProvider
      */
     private function listRecipes(): array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (! $kernel instanceof Kernel) {
+        $kernel = $this->kernel();
+        if ($kernel === null) {
             return ['ok' => false, 'error' => 'no kernel: recipe:list needs a booted app'];
         }
         $root = $kernel->root();
         $files = glob(rtrim($root, '/') . '/recipes/*.json') ?: [];
         sort($files, \SORT_STRING);
 
-        $manifests = Capabilities::declaredBy();
+        $installed = Capabilities::installedPackages($root . '/vendor');
         $recipes = [];
         foreach ($files as $file) {
             $name = basename($file, '.json');
@@ -309,15 +343,7 @@ final class RecipeOperations implements CommandProvider
                 continue;
             }
 
-            $missing = [];
-            foreach ($loaded->capabilities as $package) {
-                $installed = class_exists(\Composer\InstalledVersions::class)
-                    && \Composer\InstalledVersions::isInstalled($package);
-                $undeclared = $installed ? Capabilities::unwired($root, $manifests[$package] ?? []) : [];
-                if (! $installed || $undeclared !== []) {
-                    $missing[] = $package;
-                }
-            }
+            $plan = new RecipePlan($loaded, $root, $installed);
 
             $recipes[] = [
                 'name' => $loaded->name,
@@ -325,11 +351,11 @@ final class RecipeOperations implements CommandProvider
                 'domain' => $loaded->foundation['domain'] ?? null,
                 'objective' => $loaded->foundation['objective'] ?? null,
                 'capabilities' => $loaded->capabilities,
-                'missing' => $missing,
-                'ready' => $missing === [],
+                'missing' => $plan->missing,
+                'ready' => $plan->report['ready'],
                 'workCount' => \count($loaded->work),
                 'planCommand' => Capabilities::cli() . 'recipe:plan --recipe=' . $loaded->name,
-                'applyCommand' => Capabilities::cli() . 'recipe:apply --recipe=' . $loaded->name . ' --sign',
+                'applyCommand' => $plan->report['next'],
             ];
         }
 
@@ -341,91 +367,29 @@ final class RecipeOperations implements CommandProvider
     }
 
     /**
-     * `recipe:plan` — what the named recipe would do, and what it needs first.
+     * Return the public plan or, before the CLI spends a nonce, only a refusal.
+     * Applying repeats the live read after signature verification.
      *
      * @param array<string, mixed> $input
      *
-     * @return array<string, mixed>
+     * @return array<string, mixed>|null
      */
-    private function planFor(array $input): array
+    public function planFor(array $input, bool $verify = false): ?array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (! $kernel instanceof Kernel) {
+        $kernel = $this->kernel();
+        if ($kernel === null) {
             return ['ok' => false, 'error' => 'no kernel: recipe:plan needs a booted app'];
         }
         $root = $kernel->root();
 
         $loaded = $this->load(\is_string($input['recipe'] ?? null) ? trim($input['recipe']) : '', $root);
 
-        return $loaded instanceof Recipe ? $this->plan($loaded, $root) : $loaded;
-    }
-
-    /**
-     * The plan: the steps, the capabilities, what is missing, and the exact command for each.
-     *
-     * Every line is derivable without authority — the recipe declares its work, Composer knows what
-     * is installed, `Foundation` knows whether the house is founded, and the session store is either
-     * wired or not. Nothing here mutates, so nothing here is worth a signature.
-     *
-     * @return array<string, mixed>
-     */
-    private function plan(Recipe $recipe, string $root): array
-    {
-        $missing = [];
-        $capabilities = [];
-        $manifests = Capabilities::declaredBy();
-        foreach ($recipe->capabilities as $package) {
-            $installed = class_exists(\Composer\InstalledVersions::class)
-                && \Composer\InstalledVersions::isInstalled($package);
-            // THE SAME QUESTION `apply` ASKS (greenhouse evidence/0995): the plan used to call a capability
-            // done when composer had it, while `apply` then skipped enabling it — the free read agreeing
-            // with the step that failed. Installed-but-undeclared is its own state, and it needs the
-            // same enable, which now declares instead of answering «nothing to do».
-            $undeclared = $installed ? Capabilities::unwired($root, $manifests[$package] ?? []) : [];
-            $ready = $installed && $undeclared === [];
-            $capabilities[] = [
-                'package' => $package,
-                'state' => ! $installed ? 'missing' : ($ready ? 'installed' : 'installed, not declared'),
-                // THE COMMAND COMES FROM THE AUTHORITY, never typed: `coa` is not on the PATH after a
-                // `create-project`, so a typed one names something the reader cannot run
-                // (greenhouse decisions/0305).
-                'command' => $ready ? '' : Capabilities::enableCommand() . $package,
-                ...($undeclared === [] ? [] : ['undeclared' => $undeclared]),
-            ];
-            if (! $ready) {
-                $missing[] = $package;
-            }
+        if (!$loaded instanceof Recipe) {
+            return $loaded;
         }
+        $plan = new RecipePlan($loaded, $root, Capabilities::installedPackages($root . '/vendor'));
 
-        // THE PREREQUISITE THAT IS NOT ONE OF THE RECIPE'S OWN: a governed sequence pauses for
-        // consent on each STEP — a signature on the apply call cannot be presented for a different
-        // target — and a pause is recorded where sessions already live. Said HERE, for free, instead
-        // of after a ceremony.
-        $needsStore = (new AgentOperations($this->container))->sessionStore() === null;
-        if ($needsStore) {
-            $missing[] = 'milpa/agent';
-        }
-
-        $verdict = Foundation::verdict($root);
-
-        return [
-            'ok' => true,
-            'recipe' => $recipe->name,
-            'founds' => $recipe->foundation === null ? null : [
-                'domain' => $recipe->foundation['domain'],
-                'objective' => $recipe->foundation['objective'],
-                'already_founded' => $verdict['verdict'] === 'founded',
-            ],
-            'capabilities' => $capabilities,
-            'work' => array_map(
-                static fn (array $step): string => $step['op'],
-                $recipe->work,
-            ),
-            'needs' => array_values(array_unique($missing)),
-            'next' => $missing === []
-                ? Capabilities::cli() . 'recipe:apply --recipe=' . $recipe->name . ' --sign'
-                : Capabilities::enableCommand() . $missing[0],
-        ];
+        return $verify ? $plan->refusal($input['plan'] ?? null) : $plan->report;
     }
 
     /**
@@ -443,19 +407,22 @@ final class RecipeOperations implements CommandProvider
             return $refusal;
         }
 
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (! $kernel instanceof Kernel) {
+        $kernel = $this->kernel();
+        if ($kernel === null) {
             return ['ok' => false, 'error' => 'no kernel: recipe:apply needs a booted app'];
         }
         $root = $kernel->root();
 
         // ONE READER FOR BOTH DOORS. `recipe:plan` reads the same file this applies, so the reading
         // lives in one place: two readers would be two answers to «what does this recipe say».
-        $loaded = $this->load($name, $root);
-        if (! $loaded instanceof Recipe) {
-            return $loaded;
+        $recipe = $this->load($name, $root);
+        if (!$recipe instanceof Recipe) {
+            return $recipe;
         }
-        $recipe = $loaded;
+
+        if (\array_key_exists('plan', $input)) {
+            return SignedRecipe::apply($kernel, $recipe, $input, $context, $authority);
+        }
 
         // THE SAME STORE agent sessions live in, so a pause is recorded where a session already is —
         // never a second truth about what happened (mirrors SessionOperations exactly).
@@ -473,9 +440,8 @@ final class RecipeOperations implements CommandProvider
         $petition = "apply recipe {$name}";
 
         $existing = $store->load($sessionId);
-        $resuming = $existing?->pausedSequence !== null;
 
-        if (! $resuming && $existing === null) {
+        if ($existing === null) {
             // AutonomyMode::Ask: the sequence pauses before any mutation until a human grants it.
             $store->start($sessionId, $petition, AutonomyMode::Ask, by: ObservedExecutor::fromContext($context)->principal);
         }
@@ -488,7 +454,7 @@ final class RecipeOperations implements CommandProvider
         $executor = GovernedDoor::open($kernel, $root, $store, $session, $petition, $context, $authority);
         $driver = new RecipeDriver();
 
-        if ($resuming) {
+        if ($existing?->pausedSequence !== null) {
             return $driver->resume($store, $sessionId, $executor);
         }
 
@@ -502,16 +468,10 @@ final class RecipeOperations implements CommandProvider
         // landed it undeclared — and failed three steps later on «make resolves to no Operation». A
         // capability counts as done only when nothing its manifest names is still undeclared; one that is
         // installed but not declared gets its enable step, which now declares it.
-        $installed = static function () use ($root): array {
-            $usable = [];
-            foreach (Capabilities::declaredBy() as $package => $manifest) {
-                if (Capabilities::unwired($root, $manifest) === []) {
-                    $usable[] = $package;
-                }
-            }
-
-            return $usable;
-        };
+        $installed = static fn (): array => array_keys(array_filter(
+            Capabilities::declaredBy(),
+            static fn (array $manifest): bool => Capabilities::unwired($root, $manifest) === [],
+        ));
 
         return $driver->apply($recipe, $executor, $store, $sessionId, $verdict, $installed);
     }

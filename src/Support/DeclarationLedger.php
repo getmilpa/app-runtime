@@ -38,7 +38,7 @@ final class DeclarationLedger
     public const PATH = 'storage/capabilities/declarations.json';
 
     /** The config lists the declaration writers touch. */
-    public const LISTS = ['config/operations.php', 'config/plugins.php', 'config/app.php'];
+    public const LISTS = ['config/operations.php', 'config/plugins.php', 'config/app.php', 'phpstan.neon'];
 
     /**
      * Run `$write` on the live house and record, for every list it changed, the bytes it found and the bytes it left.

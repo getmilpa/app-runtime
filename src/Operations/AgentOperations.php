@@ -4063,32 +4063,13 @@ class AgentOperations implements CommandProvider
         if (($kernel = $this->kernel()) === null) {
             return null;
         }
-        $root = $kernel->root();
-        $declared = $root . '/config/operations.php';
-        $stamp = static fn (): string => is_file($declared) ? (string) hash_file('xxh128', $declared) : '';
-        $folded = $stamp();
 
-        return static function (string $tool) use ($kernel, $root, $registry, $gate, $stamp, &$folded): void {
-            if ($registry->getDefinition($tool) !== null) {
-                return;
-            }
-            $now = $stamp();
-            if ($now === $folded) {
-                return;
-            }
-            $folded = $now;
-            $all = Operations::all($kernel, $root);
-            $fresh = array_values(array_filter(
-                $all,
-                static fn (Operation $op): bool => AgentTable::offers($op) && $registry->getDefinition(McpProjector::toolName($op->name)) === null,
-            ));
-            if ($fresh !== []) {
-                (new McpProjector(\Milpa\AppRuntime\Support\AppKernel::dispatcherOf($kernel)))->projectAll($fresh, $registry, $kernel->container());
-            }
-            if ($gate instanceof SessionToolGate) {
-                $gate->sees($all);
-            }
-        };
+        return \Milpa\AppRuntime\Sequence\GovernedDoor::whenGrown(
+            $kernel,
+            $kernel->root(),
+            $registry,
+            $gate instanceof SessionToolGate ? $gate : null,
+        );
     }
 
     /**

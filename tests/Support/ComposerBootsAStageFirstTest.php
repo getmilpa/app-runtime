@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Tests\Support;
 
 use Milpa\AppRuntime\Agent\TrialRunner;
 use Milpa\AppRuntime\Support\Capabilities;
+use Milpa\AppRuntime\Support\CapabilityComposerManifest;
 use Milpa\AppRuntime\Support\HouseBootWitness;
 use Milpa\AppRuntime\Support\StagedComposerRunner;
 use Milpa\AppRuntime\Tests\Fixtures\TinyHouse;
@@ -392,9 +393,33 @@ final class ComposerBootsAStageFirstTest extends TestCase
         $json = '{"name":"lab/p","repositories":[{"type":"path","url":"../pkgs/x"}],"require":{"lab/x":"*"},"extra":{"a/b":"ñ"}}' . "\n";
 
         self::assertSame('9be6c646bfdbaf57b34fcc96e9a221b5', HouseBootWitness::contentHash($json));
-        // config.platform is part of it; the rest of config is not.
+        // Composer includes the platform and ignores the sorting preference.
         $platform = '{"name":"lab/p","repositories":[{"type":"path","url":"../pkgs/x"}],"require":{"lab/x":"*"},"config":{"platform":{"php":"8.3.0"},"sort-packages":true}}' . "\n";
         self::assertSame('953e8ee9c9bd17cbbcb8b73f564291dd', HouseBootWitness::contentHash($platform));
+    }
+
+    public function testBothWritersAgreeWithTheComposer2113Locker(): void
+    {
+        // Captured with Composer\Package\Locker::getContentHash in the 2.11.3 PHAR.
+        // Keep the oracle independent of both writers, including the empty vs null distinction.
+        $base = ['name' => 'example/case', 'require' => ['php' => '>=8.3']];
+        $policy = ['advisories' => ['block' => true]];
+        $platform = ['php' => '8.3.0'];
+        foreach ([
+            [[], '33f73c97ca949a0a7128c635afe072f2'],
+            [['config' => ['platform' => $platform]], 'e4756d617be302b9492f54785a019478'],
+            [['config' => ['policy' => $policy]], 'e1e475064afab4531b404c496363ffc8'],
+            [['config' => ['policy' => []]], '8e75f4863fa3c6d5841e22d20ef597d6'],
+            [['config' => ['platform' => null, 'policy' => null]], '33f73c97ca949a0a7128c635afe072f2'],
+            [[
+                'repositories' => [['type' => 'path', 'url' => '../pkgs/x']],
+                'config' => ['policy' => ['advisories' => ['block' => false]], 'platform' => $platform, 'sort-packages' => true],
+            ], '77de2405b66e48b811ca40c558943f32'],
+        ] as [$extra, $expected]) {
+            $json = json_encode($base + $extra, \JSON_THROW_ON_ERROR);
+            self::assertSame($expected, HouseBootWitness::contentHash($json));
+            self::assertSame($expected, CapabilityComposerManifest::composerContentHash($base + $extra));
+        }
     }
 
     public function testLinksThatLeaveVendorKeepTheirFormAndLinksComposerMadeFromTheStageAreMadeFromTheHouse(): void
@@ -658,6 +683,39 @@ final class ComposerBootsAStageFirstTest extends TestCase
         self::assertTrue($answer['composer']['house_boots']);
         self::assertContains($answer['composer']['landed_by'], ['exchange', 'swap']);
         self::assertFileExists($this->root . '/vendor/lab/good/files.php');
+    }
+
+    public function testADevLockWithoutVendorDeliveryKeepsTheStageVerdictAndDoesNotClaimInstallation(): void
+    {
+        [$vendor, $index] = $this->registry();
+        $index['capabilities']['lab/good']['dev'] = true;
+        $previous = getenv('COMPOSER_NO_DEV');
+        putenv('COMPOSER_NO_DEV=1');
+        try {
+            $runner = static function (string $command, string $cwd): array {
+                self::assertStringStartsWith('composer require --dev lab/good ', $command);
+                file_put_contents($cwd . '/composer.json', '{"require-dev":{"lab/good":"^1.0"}}');
+                file_put_contents($cwd . '/composer.lock', '{"packages-dev":[{"name":"lab/good","extra":{"milpa":{"capability":{"id":"good"}}}}]}');
+
+                return [0, []];
+            };
+            $answer = Capabilities::install('lab/good', $vendor, $runner, index: $index, root: $this->root, witness: $this->witness());
+
+            self::assertTrue($answer['ok']);
+            self::assertTrue($answer['composer']['house_boots']);
+            self::assertFalse($answer['installed_in_vendor']);
+            self::assertFileDoesNotExist($this->root . '/vendor/lab/good');
+        } finally {
+            putenv($previous === false ? 'COMPOSER_NO_DEV' : 'COMPOSER_NO_DEV=' . $previous);
+        }
+    }
+
+    public function testAnEmptyLockIsNotReplacedByAHashWithoutAPackageGraph(): void
+    {
+        file_put_contents($this->root . '/composer.lock', '');
+        CapabilityComposerManifest::syncComposerLockContentHash($this->root, ['config' => ['policy' => []]]);
+
+        self::assertSame('', file_get_contents($this->root . '/composer.lock'));
     }
 
     public function testAComposerFailureDuringEnableSaysNothingLanded(): void

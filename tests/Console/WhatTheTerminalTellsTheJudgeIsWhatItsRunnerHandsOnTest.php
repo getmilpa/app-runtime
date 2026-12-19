@@ -14,7 +14,11 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Console;
 
+use Milpa\AppRuntime\Console\CallAdmission;
 use Milpa\AppRuntime\Console\RunnerInput;
+use Milpa\Console\OperationPermissionPolicy;
+use Milpa\ToolRuntime\Contracts\ToolContext;
+use Milpa\ToolRuntime\Policy\AuthorizationResult;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Operation;
 use Milpa\Console\CliRunner;
@@ -35,6 +39,30 @@ use PHPUnit\Framework\TestCase;
  */
 final class WhatTheTerminalTellsTheJudgeIsWhatItsRunnerHandsOnTest extends TestCase
 {
+    public function testAFiniteCallerKeepsItsScopeAndTheHostJudgesTheExactArguments(): void
+    {
+        $container = new DIContainer();
+        $operation = new Operation(
+            'lab:read',
+            'A tenant record',
+            static fn (): array => [],
+            permission: 'record.read',
+            effects: EffectProfile::readOnly(),
+        );
+        $caller = new ToolContext('reader', 'cli', ['lab:read']);
+        $input = ['tenant' => 'south'];
+        self::assertFalse(CallAdmission::judge($container, $caller, $operation, $input)->allowed);
+        self::assertTrue(CallAdmission::judge($container, ToolContext::cli(), $operation, $input)->allowed);
+
+        $judge = $this->createMock(OperationPermissionPolicy::class);
+        $judge->expects(self::once())->method('enforce')->with($operation, $caller, $input)
+            ->willReturn(AuthorizationResult::denied('outside this tenant'));
+        $container->registerService(OperationPermissionPolicy::class, $judge);
+        $scoped = new Operation('lab:list', 'A separate scope', static fn (): array => [], scopes: ['lab:list'], effects: EffectProfile::readOnly());
+        self::assertFalse(CallAdmission::judge($container, $caller, $scoped, $input)->allowed);
+        self::assertSame('outside this tenant', CallAdmission::judge($container, $caller, $operation, $input)->reason);
+    }
+
     /** @return iterable<string, array{list<string>}> */
     public static function whatIsTyped(): iterable
     {
@@ -88,5 +116,25 @@ final class WhatTheTerminalTellsTheJudgeIsWhatItsRunnerHandsOnTest extends TestC
         self::assertSame(['path' => 'good.txt', 'deep' => true], RunnerInput::of($typed, $tokens));
         $this->expectException(SchemaCoercionException::class);
         RunnerInput::of($typed, ['--sign']);
+    }
+
+    public function testOnlyTheNameOfAFlagIsTranslatedAndSurplusWordsStayVisible(): void
+    {
+        $operation = new Operation('lab:two_words', 'Lab', static fn (): array => [], [
+            'type' => 'object', 'additionalProperties' => false,
+            'properties' => ['first' => ['type' => 'string'], 'save_as' => ['type' => 'string'], 'last' => ['type' => 'string']],
+            'required' => ['first', 'last'],
+        ], scopes: [], effects: EffectProfile::readOnly());
+        $argv = ['alpha', '--save-as=a-b=c', '--json', 'end', '--sign'];
+        $expected = ['--first=alpha', '--save_as=a-b=c', '--last=end', '--sign'];
+
+        self::assertSame([$expected, null], RunnerInput::terminal($operation, $argv));
+        self::assertSame([$expected, null], RunnerInput::terminal($operation, [...$argv, 'extra'], recovery: true));
+        self::assertSame(
+            [[], '«extra» was given without a flag, and «lab:two_words» takes only 2 that way. Nothing ran. Name what it is: --first, --save-as, --last.'],
+            RunnerInput::terminal($operation, [...$argv, 'extra'])
+        );
+        self::assertSame([['--save_as=', '--debug'], null], RunnerInput::terminal($operation, ['--save-as=', '--debug']));
+        self::assertNull(RunnerInput::unsignedRefusal($operation, [], null));
     }
 }

@@ -384,25 +384,36 @@ final class Capabilities
      */
     public static function declaredBy(?string $vendor = null): array
     {
-        $declared = [];
-        foreach (self::installedPackages($vendor ?? self::raizDeLaApp() . '/vendor') as $package) {
-            $cap = $package['extra']['milpa']['capability'] ?? null;
-            if (\is_string($package['name'] ?? null) && \is_array($cap) && \is_string($cap['id'] ?? null)) {
-                $declared[$package['name']] = $cap;
-            }
-        }
+        $declared = array_filter(array_map(self::contract(...), self::installedPackages($vendor ?? self::raizDeLaApp() . '/vendor')));
         ksort($declared);
 
         return $declared;
     }
 
-    /** @return array<array-key, mixed> */
-    private static function installedPackages(string $vendor): array
+    /**
+     * Read the capability contract of a single Composer record, installed or locked.
+     *
+     * @param array<string, mixed> $package
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function contract(array $package): ?array
     {
-        $file = $vendor . '/composer/installed.json';
-        $packages = is_file($file) ? (json_decode((string) file_get_contents($file), true)['packages'] ?? null) : null;
+        $cap = $package['extra']['milpa']['capability'] ?? null;
 
-        return \is_array($packages) ? $packages : [];
+        return \is_array($cap) && \is_string($cap['id'] ?? null) ? $cap : null;
+    }
+
+    /**
+     * Read installed records keyed by package, including dependencies without a capability.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    public static function installedPackages(string $vendor): array
+    {
+        $packages = CapabilityComposerManifest::read($vendor . '/composer/installed.json')['packages'] ?? [];
+
+        return array_column(array_filter(\is_array($packages) ? $packages : [], static fn ($p): bool => \is_string($p['name'] ?? null)), null, 'name');
     }
 
     /**
@@ -433,8 +444,9 @@ final class Capabilities
             '/config/plugins.php' => CapabilityRequirementPlanner::pluginsFor($manifest),
             '/phpstan.neon' => $package === null ? [] : self::phpstanExtensionsFor($package, $manifest),
         ] as $file => $names) {
-            if ($names !== [] && is_file($root . $file)) {
-                $source = (string) file_get_contents($root . $file);
+            // A batch needs a real provider list. PHPStan stays optional in a house without it.
+            if ($names !== [] && (is_file($root . $file) || ($package !== null && $file !== '/phpstan.neon'))) {
+                $source = is_file($root . $file) ? (string) file_get_contents($root . $file) : '';
                 array_push($missing, ...array_filter($names, static fn (string $name): bool => !self::names($source, $name)));
             }
         }
@@ -504,7 +516,15 @@ final class Capabilities
             }
         }
         if ($lines !== '') {
-            file_put_contents($file, substr_replace($src, $lines, $end, 0));
+            // A valid PHP list may omit the last comma. Insert it at the last value,
+            // before any trailing comments, without changing a single existing byte.
+            $values = array_filter(\PhpToken::tokenize($src, \TOKEN_PARSE), static fn (\PhpToken $token): bool => $token->pos < $end && !$token->isIgnorable());
+            $last = end($values);
+            $updated = substr_replace($src, $lines, $end, 0);
+            if ($last instanceof \PhpToken && !$last->is(['[', ','])) {
+                $updated = substr_replace($updated, ',', $last->pos + \strlen($last->text), 0);
+            }
+            file_put_contents($file, $updated);
         }
 
         return $written;
@@ -707,6 +727,22 @@ final class Capabilities
 
         return $result + CapabilityCatalogue::origin($index)
             + CapabilityCatalogue::published($index['capabilities'][$result['capability'] ?? ''] ?? null);
+    }
+
+    /**
+     * Enable an ordered set of package names under a single boot witness.
+     *
+     * @param list<string>                                            $packages
+     * @param null|callable(string, string): array{int, list<string>} $runner
+     *
+     * @return array{ok: bool, composer_runs: int, capabilities_enabled: list<string>, locked_dev: list<string>, error?: string}
+     */
+    public static function installBatch(array $packages, string $root, ?callable $runner = null, ?HouseBootWitness $witness = null): array
+    {
+        $vendor = $root . '/vendor';
+
+        return (new CapabilityInstaller($root, $vendor, $vendor, CapabilityIndex::read($root), $witness ?? new HouseBootWitness($root)))
+            ->installBatch($packages, $runner);
     }
 
     /**

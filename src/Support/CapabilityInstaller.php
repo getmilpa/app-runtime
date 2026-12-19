@@ -70,6 +70,158 @@ final readonly class CapabilityInstaller
     }
 
     /**
+     * Install missing production and development packages in the same disposable vendor.
+     * Keep the live tree until both partitions and their wiring have passed the witness.
+     *
+     * @param list<string>                                            $packages
+     * @param null|callable(string, string): array{int, list<string>} $runner
+     *
+     * @return array{ok: bool, composer_runs: int, capabilities_enabled: list<string>, locked_dev: list<string>, error?: string}
+     */
+    public function installBatch(array $packages, ?callable $runner = null): array
+    {
+        $runs = 0;
+        $locked = [];
+        $packages = array_values(array_unique($packages));
+        try {
+            $vendor = $this->root . '/vendor';
+            $before = Capabilities::declaredBy($vendor);
+            $production = CapabilityInstallPolicy::isComposerNoDevActive() || CapabilityInstallPolicy::isProductionOnlyVendor($vendor);
+            $groups = $this->groups(array_diff($packages, array_keys($before)), $production);
+            $witness = $this->witness ?? new HouseBootWitness($this->root);
+            $wire = function () use ($before, $packages, $production, $witness, &$locked): ?string {
+                return $this->wireBatch($packages, $before, $production, $witness, $locked);
+            };
+            $error = $groups === [] ? $wire() : $this->stage($groups, $production, $runner, $witness, $wire, $runs);
+        } catch (\Throwable) {
+            $error = 'Capability batch could not be prepared.';
+        }
+
+        return [
+            'ok' => $error === null,
+            'composer_runs' => $runs,
+            'capabilities_enabled' => $error === null ? array_values(array_diff($packages, $locked)) : [],
+            'locked_dev' => $error === null ? $locked : [],
+        ] + ($error === null ? [] : ['error' => $error]);
+    }
+
+    /**
+     * Only packages the same catalogue offers are eligible for a shell command.
+     *
+     * @param array<int, string> $absent
+     *
+     * @return array<int, list<string>>
+     */
+    private function groups(array $absent, bool $production): array
+    {
+        $available = array_column(Capabilities::state($this->root . '/vendor', $this->index)['available'], 'package');
+        $groups = [];
+        foreach ($absent as $package) {
+            if (!CapabilityIndex::packageName($package) || !\in_array($package, $available, true)) {
+                throw new \InvalidArgumentException('Unknown capability.');
+            }
+            $dev = Capabilities::isDevOnly($package, $this->index);
+            if ($production && $dev && CapabilityInstallPolicy::lockedDevCapability($this->root, $package) !== null) {
+                continue;
+            }
+            $groups[(int) $dev][] = $package;
+        }
+        ksort($groups);
+
+        return $groups;
+    }
+
+    /**
+     * @param array<int, list<string>> $groups
+     *
+     * @return list<string>
+     */
+    private static function commands(array $groups, bool $production): array
+    {
+        return array_map(
+            static fn (array $packages, int $dev): string => 'composer require ' . ($dev ? '--dev ' : '')
+                . implode(' ', $packages) . ($production ? ' --update-no-dev' : ''),
+            $groups,
+            array_keys($groups),
+        );
+    }
+
+    /**
+     * The runner receives only prevalidated package names. Decline the single-install
+     * fallback of rerunning on the live house if a filesystem cannot swap the stage.
+     *
+     * @param array<int, list<string>>                                $groups
+     * @param null|callable(string, string): array{int, list<string>} $runner
+     * @param \Closure(): ?string                                     $wire
+     */
+    private function stage(array $groups, bool $production, ?callable $runner, BootWitnessInterface $witness, \Closure $wire, int &$runs): ?string
+    {
+        if (!$witness instanceof HouseBootWitness) {
+            return 'Staged installation requires a house boot witness.';
+        }
+        $commands = self::commands($groups, $production);
+        $runner ??= CapabilityInstallPolicy::composerRunner($production);
+        $run = function (string $command, string $cwd) use ($commands, $runner, $groups, &$runs): array {
+            if (realpath($cwd) === realpath($this->root)) {
+                return [1, []];
+            }
+            $output = [];
+            foreach ($commands as $require) {
+                ++$runs;
+                [$code, $lines] = $runner($require . HouseBootWitness::COMPOSER_FLAGS, $cwd);
+                if ($code !== 0) {
+                    return [$code, []];
+                }
+                array_push($output, ...$lines);
+            }
+            foreach (array_merge(...$groups) as $package) {
+                CapabilityComposerManifest::widenFirstPartyPin($package, $cwd);
+            }
+
+            return [0, $output];
+        };
+        $result = $witness->composeIfItBoots(implode(' && ', $commands), $run, afterBoot: $wire);
+
+        return $result['refused'] !== null || $result['code'] !== 0 ? 'Staged capability batch refused.' : null;
+    }
+
+    /**
+     * Validate delivery before declaring anything. An intentionally production-only
+     * vendor may lock a dev package without installing it. Never wire such a package.
+     *
+     * @param list<string>                        $packages
+     * @param array<string, array<string, mixed>> $before
+     * @param list<string>                        $locked
+     */
+    private function wireBatch(array $packages, array $before, bool $production, BootWitnessInterface $witness, array &$locked): ?string
+    {
+        $vendor = $this->root . '/vendor';
+        $after = Capabilities::declaredBy($vendor);
+        $arrivals = array_diff_key($after, $before);
+        $wire = [];
+        foreach ($packages as $package) {
+            if (isset($after[$package])) {
+                $wire[$package] = $after[$package];
+            } elseif ($production && Capabilities::isDevOnly($package, $this->index)
+                && CapabilityInstallPolicy::lockedDevCapability($this->root, $package) !== null) {
+                $locked[] = $package;
+            } else {
+                return 'Composer did not deliver a requested capability.';
+            }
+        }
+        if ($arrivals !== []) {
+            CapabilityComposerManifest::teachTheRunningLoader($vendor);
+        }
+        $wire += $arrivals;
+        foreach ($packages as $package) {
+            $dependencies = CapabilityRequirementPlanner::planRequirements($this->root, $vendor, $package, array_keys($wire));
+            $wire += array_column($dependencies['wire'], 'manifest', 'package');
+        }
+
+        return CapabilityRequirementPlanner::declareBatch($this->root, $wire, $witness);
+    }
+
+    /**
      * Composer can have landed the code without ever declaring it. A dry run
      * lists pending declarations without touching a file (greenhouse evidence/0993).
      *
