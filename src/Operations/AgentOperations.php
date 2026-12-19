@@ -25,8 +25,7 @@ use Milpa\AppRuntime\Agent\HouseExecutedWork;
 use Milpa\AppRuntime\Agent\OfferedTools;
 use Milpa\AppRuntime\Agent\LegMemory;
 use Milpa\AppRuntime\Agent\LegWindow;
-use Milpa\AppRuntime\Agent\CandidateState;
-use Milpa\AppRuntime\Agent\AcceptanceEvidence;
+use Milpa\AppRuntime\Agent\CandidateProjection;
 use Milpa\AppRuntime\Web\ScreenDrafts;
 use Milpa\AppRuntime\Web\ScreenStore;
 use Milpa\AppRuntime\Web\Surfaces;
@@ -246,6 +245,21 @@ class AgentOperations implements CommandProvider
 
     public function __construct(private readonly DIContainerInterface $container)
     {
+    }
+
+    /** Recheck the same prerequisite when recording an expectation or binding after session setup. */
+    private function deliveryEvents(): EventStoreInterface
+    {
+        return $this->sessionEvents
+            ?? throw new \RuntimeException('A delivery expectation or binding requires a durable session event store.');
+    }
+
+    /** Look up the kernel at the point of use. A container may finish booting between calls. */
+    private function kernel(): ?Kernel
+    {
+        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
+
+        return $kernel instanceof Kernel ? $kernel : null;
     }
 
     /**
@@ -593,7 +607,7 @@ class AgentOperations implements CommandProvider
             ...(Capabilities::installed('agent') ? [new Operation(
                 name: 'candidate:state',
                 description: 'Read the current location and byte continuity of a producer-verified single-file trial candidate. A next operation still needs native permission and a fresh state check.',
-                handler: fn (array $input): array => $this->candidateState($input),
+                handler: fn (array $input): array => CandidateProjection::read($input, $this->container, $this->sessionStore(...), evidence: false),
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
@@ -626,7 +640,7 @@ class AgentOperations implements CommandProvider
             ), new Operation(
                 name: 'acceptance:evidence',
                 description: 'Read current candidate, requested test scope and immutable screen review evidence. Full diagnostics remain in the referenced session receipt. This read neither approves nor activates anything.',
-                handler: fn (array $input): array => $this->acceptanceEvidence($input),
+                handler: fn (array $input): array => CandidateProjection::read($input, $this->container, $this->sessionStore(...), evidence: true),
                 inputSchema: [
                     'type' => 'object',
                     'required' => ['session', 'workspace', 'test', 'screen'],
@@ -1148,9 +1162,9 @@ class AgentOperations implements CommandProvider
             // La convención SE LLAMA, no se copia (evidence/0141): reimplementarla aquí con un
             // `str_replace` es exactamente el defecto que esa acta cerró.
             $nombres = array_values(array_filter(array_map(
-                static fn (object $op): string => class_exists(McpProjector::class)
-                    ? McpProjector::toolName((string) ($op->name ?? ''))
-                    : (string) ($op->name ?? ''),
+                static fn (Operation $op): string => class_exists(McpProjector::class)
+                    ? McpProjector::toolName($op->name)
+                    : $op->name,
                 $deSesion,
             )));
             sort($nombres);
@@ -1220,8 +1234,7 @@ class AgentOperations implements CommandProvider
             return ['ok' => false, 'error' => 'missing `name`: which operation'];
         }
 
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return [
                 'ok' => false,
                 'name' => $name,
@@ -1312,8 +1325,7 @@ class AgentOperations implements CommandProvider
      */
     public function houseStart(?string $vendor = null): array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return ['ok' => false, 'error' => 'this app has no kernel, so there is no house to start from yet'];
         }
         $root = $kernel->root();
@@ -1472,8 +1484,7 @@ class AgentOperations implements CommandProvider
      */
     public function routesList(): array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return ['ok' => false, 'error' => 'this app has no kernel, so there is no route table to list yet'];
         }
         $routes = Routes::table($kernel);
@@ -1512,8 +1523,7 @@ class AgentOperations implements CommandProvider
      */
     public function serve(array $input): array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return ['ok' => false, 'error' => 'this app has no kernel, so there is nothing to serve yet'];
         }
         $root = $kernel->root();
@@ -1682,8 +1692,7 @@ class AgentOperations implements CommandProvider
      */
     public function houseContext(): array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return [
                 'ok' => false,
                 'error' => 'this app has no kernel, so there is no booted house to explain yet',
@@ -1919,7 +1928,7 @@ class AgentOperations implements CommandProvider
      * operaciones, no su ejecución. Se le da un corredor que revienta si alguien lo llama, porque un
      * corredor de mentiras que devuelve algo plausible sería peor que uno que falta.
      *
-     * @return list<object>
+     * @return list<Operation>
      */
     private function herramientasDeLaSesion(SessionStore $store, string $sessionId, ?\Closure $corredor = null): array
     {
@@ -1972,8 +1981,7 @@ class AgentOperations implements CommandProvider
      */
     private function offeredTools(?SessionStore $store): ?OfferedTools
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return null;
         }
 
@@ -1983,7 +1991,7 @@ class AgentOperations implements CommandProvider
         ];
 
         return new OfferedTools(array_map(
-            static fn (object $op): string => McpProjector::toolName((string) ($op->name ?? '')),
+            static fn (Operation $op): string => McpProjector::toolName($op->name),
             $operaciones,
         ));
     }
@@ -2353,8 +2361,8 @@ class AgentOperations implements CommandProvider
         // Validate before any session mutation or provider call. Scope belongs to the caller,
         // never to answer prose or the arguments of the model's last evidence read.
         try {
-            if (array_intersect(['expectation', 'deliveryCandidate'], array_keys($input)) !== [] && $this->sessionEvents === null) {
-                throw new \RuntimeException('A delivery expectation or binding requires a durable session event store.');
+            if (array_intersect(['expectation', 'deliveryCandidate'], array_keys($input)) !== []) {
+                $this->deliveryEvents();
             }
             // A run with a store always has a session id by here: an empty one was given a name above.
             $rows = $store !== null ? $store->stream($sessionId) : [];
@@ -2388,7 +2396,9 @@ class AgentOperations implements CommandProvider
                         throw new \RuntimeException('Diagnostic output requires a structured-output gateway and a format-aware agent intake.');
                     }
                     // Validate effective provider support before any session change or model call.
-                    (new LlmService($llave, $modelo, $proveedor))->withStructuredOutput(DiagnosticContract::outputFormat($criterion));
+                    $format = DiagnosticContract::outputFormat($criterion)
+                        ?? throw new \RuntimeException('The declared diagnostic output format is unavailable.');
+                    (new LlmService($llave, $modelo, $proveedor))->withStructuredOutput($format);
                 }
             }
             $expectation = DeliveryExpectation::read($rows, $sessionId);
@@ -2509,10 +2519,10 @@ class AgentOperations implements CommandProvider
             }
 
             if ($expectedAsked !== null) {
-                DeliveryExpectation::record($this->sessionEvents, $sessionId, $expectedAsked, ObservedExecutor::fromContext($context));
+                DeliveryExpectation::record($this->deliveryEvents(), $sessionId, $expectedAsked, ObservedExecutor::fromContext($context));
             }
             if ($candidateAsked !== null) {
-                DeliveryScope::recordCandidate($this->sessionEvents, $sessionId, $candidateRoot, $candidateAsked, ObservedExecutor::fromContext($context));
+                DeliveryScope::recordCandidate($this->deliveryEvents(), $sessionId, $candidateRoot, $candidateAsked, ObservedExecutor::fromContext($context));
             }
 
             if ($deliveryAsked !== null && $delivery === null) {
@@ -2526,8 +2536,7 @@ class AgentOperations implements CommandProvider
             // until the next turn. Judged against the live catalogue and refused whole when an
             // entry cannot be judged or demands a signature — never narrowed in silence.
             if ($grantsAsked !== []) {
-                $kernelDeGrants = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-                if (!$kernelDeGrants instanceof Kernel) {
+                if (($kernelDeGrants = $this->kernel()) === null) {
                     return ['ok' => false, 'error' => 'a grant needs the app catalogue to be judged against, and this app exposes none'];
                 }
                 $sembrado = (new LaunchGrants())->seed(
@@ -2601,7 +2610,6 @@ class AgentOperations implements CommandProvider
 
         $compuerta = null;
         $contabilidad = [];
-        /** @var list<array<string, mixed>> $decisionesDeSesion cada sí, con la operación y los argumentos que el humano vio */
         $decisionesDeSesion = [];
         $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
         if ($sessionId !== '' && $store !== null && $kernel instanceof Kernel) {
@@ -2610,6 +2618,8 @@ class AgentOperations implements CommandProvider
                 // THE APP'S DECLARED POLICY, so the gate can read the composed ceiling of a call —
                 // its owner's authority and its certified descents (greenhouse decisions/0058). Null
                 // when the app declares none, and then the gate decides by the flag as it always did.
+                // Session::$decisions is a list of decision records. Older stores can lack the field.
+                /** @var list<array<string, mixed>> $decisionesDeSesion */
                 $decisionesDeSesion = ContratoInstalado::arreglo($viva, 'decisions');
                 // ONE BUILDER, so a collaborator cannot be forgotten in one gate and remembered in
                 // another (greenhouse decisions/0058, 0059). It was: the pin's own method caught a
@@ -3028,29 +3038,26 @@ class AgentOperations implements CommandProvider
                 $grabadora,
                 $this->tableroDePlan($sessionId, $store),
             );
-            if ($currentReportTask !== null && ($this->runTermination === null || $this->runTermination->reason === RunEnd::FinalAnswer)) {
-                $judgments = array_values(array_filter($store->stream($sessionId), static fn ($event) =>
-                    $event->seq > $beforeDiagnostic && $event->type === \Milpa\AppRuntime\Agent\SessionReportTaskJudge::EVENT));
-                $verdict = $this->terminationObservation()['answerVerdict'] ?? null;
-                if (count($judgments) !== 1 || ($verdict['status'] ?? null) !== 'accepted'
-                    || $judgments[0]->payload !== ['candidate' => $respuesta, 'verdict' => $verdict]
-                    || ($verdict['candidateSha256'] ?? null) !== hash('sha256', $respuesta)
-                    || ($verdict['evidence']['criterionSha256'] ?? null) !== $currentReportTask['sha256']) {
-                    throw new \RuntimeException('report_task_missing_current_judgment');
+            if (($currentReportTask !== null || $currentDiagnostic !== null)
+                && ($this->runTermination === null || $this->runTermination->reason === RunEnd::FinalAnswer)) {
+                foreach ([
+                    [$currentReportTask, \Milpa\AppRuntime\Agent\SessionReportTaskJudge::EVENT, 'report_task_missing_current_judgment'],
+                    [$currentDiagnostic, SessionDiagnosticJudge::EVENT, 'The diagnostic has no current native answer judgment.'],
+                ] as [$contract, $eventType, $failure]) {
+                    if ($contract === null) {
+                        continue;
+                    }
+                    $judgments = array_values(array_filter($store?->stream($sessionId) ?? [], static fn ($event) =>
+                        $event->seq > $beforeDiagnostic && $event->type === $eventType));
+                    $verdict = $this->terminationObservation()['answerVerdict'] ?? null;
+                    if (count($judgments) !== 1 || ($verdict['status'] ?? null) !== 'accepted'
+                        || $judgments[0]->payload !== ['candidate' => $respuesta, 'verdict' => $verdict]
+                        || ($verdict['candidateSha256'] ?? null) !== hash('sha256', $respuesta)
+                        || ($verdict['evidence']['criterionSha256'] ?? null) !== $contract['sha256']) {
+                        throw new \RuntimeException($failure);
+                    }
                 }
             }
-            if ($currentDiagnostic !== null && ($this->runTermination === null || $this->runTermination->reason === RunEnd::FinalAnswer)) {
-                $judgments = array_values(array_filter($store->stream($sessionId), static fn ($e) =>
-                    $e->seq > $beforeDiagnostic && $e->type === SessionDiagnosticJudge::EVENT));
-                $verdict = $this->terminationObservation()['answerVerdict'] ?? null;
-                if (count($judgments) !== 1 || ($verdict['status'] ?? null) !== 'accepted'
-                    || $judgments[0]->payload !== ['candidate' => $respuesta, 'verdict' => $verdict]
-                    || ($verdict['candidateSha256'] ?? null) !== hash('sha256', $respuesta)
-                    || ($verdict['evidence']['criterionSha256'] ?? null) !== $currentDiagnostic['sha256']) {
-                    throw new \RuntimeException('The diagnostic has no current native answer judgment.');
-                }
-            }
-
         } catch (RunInterrupted $e) {
             // THE EXCEPTION IS THE PROOF (greenhouse decisions/0466): an orchestrator that does not report
             // its own termination left the fact as `unknown`, while the interruption was never in doubt.
@@ -3338,6 +3345,8 @@ class AgentOperations implements CommandProvider
             && $this->runTermination !== null
             && \in_array($this->runTermination->reason, [RunEnd::FinalAnswer, RunEnd::EpilogueExhausted], true)
         ) {
+            // Both ClosureVerdict and DeliveryClosure supply these fields alongside their own evidence.
+            /** @var array{verified: bool, reasons: list<string>, scope?: string, ...} $closure */
             $closure = $this->closureOfTheLegThatEnds($store, $pausada);
             $resultado['closure'] = $closure;
             if ($this->sessionEvents !== null) {
@@ -3570,7 +3579,7 @@ class AgentOperations implements CommandProvider
             // they go there and the system prompt stays still for the whole leg.
             $referenceSession = $this->promptSession?->id;
             $referenceStore = $referenceSession === null ? null : $this->sessions();
-            $referenceEvents = $referenceStore?->stream($referenceSession) ?? [];
+            $referenceEvents = $referenceSession === null ? [] : ($referenceStore?->stream($referenceSession) ?? []);
             $referenceStart = $referenceEvents === [] ? 0 : max(array_map(static fn ($event): int => $event->seq, $referenceEvents));
             // AND WHAT THE SESSION LEFT HALF DONE RIDES THERE TOO (greenhouse decisions/0604, rule D): the operation
             // scaffolds that landed and that nothing has written since, read from the record on every call — so the
@@ -3589,7 +3598,7 @@ class AgentOperations implements CommandProvider
             return $orquestador->run(
                 $prompt,
                 $system,
-                $history,
+                array_values($history),
                 $onStep,
             );
         } finally {
@@ -3680,7 +3689,7 @@ class AgentOperations implements CommandProvider
             }
             $rows = $store->stream($this->callerReportTask->session);
             $declared = \Milpa\AppRuntime\Agent\ReportTaskContract::read($rows, $this->callerReportTask->session);
-            if ($declared === null || $declared['task'] !== $this->callerReportTask->toArray()) {
+            if ($rows === [] || $declared === null || $declared['task'] !== $this->callerReportTask->toArray()) {
                 throw new \RuntimeException('report_task_factory_declaration');
             }
             return new AgentOrchestrator(
@@ -3951,6 +3960,27 @@ class AgentOperations implements CommandProvider
     }
 
     /**
+     * Capture this leg's seat for one refusal handler. The catalogue and ledger are read later,
+     * at the time of the refusal, so a verb promoted during this leg is already visible.
+     *
+     * @template T of \Closure
+     *
+     * @param \Closure(Kernel, SessionStore, string, string): T $factory
+     *
+     * @return T|null
+     */
+    private function forSeat(\Closure $factory): ?\Closure
+    {
+        $session = $this->sesionDeLosPermisos;
+        $kernel = $this->kernel();
+        $store = $this->sessionStore();
+
+        return $session === null || $session === '' || $kernel === null || $store === null
+            ? null
+            : $factory($kernel, $store, $session, $kernel->root());
+    }
+
+    /**
      * What the seat's frontier would offer a person for one call this leg was just refused — its scope, or null
      * (greenhouse evidence/1113). Null without a session, a house or a store: then no refusal ends a leg for it.
      *
@@ -3958,17 +3988,12 @@ class AgentOperations implements CommandProvider
      */
     private function frontierOfTheSeat(): ?\Closure
     {
-        $session = $this->sesionDeLosPermisos;
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        $store = $this->sessionStore();
-        if ($session === null || $session === '' || !$kernel instanceof Kernel || $store === null) {
-            return null;
-        }
-        $root = $kernel->root();
-
-        // What the house built is asked when a call is refused, not when the leg began: a verb landed during it.
-        return static fn (string $tool, array $arguments): ?string
-            => SeatFrontier::forRoot($root, $store, \Milpa\AppRuntime\Agent\BuiltCapabilities::of($kernel))->wouldOffer($session, $tool, $arguments)['permission'] ?? null;
+        return $this->forSeat(static fn (Kernel $kernel, SessionStore $store, string $session, string $root): \Closure =>
+            static fn (string $tool, array $arguments): ?string => SeatFrontier::forRoot(
+                $root,
+                $store,
+                \Milpa\AppRuntime\Agent\BuiltCapabilities::of($kernel),
+            )->wouldOffer($session, $tool, $arguments)['permission'] ?? null);
     }
 
     /**
@@ -3984,14 +4009,12 @@ class AgentOperations implements CommandProvider
      */
     private function rehearsalOfItsOwnVerbs(): ?\Closure
     {
-        $session = $this->sesionDeLosPermisos;
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        $store = $this->sessionStore();
-        if ($session === null || $session === '' || !$kernel instanceof Kernel || $store === null) {
-            return null;
-        }
-        $root = $kernel->root();
+        return $this->forSeat($this->rehearsal(...));
+    }
 
+    /** @return \Closure(string, array<string, mixed>, ?string): ?string */
+    private function rehearsal(Kernel $kernel, SessionStore $store, string $session, string $root): \Closure
+    {
         return function (string $tool, array $arguments, ?string $principal) use ($session, $kernel, $store, $root): ?string {
             // NO LEDGER TO WRITE THAT IT HAPPENED, NO REHEARSAL: the fact is the one trace a rehearsal leaves, so a
             // house that cannot append it runs nothing — decided here, before anything runs.
@@ -4036,8 +4059,7 @@ class AgentOperations implements CommandProvider
      */
     private function grownDoor(ToolRegistry $registry, ?ToolCallGate $gate): ?\Closure
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (! $kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return null;
         }
         $root = $kernel->root();
@@ -4156,7 +4178,7 @@ class AgentOperations implements CommandProvider
      *
      * @param array<string, mixed> $input
      *
-     * @return array<string, mixed>|null
+     * @return array{ok: true, answer: string, session: string, steps: 0, tools: 0, answeredWithoutModel: true, closureSeq: int, closure: array<string, mixed>}|null
      */
     private function answerAClosedSession(array $input): ?array
     {
@@ -4198,7 +4220,9 @@ class AgentOperations implements CommandProvider
      */
     private function deliveryClosure(SessionStore $store, Session $session): array
     {
-        return LegClosure::atTheEnd($session, $store->stream($session->id), fn (array $contract): array => $this->acceptanceEvidence($contract), $this->lastingCalls(), $this->admittedWork());
+        $observe = fn (array $contract): array => CandidateProjection::read($contract, $this->container, $this->sessionStore(...), evidence: true);
+
+        return LegClosure::atTheEnd($session, $store->stream($session->id), $observe, $this->lastingCalls(), $this->admittedWork());
     }
 
     /**
@@ -4238,8 +4262,7 @@ class AgentOperations implements CommandProvider
      */
     private function exercise(SessionStore $store, string $sessionId, string $capability, int $seq): ?array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return null;
         }
         $stream = $store->stream($sessionId);
@@ -4272,8 +4295,7 @@ class AgentOperations implements CommandProvider
         if ($this->admittedWork !== false) {
             return $this->admittedWork;
         }
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return $this->admittedWork = null;
         }
         try {
@@ -4302,52 +4324,6 @@ class AgentOperations implements CommandProvider
         } catch (\Throwable) {
             return $this->lastingCalls = null;
         }
-    }
-
-    /**
-     * Read the SDK through the app's actual session and configured draft authorities.
-     *
-     * @param array<string,mixed> $input
-     *
-     * @return array<string,mixed>
-     */
-    private function acceptanceEvidence(array $input): array
-    {
-        $session = is_string($input['session'] ?? null) ? trim($input['session']) : '';
-        $workspace = is_string($input['workspace'] ?? null) ? $input['workspace'] : '';
-        if ($session === '' || $workspace === '' || !is_array($input['test'] ?? null) || !is_array($input['screen'] ?? null)) {
-            return ['ok' => false, 'error' => 'Session, candidate workspace, test scope and screen target are required.'];
-        }
-        $store = $this->sessionStore();
-        if ($store === null || $store->load($session) === null) {
-            return ['ok' => false, 'error' => 'The requested session does not exist here.'];
-        }
-        $root = \Milpa\AppRuntime\Support\AppRoot::of($this->container, 'acceptance:evidence');
-        $drafts = $this->container->has(ScreenDrafts::class) ? $this->container->get(ScreenDrafts::class) : null;
-        return ['ok' => true, 'session' => $session] + AcceptanceEvidence::read($root, $store->stream($session), $workspace, $input['test'], $input['screen'], $drafts);
-    }
-
-    /**
-     * The native operation and public SDK share the same candidate projection.
-     *
-     * @param array<string, mixed> $input
-     *
-     * @return array<string, mixed>
-     */
-    private function candidateState(array $input): array
-    {
-        $session = \is_string($input['session'] ?? null) ? trim($input['session']) : '';
-        $workspace = \is_string($input['workspace'] ?? null) ? $input['workspace'] : '';
-        if ($session === '' || $workspace === '') {
-            return ['ok' => false, 'error' => 'Both session and workspace are required.'];
-        }
-        $store = $this->sessionStore();
-        if ($store === null || $store->load($session) === null) {
-            return ['ok' => false, 'error' => 'The requested session does not exist here.'];
-        }
-        $root = \Milpa\AppRuntime\Support\AppRoot::of($this->container, 'candidate:state');
-
-        return ['ok' => true, 'session' => $session] + CandidateState::read($root, $store->stream($session), $workspace);
     }
 
     /**
@@ -5476,8 +5452,7 @@ class AgentOperations implements CommandProvider
      */
     private function declareRole(array $input): array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return ['ok' => false, 'error' => 'no kernel: roles are written under the app root'];
         }
 
@@ -5563,8 +5538,7 @@ class AgentOperations implements CommandProvider
     /** @return array{ok: bool, roles: list<array<string, mixed>>} */
     private function listRoles(): array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return ['ok' => false, 'roles' => []];
         }
 
@@ -5577,8 +5551,7 @@ class AgentOperations implements CommandProvider
     /** @return array{ok: bool, skills: list<array<string, mixed>>} */
     private function listSkills(): array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return ['ok' => false, 'skills' => []];
         }
 
@@ -5647,8 +5620,7 @@ class AgentOperations implements CommandProvider
      */
     private function skillNamed(string $name): Skill|array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return ['ok' => false, 'error' => 'no kernel: skills are read from the app root'];
         }
 
@@ -5888,8 +5860,7 @@ class AgentOperations implements CommandProvider
      */
     protected function constitution(): ?string
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (! $kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return null;
         }
         $verdict = Foundation::verdict($kernel->root());
@@ -5947,13 +5918,8 @@ class AgentOperations implements CommandProvider
      */
     protected function pluginMetadata(): array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
-            return [];
-        }
-
         $metas = [];
-        foreach ($kernel->plugins() as $plugin) {
+        foreach ($this->kernel()?->plugins() ?? [] as $plugin) {
             $atributos = (new \ReflectionClass($plugin))->getAttributes(PluginMetadata::class);
             if ($atributos !== []) {
                 $metas[] = $atributos[0]->newInstance();
@@ -6007,13 +5973,8 @@ class AgentOperations implements CommandProvider
      */
     protected function promptSectionsOfPlugins(): array
     {
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
-            return [];
-        }
-
         $secciones = [];
-        foreach ($kernel->plugins() as $plugin) {
+        foreach ($this->kernel()?->plugins() ?? [] as $plugin) {
             if (!$plugin instanceof ToolProviderInterface) {
                 continue;
             }
@@ -6181,8 +6142,7 @@ class AgentOperations implements CommandProvider
             return [];
         }
 
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return [];
         }
 
@@ -6273,8 +6233,7 @@ class AgentOperations implements CommandProvider
         ?array &$declarations = null,
     ): ?ToolRegistry {
         $declarations = [];
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
+        if (($kernel = $this->kernel()) === null) {
             return null;
         }
 
