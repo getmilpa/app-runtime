@@ -7,7 +7,6 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
-use Milpa\Agent\EffectObservation;
 use Milpa\EventStore\Event;
 
 /** Derive a single-file candidate from native receipts and current files (greenhouse 0375/0692). */
@@ -54,7 +53,7 @@ final class CandidateState
         ], $observation);
     }
 
-    /** @param array{?Event,?Event,array<string,mixed>|null}|null $receipts
+    /** @param array{?Event,?Event,array<string,mixed>|null,?Event}|null $receipts
      * @return array<string,mixed>
      */
     private static function producer(string $root, bool $member, ?array $receipts): array
@@ -62,34 +61,37 @@ final class CandidateState
         if ($receipts === null) {
             return ['reason' => 'invalid_stream'];
         }
-        [$run, $call, $result] = $receipts;
+        [$run, $call, $result, $previous] = $receipts;
         return match (true) {
             $run === null => ['reason' => 'trial_receipt_missing'],
             ($run->payload['exit'] ?? null) !== 0 => ['state' => 'contradicted', 'reason' => 'trial_failed'],
             $call === null || $result === null || $call->seq <= $run->seq => ['reason' => 'producer_result_missing'],
-            ($run->payload['operation'] ?? null) !== $call->payload['tool'] => ['reason' => 'unsupported_producer'],
-            default => self::inspect($root, $member, $run, $call, $result),
+            default => CandidateReceiptLocator::problem($run, $call, $result) ?? self::inspect($root, $member, $run, $call, $result, $previous),
         };
     }
 
     /** @param array<string,mixed> $result
      * @return array<string,mixed>
      */
-    private static function inspect(string $root, bool $member, Event $run, Event $call, array $result): array
+    private static function inspect(string $root, bool $member, Event $run, Event $call, array $result, ?Event $previous): array
     {
-        $next = ['operation' => 'sandbox:promote', 'arguments' => ['workspace' => $run->payload['workspace']]];
-        $problem = self::callProblem($run->payload, $call->payload, $result, $next);
-        if ($problem !== null) {
-            return $problem;
-        }
         $expected = $run->payload['report'] ?? null;
-        $path = $result['output']['file'] ?? null;
-        $finish = $call->payload['tool'] === 'implement' && ($call->payload['arguments']['mode'] ?? null) === 'finish';
-        if (!is_string($path) || !self::matches($expected, $path, $finish, $result['changed'] ?? null)) {
+        $path = $result['output']['file'];
+        $finish = self::finish($call);
+        $proof = null;
+        if (StagingCleanupProof::required($call, $result, $path, $expected, $previous)) {
+            $proof = StagingCleanupProof::read($run, $call, $result, $path, $previous);
+            if ($proof === null) {
+                return ['reason' => 'staging_cleanup_unproven'];
+            }
+        } elseif (!self::matches($expected, $path, $finish, $result['changed'] ?? null)) {
             return ['reason' => 'single_file_candidate_not_proven'];
         }
-        $observed = self::location($root, $member, $next, $expected, $path, $finish);
-        $observed['artifact'] = ['path' => $path, 'sha256' => $expected[$path]['sha256']];
+        $observed = self::location($root, $member, CandidateReceiptLocator::next($run), $expected, $path, $finish, $proof);
+        if ($expected === [] || $observed['reason'] === 'staging_cleanup_unproven') {
+            return $observed;
+        }
+        $observed['artifact'] = ['path' => $path, 'sha256' => $proof->landed ?? $expected[$path]['sha256']];
         $observed['verification'] = ['scope' => 'producer_declaration', 'detail' => $result['output']['verified']];
         $observed['evidence'] = ['trialRunSeq' => $run->seq, 'toolCallSeq' => $call->seq] + ($observed['evidence'] ?? []);
         return $observed;
@@ -100,11 +102,11 @@ final class CandidateState
      *
      * @return array<string,mixed>
      */
-    private static function location(string $root, bool $member, array $next, array $expected, string $path, bool $finish): array
+    private static function location(string $root, bool $member, array $next, array $expected, string $path, bool $finish, ?StagingCleanupProof $proof): array
     {
         try {
             $tree = new CandidateTreeInspector($root, $next['arguments']['workspace'], $path);
-            $observed = $tree->inspect($expected, $finish ? $path . '.milpa-part' : null, $member);
+            $observed = $tree->inspect($expected, $finish && $proof === null ? $path . '.milpa-part' : null, $member, $proof);
             if (($observed['state'] ?? null) === 'pending') {
                 $observed['next'] = $next + ['requiresRecheck' => true];
             }
@@ -117,47 +119,16 @@ final class CandidateState
         }
     }
 
-    /** @param array<string,mixed> $run
-     * @param array<string,mixed> $call
-     * @param array<string,mixed> $result
-     * @param array<string,mixed> $next
-     *
-     * @return array<string,string>|null
-     */
-    private static function callProblem(array $run, array $call, array $result, array $next): ?array
+    private static function finish(Event $call): bool
     {
-        return match (true) {
-            !is_array($call['arguments'] ?? null)
-                || EffectObservation::argumentsDigest($call['arguments']) !== ($run['arguments_digest'] ?? null)
-                => ['state' => 'contradicted', 'reason' => 'arguments_mismatch'],
-            ($call['resultChars'] ?? null) !== mb_strlen($call['result']) => ['reason' => 'producer_result_incomplete'],
-            !self::verified($call, $result) => ['reason' => 'verification_not_declared'],
-            ($result['to_apply'] ?? null) !== $next => ['state' => 'contradicted', 'reason' => 'continuation_mismatch'],
-            default => null,
-        };
-    }
-
-    /** @param array<string,mixed> $call
-     * @param array<string,mixed> $result
-     */
-    private static function verified(array $call, array $result): bool
-    {
-        return ($call['ok'] ?? null) === true && ($call['awaitingConfirmation'] ?? true) === false
-            && ($result['ran_in_trial'] ?? null) === true && ($result['applied'] ?? null) === false
-            && self::declared($result['output'] ?? null);
-    }
-
-    private static function declared(mixed $out): bool
-    {
-        return is_array($out) && ($out['ok'] ?? null) === true
-            && is_string($out['verified'] ?? null) && trim($out['verified']) !== '';
+        return $call->payload['tool'] === 'implement' && ($call->payload['arguments']['mode'] ?? null) === 'finish';
     }
 
     /** A finish consumes the exact sibling. It never grants permission to disregard other deletions.
      */
     private static function matches(mixed $report, string $path, bool $finish, mixed $changed): bool
     {
-        if (!is_array($report) || !self::fileEntry($report[$path] ?? null)) {
+        if (!is_array($report) || !StagingCleanupProof::fileEntry($report[$path] ?? null)) {
             return false;
         }
         $delta = [$path => $report[$path]['status']];
@@ -169,11 +140,5 @@ final class CandidateState
             $delta[$staging] = 'deleted';
         }
         return count($report) === count($delta) && $changed === $delta;
-    }
-
-    private static function fileEntry(mixed $file): bool
-    {
-        return is_array($file) && in_array($file['status'] ?? '', ['added', 'modified'], true)
-            && is_string($file['sha256'] ?? null) && preg_match('/^[a-f0-9]{64}$/D', $file['sha256']) === 1;
     }
 }

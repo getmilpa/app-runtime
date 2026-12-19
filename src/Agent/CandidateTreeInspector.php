@@ -64,19 +64,31 @@ final readonly class CandidateTreeInspector
      *
      * @return array<string,mixed>
      */
-    public function inspect(array $expected, ?string $staging, bool $member): array
+    public function inspect(array $expected, ?string $legacy, bool $member, ?StagingCleanupProof $proof): array
     {
-        $file = $expected[$this->path];
-        if (($file['status'] === 'modified') !== isset($this->manifest[$this->path])) {
+        if ($proof !== null && !$proof->consistent($this->manifest, $this->path, isset($expected[$this->path]))) {
+            return ['reason' => 'staging_cleanup_unproven'];
+        }
+        $file = $expected[$this->path] ?? null;
+        if ($file !== null && ($file['status'] === 'modified') !== isset($this->manifest[$this->path])) {
             return ['state' => 'contradicted', 'reason' => 'baseline_status_mismatch'];
         }
-        if ($staging !== null && ($this->manifest[$staging] ?? null) !== $file['sha256']) {
+        // Legacy finish has no independent preimage or normalization receipt.
+        if ($legacy !== null && ($this->manifest[$legacy] ?? null) !== $expected[$this->path]['sha256']) {
             return ['state' => 'contradicted', 'reason' => 'consumed_staging_not_proven'];
         }
+        return $this->locate($expected, $proof->staging ?? $legacy, $member);
+    }
+
+    /** @param array<string,array{status:string,sha256:?string}> $expected
+     * @return array<string,mixed>
+     */
+    private function locate(array $expected, ?string $staging, bool $member): array
+    {
         $receipt = $this->directory . 'promoted.json';
         return file_exists($this->resolve($receipt))
             ? $this->promoted($receipt, $expected, $staging, $member)
-            : $this->pending($receipt, $expected, $member);
+            : $this->pending($receipt, $expected, $member, $staging);
     }
 
     /** A settled receipt records the entire diff. Retained members deliberately omit input freshness.
@@ -109,8 +121,8 @@ final readonly class CandidateTreeInspector
     private function promotionConflict(string $raw, array $expected, ?string $staging, bool $member): ?string
     {
         return match (true) {
-            json_decode($raw, true, flags: JSON_THROW_ON_ERROR) !== $expected => 'promotion_receipt_mismatch',
-            $this->hash($this->path) !== $expected[$this->path]['sha256'] => 'promoted_bytes_changed',
+            $expected === [] || json_decode($raw, true, flags: JSON_THROW_ON_ERROR) !== $expected => 'promotion_receipt_mismatch',
+            $this->hash($this->path) !== ($expected[$this->path]['sha256'] ?? $this->manifest[$this->path]) => 'promoted_bytes_changed',
             $staging !== null && file_exists($this->resolve($staging)) => 'consumed_staging_reappeared',
             !$member && !$this->unchanged([$this->path, $staging]) => 'recorded_input_changed',
             default => null,
@@ -122,7 +134,7 @@ final readonly class CandidateTreeInspector
      *
      * @return array<string,mixed>
      */
-    private function pending(string $receipt, array $expected, bool $member): array
+    private function pending(string $receipt, array $expected, bool $member, ?string $staging): array
     {
         if ($member) {
             return ['reason' => 'member_promotion_missing'];
@@ -134,12 +146,15 @@ final readonly class CandidateTreeInspector
         if ($ws->manifest() !== $this->manifest) {
             return ['reason' => 'observation_changed'];
         }
-        $conflict = $this->copyConflict($ws, $expected);
+        $conflict = $this->copyConflict($ws, $expected, $staging);
         if ($conflict !== null) {
             return ['state' => 'contradicted', 'reason' => $conflict];
         }
         if ($ws->stale() !== [] || $ws->diff() !== $expected || !$this->sameManifest() || file_exists($this->resolve($receipt))) {
             return ['reason' => 'observation_changed'];
+        }
+        if ($expected === []) {
+            return ['reason' => 'no_pending_change'];
         }
         return ['state' => 'pending', 'reason' => 'candidate_and_baseline_match',
             'evidence' => ['baselineSha256' => hash('sha256', $this->raw)], 'inputScope' => 'native_copied_inputs'];
@@ -158,10 +173,11 @@ final readonly class CandidateTreeInspector
 
     /** @param array<string,array{status:string,sha256:?string}> $expected
      */
-    private function copyConflict(TrialWorkspace $ws, array $expected): ?string
+    private function copyConflict(TrialWorkspace $ws, array $expected, ?string $staging): ?string
     {
         return match (true) {
             $ws->diff() !== $expected => 'candidate_bytes_changed',
+            $staging !== null && file_exists($this->resolve($this->directory . 'copy/' . $staging)) => 'consumed_staging_reappeared',
             !$this->unchanged([]) => 'recorded_input_changed',
             !$ws->hasCurrentInputs() => 'copied_inputs_changed',
             default => null,
