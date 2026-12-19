@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\Agent\SessionFile;
 use Milpa\Agent\SessionStore;
 use Milpa\EventStore\EventStoreInterface;
 use Milpa\EventStore\FileEventStore;
@@ -102,7 +103,9 @@ final class SessionStores
 
         $path = $dir . '/agent-sessions.jsonl';
         if (self::$last === null || self::$last[0] !== $path) {
-            self::$last = [$path, new FileEventStore($path)];
+            // The agent owns the choice of fields. Older installations still provide a v1 file store.
+            $reader = class_exists(SessionFile::class) ? SessionFile::open($path) : new FileEventStore($path);
+            self::$last = [$path, $reader];
         }
 
         return self::$last[1];

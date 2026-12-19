@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Operations;
 
+use Milpa\Agent\SessionEvent;
+use Milpa\Agent\SessionFile;
 use Milpa\Agent\SessionStore;
 use Milpa\AiGateway\OptionTable;
 use Milpa\AiGateway\PlanBoard;
@@ -22,9 +24,11 @@ use Milpa\AppRuntime\Agent\SessionStores;
 use Milpa\AppRuntime\Agent\SurfaceBroadcaster;
 use Milpa\AppRuntime\Operations\AgentOperations;
 use Milpa\Container\DIContainer;
+use Milpa\EventStore\Event;
 use Milpa\EventStore\EventStoreInterface;
 use Milpa\EventStore\FileEventStore;
 use Milpa\EventStore\InMemoryEventStore;
+use Milpa\EventStore\ProjectedReplayInterface;
 use Milpa\Runtime\Kernel;
 use Milpa\ToolRuntime\Gate\ToolCallGate;
 use Milpa\ToolRuntime\Gate\ToolCallRecorder;
@@ -102,6 +106,37 @@ final class ALegFitsInItsMemoryTest extends TestCase
         self::assertInstanceOf(SessionStore::class, $other);
         self::assertNull($other->load('s'));
         self::assertSame('updated', $agent->sessionStore()?->load('s')?->goal);
+    }
+
+    public function testDirectPromotionAndTheLegKeepBothListsWithoutRetainingTheirRepeatedBytes(): void
+    {
+        $root = $this->house();
+        $container = $this->containerOver($root);
+        $writer = new FileEventStore($root . '/var/agent-sessions.jsonl');
+        (new SessionStore($writer))->start('s', 'same goal');
+        $payload = [
+            'messages' => [['role' => 'user', 'content' => str_repeat('m', 32768)]],
+            'window' => [['role' => 'user', 'content' => str_repeat('w', 32768)]],
+        ];
+        for ($seq = 2; $seq <= 161; ++$seq) {
+            $writer->append(new Event(SessionStore::PREFIX . 's', SessionEvent::ModelCalled->value, $payload, $seq));
+        }
+
+        $promotion = SessionStores::forPromotion($container, $root);
+        self::assertInstanceOf(SessionStore::class, $promotion);
+        $leg = (new AgentOperations($container))->sessionStore();
+        self::assertInstanceOf(SessionStore::class, $leg);
+        $before = memory_get_usage();
+        $events = $promotion->stream('s');
+        $retained = memory_get_usage() - $before;
+
+        self::assertCount(161, $events);
+        self::assertSame($payload, $events[160]->payload);
+        self::assertSame($events[160], $leg->stream('s')[160]);
+        self::assertSame('same goal', $leg->load('s')?->goal);
+        if (class_exists(SessionFile::class) && interface_exists(ProjectedReplayInterface::class)) {
+            self::assertLessThan(4 * 1024 * 1024, $retained, 'each list alone would retain five MiB without sharing');
+        }
     }
 
     public function testTheDeclaredStoreIsKeptUnlessItsSinkNeedsABroadcastBridge(): void
