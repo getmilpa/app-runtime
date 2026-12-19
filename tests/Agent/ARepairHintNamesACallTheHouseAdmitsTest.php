@@ -62,7 +62,21 @@ final class ARepairHintNamesACallTheHouseAdmitsTest extends TestCase
     /** @return list<string> every phase the installed landing gate can put in a rejection receipt */
     private static function phases(): array
     {
-        $source = (string) file_get_contents((string) (new \ReflectionClass(ImplementHandler::class))->getFileName());
+        // Older packages keep all judges in the handler. Newer packages delegate
+        // to sibling Implement* files. Discover both layouts from the installed code.
+        $handler = (new \ReflectionClass(ImplementHandler::class))->getFileName();
+        $files = $handler === false ? false : glob(dirname($handler) . '/Implement*.php');
+        if ($files === false || !in_array($handler, $files, true)) {
+            throw new \RuntimeException('Cannot locate the installed implementation gate.');
+        }
+        $source = '';
+        foreach ($files as $file) {
+            $contents = file_get_contents($file);
+            if ($contents === false || $contents === '') {
+                throw new \RuntimeException("Cannot read the installed judge at {$file}.");
+            }
+            $source .= $contents . "\n";
+        }
         preg_match_all("/'phase' => '([a-z-]+)'/", $source, $found);
         $phases = array_values(array_unique($found[1]));
         sort($phases);
