@@ -78,18 +78,94 @@ use Milpa\ToolRuntime\Contracts\ToolContext;
  */
 final readonly class CapabilityOperations implements CommandProvider
 {
+    /** Common fields of an installed contract and an advertised release. */
+    private const array ENTRY = [
+        'package' => ['type' => 'string', 'description' => 'Composer package accepted by capabilities:enable'],
+        'title' => ['type' => 'string', 'description' => 'What it is, in one line'],
+        'unlocks' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'What becomes possible once it is installed'],
+        'briefing' => ['type' => 'string', 'description' => 'Short operational guide for this capability, when published'],
+        'kind' => ['type' => 'string', 'description' => 'Marketplace entry kind'],
+        'graduated' => ['type' => ['string', 'null'], 'description' => 'Version with graduation evidence, if any'],
+        'latest' => ['type' => 'string', 'description' => 'Latest advertised version'],
+        'provenance' => [
+            'type' => 'object',
+            'properties' => ['publisher' => ['type' => 'string'], 'repository' => ['type' => 'string']],
+        ],
+        'evidence' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Published evidence references'],
+    ];
+
+    private const array CATALOGUE = [
+        'type' => 'object',
+        'properties' => [
+            'ok' => ['type' => 'boolean', 'description' => 'False only when the catalogue itself could not be read'],
+            'source' => ['type' => 'string', 'description' => 'Where the answer came from: the app manifest, the dated index, or the built-in list'],
+            // DECLARED BECAUSE IT IS RETURNED (evidence/0129). The first version of this
+            // schema left it out, and the diff against the cattle's real output exhibited
+            // it: not a lie, since nothing was in excess, but an omission — and an agent
+            // planning against an incomplete schema does not know the key exists.
+            'hint' => ['type' => 'string', 'description' => 'What to do next when there is something worth suggesting; absent when there is not'],
+            'installed' => [
+                'type' => 'array',
+                'description' => 'What this app can do today',
+                'items' => [
+                    'type' => 'object',
+                    'properties' => [
+                        ...self::ENTRY,
+                        'id' => ['type' => 'string', 'description' => 'The capability id this house uses in its guards, e.g. «agent-runs»'],
+                        'provides' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'The surfaces it contributes'],
+                    ],
+                    'required' => ['id', 'package', 'title'],
+                ],
+            ],
+            'available' => [
+                'type' => 'array',
+                'description' => 'What this app could do and does not yet — each with the command that grows it',
+                'items' => [
+                    'type' => 'object',
+                    'properties' => [
+                        ...self::ENTRY,
+                        'id' => ['type' => ['string', 'null'], 'description' => 'The capability id when known'],
+                        'version' => ['type' => 'string', 'description' => 'Published version from the index, when known'],
+                        'command' => ['type' => 'string', 'description' => 'The exact command that installs it'],
+                    ],
+                    'required' => ['package', 'command'],
+                ],
+            ],
+            'ports' => [
+                'type' => 'object',
+                'description' => 'The seams a capability can plug into, mapped to provider descriptions',
+            ],
+            'verified' => ['type' => 'boolean', 'description' => 'Whether the registry snapshot verified under the local Ed25519 policy'],
+            'signature' => [
+                'type' => 'object',
+                'description' => 'Verified signature header and detached value',
+                'properties' => ['alg' => ['type' => 'string'], 'keyId' => ['type' => 'string'], 'value' => ['type' => 'string']],
+                'required' => ['alg', 'keyId', 'value'],
+                'additionalProperties' => false,
+            ],
+            'key_id' => ['type' => 'string', 'description' => 'Authenticated signing key identifier'],
+            'registry' => ['type' => 'string', 'format' => 'uri', 'description' => 'Configured marketplace endpoint'],
+            'index_source' => ['type' => 'string', 'description' => 'Origin of the cached contracts'],
+            'derived_at' => ['type' => 'string', 'description' => 'Publication or observation time of the cached index'],
+            'age_seconds' => ['type' => 'integer', 'minimum' => 0, 'description' => 'Age of the cached snapshot at read time'],
+            'fallback_reason' => ['type' => 'string', 'description' => 'Why the signed registry did not supply this catalogue'],
+            'complete' => ['type' => 'boolean', 'description' => 'True when backed by a derived or marketplace index, false on offline floor'],
+            'grow' => ['type' => 'string', 'description' => 'Command to derive the full index when on the offline floor'],
+        ],
+        'required' => ['ok'],
+    ];
+
     // No constructor, on purpose: `Support\Operations::declared()` builds a provider with the
     // container as soon as it takes one parameter, so a "just for tests" parameter would receive the
     // container in production. The provider contract decides this class's shape.
 
     /**
-     * @return list<Operation>
-     */
-    /**
      * Las operaciones de capacidades que este grupo aporta al registro.
      *
      * Se devuelven en vez de registrarse solas: quien arma el registro decide qué grupos entran y
      * con qué autoridad, y un grupo que se auto-registrara le quitaría esa decisión.
+     *
+     * @return list<Operation>
      */
     public function operations(): array
     {
@@ -100,261 +176,175 @@ final readonly class CapabilityOperations implements CommandProvider
                 description: 'What this app can do today, and the command that grows it',
                 handler: fn (array $input): array => Capabilities::answer(),
                 inputSchema: ['type' => 'object', 'properties' => [], 'required' => []],
-                // WHAT COMES BACK — and `capabilities:enable` demands a `capability` that nothing said
-                // where to get (evidence/0095, 0098). Its declared edge has pointed here since
-                // evidence/0098 and came out «unpublished» because this operation published nothing.
-                // The chain already ran; it was simply invisible.
-                //
-                // ── THE THREE COLLECTIONS DO NOT SHARE A SHAPE, AND THAT WAS MEASURED ─────────────
-                //
-                // `installed` carries an `id` and what each capability provides; `available` carries
-                // neither and carries instead the command that installs it. Declaring the second by
-                // copying the first would have invented a row — and in THIS house `available` is
-                // empty, so its shape could not be observed here at all: it was read from a newborn
-                // app under `var/lab/`, where six are available (evidence/0129).
-                outputSchema: [
-                    'type' => 'object',
-                    'properties' => [
-                        'ok' => ['type' => 'boolean', 'description' => 'False only when the catalogue itself could not be read'],
-                        'source' => ['type' => 'string', 'description' => 'Where the answer came from: the app manifest, the dated index, or the built-in list'],
-                        // DECLARED BECAUSE IT IS RETURNED (evidence/0129). The first version of this
-                        // schema left it out, and the diff against the cattle's real output exhibited
-                        // it: not a lie, since nothing was in excess, but an omission — and an agent
-                        // planning against an incomplete schema does not know the key exists.
-                        'hint' => ['type' => 'string', 'description' => 'What to do next when there is something worth suggesting; absent when there is not'],
-                        'installed' => [
-                            'type' => 'array',
-                            'description' => 'What this app can do today',
-                            'items' => [
-                                'type' => 'object',
-                                'properties' => [
-                                    'id' => ['type' => 'string', 'description' => 'The capability id this house uses in its guards, e.g. «agent-runs»'],
-                                    'package' => ['type' => 'string', 'description' => 'The composer package that ships it'],
-                                    'title' => ['type' => 'string', 'description' => 'What it is, in one line'],
-                                    'unlocks' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'What becomes possible once it is present'],
-                                    'provides' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'The surfaces it contributes'],
-                                    'briefing' => ['type' => 'string', 'description' => 'Short operational guide for this capability, when published'],
-                                ],
-                                'required' => ['id', 'package', 'title'],
-                            ],
-                        ],
-                        'available' => [
-                            'type' => 'array',
-                            'description' => 'What this app could do and does not yet — each with the command that grows it',
-                            'items' => [
-                                'type' => 'object',
-                                'properties' => [
-                                    'id' => ['type' => ['string', 'null'], 'description' => 'The capability id when known'],
-                                    'package' => ['type' => 'string', 'description' => 'The package name — what capabilities:enable asks for'],
-                                    'title' => ['type' => 'string', 'description' => 'What it is, in one line'],
-                                    'unlocks' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'What becomes possible once it is installed'],
-                                    'version' => ['type' => 'string', 'description' => 'Published version from the index, when known'],
-                                    'briefing' => ['type' => 'string', 'description' => 'Short operational guide from the index, when published'],
-                                    'command' => ['type' => 'string', 'description' => 'The exact command that installs it'],
-                                ],
-                                'required' => ['package', 'command'],
-                            ],
-                        ],
-                        'ports' => [
-                            'type' => 'object',
-                            'description' => 'The seams a capability can plug into, mapped to provider descriptions',
-                        ],
-                        'complete' => ['type' => 'boolean', 'description' => 'True when backed by a derived or marketplace index, false on offline floor'],
-                        'grow' => ['type' => 'string', 'description' => 'Command to derive the full index when on the offline floor'],
-                    ],
-                    'required' => ['ok'],
-                ],
+                // Discovery publishes the producer edge for enable (evidence/0095, 0098 and 0129).
+                // An installed entry provides a known id and its actual surfaces. An offer can
+                // have a nullable id, a published version and an installation command.
+                outputSchema: self::CATALOGUE,
                 mutating: false,
                 // EVERY SURFACE. If the agent cannot call it, the system shows the way only to
                 // whoever already knew where to look.
                 surfaces: ['cli', 'tui', 'mcp', 'http'],
             ),
-            new Operation(
-                name: 'capabilities:refresh',
-                effects: new EffectProfile(
-                    // Writes the dated index artifact under `var/` — a cache, deletable without loss.
-                    Mutation::Persistent,
-                    // Reads the package registry. Nothing is sent beyond the request itself.
-                    Externality::ThirdParty,
-                    // DEGRADED, and the degradation IS the result (greenhouse evidence/0553).
-                    //
-                    // This claimed `Guaranteed` backed by «delete var/capability-index.json» — a
-                    // sentence, not an operation. Nothing can run it, nothing can check it ran, and no
-                    // gate can put it through the ceremony this call went through. The index is a cache
-                    // and deleting it loses nothing, so recovering it by hand is cheap — but cheap is
-                    // not the same as guaranteed, and only a named inverse earns the lower scrutiny.
-                    //
-                    // If an operation to forget the index is ever declared, this becomes `Guaranteed`
-                    // naming it. Until then it says what it is.
-                    Reversibility::ManualRecovery,
-                    // It changes what this app KNOWS exists — never what it can do.
-                    Authority::Read,
-                    subject: Subject::Data,
-                    rollbackContract: 'delete var/capability-index.json',
-                ),
-                description: 'Derive the capability index from what the registry publishes, dated',
-                handler: fn (array $input): array => $this->refresh(),
-                inputSchema: ['type' => 'object', 'properties' => []],
-                mutating: true,
-                // NOT over http: a web request that makes this server fan out to a registry and
-                // write disk is a surface nobody asked for. The terminal, the TUI and the agent can.
-                surfaces: ['cli', 'tui', 'mcp'],
-            ),
-            new DryRunOperation(
-                name: 'capabilities:enable',
-                effects: new EffectProfile(
-                    Mutation::Persistent,
-                    // Downloads from a package registry. What arrives is code that will run inside
-                    // this app — and by GOV-11 its own declaration about itself is a claim, not a
-                    // classification.
-                    Externality::ThirdParty,
-                    // `composer remove` exists but is not a tested inverse: neither the lock nor the
-                    // vendor closure return to where they were.
-                    Reversibility::ManualRecovery,
-                    // It changes WHAT THIS APP CAN DO. Nothing else in the catalogue does that.
-                    Authority::Privileged,
-                    subject: Subject::Executable,
-                    escalatesOn: ['capability'],
-                ),
-                description: 'Install an opt-in capability by name — one step instead of three',
-                handler: fn (array $input, ?InvocationContext $context = null, ?ToolContext $authority = null): array => $this->enable($input, $context, $authority),
-                inputSchema: [
-                    'type' => 'object',
-                    'properties' => [
-                        'capability' => [
-                            'type' => 'string',
-                            'description' => 'The package name `capabilities` lists under `available`',
-                            // THE PRODUCER CALLS IT `package` AND THIS ASKS FOR `capability` (evidence/0098).
-                            // No naming rule was ever going to join those two, and the description
-                            // already said so in prose: readable by a human, invisible to the graph.
-                            // Declared, the verifier reports it unpublished for as long as
-                            // `capabilities` declares no output — debt LOCATED, which is not the same
-                            // as debt paid.
-                            //
-                            // AND IT NAMES THE COLLECTION, not only the key (evidence/0099). The same
-                            // response carries `package` under `installed` AND under `available`, with
-                            // opposite meanings — what is already here versus what could be added — so
-                            // an edge saying only «key package» sent the verifier to the wrong one and
-                            // it counted nine where the answer is what the registry offers.
-                            'x-milpa-source' => ['tool' => 'capabilities', 'path' => 'available', 'key' => 'package'],
-                        ],
-                        'dry_run' => [
-                            'type' => 'boolean',
-                            'description' => 'Print the exact command instead of running it',
-                        ],
-                    ],
-                    'required' => ['capability'],
-                ],
-                // MUTATING, AND NO SIGNATURE. It goes through the agent's permission gate like every
-                // other mutating tool, but a signature is for what cannot be undone: this is reversed
-                // with `composer remove`, and whoever runs it is already on the terminal of this app —
-                // the same power. It is the argument `token:new` makes, for the same reason. Asking
-                // for a signature here would make it the kind of prompt people approve without
-                // reading, which is how the ones that mattered stop being read.
-                mutating: true,
-                // EL OBJETIVO LO NOMBRA EL HUMANO — y esto lo puso una MEDICIÓN, no una revisión.
-                //
-                // Q-P20-J (2026-08-04): en el brazo donde la petición NO nombraba el paquete, el
-                // agente no llamó `repair` ni una vez —su compuerta sostuvo 0/8— y **instaló igual**,
-                // ocho veces, por esta puerta. `capabilities:enable` cambia la app exactamente igual
-                // que `repair` y no tenía contrato de intención, así que la restricción existía y no
-                // era exhaustiva: se cerró una puerta y quedó la de junto.
-                //
-                // Una compuerta de autoridad que se puede rodear no es una compuerta; es una
-                // sugerencia con mejor prensa. Lo encontró correr el sistema, no leerlo: la prueba
-                // unitaria de `repair` seguía en verde mientras esto pasaba.
-                namedTarget: 'capability',
-                // HTTP joins the surfaces now that it carries the grant (greenhouse decisions/0193): the
-                // runner enforces the same verdict on every surface, and the confirm gate + same-origin
-                // passkey intent ceremony present the consent over HTTP — see the class docblock.
-                // 🚨 THE SCOPE, AND ITS ABSENCE IS WHAT THIS OPERATION'S OWN CLIENT MODULE WARNED
-                // ABOUT. `desktop-capabilities.js` says it in as many words: «the confirm token is the
-                // ONLY thing between a same-origin request and a `composer require` on the host — the
-                // door answers a 428 and then a 201 with no session at all. That is the runtime's to
-                // fix; this module cannot.» It was right, and it stayed right: the runtime closed that
-                // shape for operations that DECLARE a scope, and this one declared none
-                // (greenhouse decisions/0278).
-                //
-                // A policy can only judge what an operation declares. This one installs a package —
-                // it changes WHICH CODE WILL RUN — so what it declares had better be judgeable.
-                scopes: ['capabilities:enable'],
-                surfaces: ['cli', 'tui', 'mcp', 'http'],
-
-                // THE DECLARED CONTRACT (greenhouse decisions/0183): each condition below is one the
-                // handler already enforces — declared here, enforced in Capabilities::install(),
-                // tied by the contract test that violates each and asserts the refusal.
-                preconditions: [
-                    new DeclaredCondition(
-                        'capability-named',
-                        'a non-empty `capability` names what to install — an empty one is refused asking which',
-                    ),
-                    new DeclaredCondition(
-                        'capability-known',
-                        'the requested capability is one `capabilities` lists, installed or available — an unknown name is refused carrying the valid answers',
-                    ),
-                ],
-                postconditions: [
-                    new DeclaredCondition(
-                        'capability-declared-after-install',
-                        'after composer exits 0 the package really declares the capability in this vendor tree — a zero exit without the declaration landing is reported as failure, never as success',
-                    ),
-                ],
-                artifacts: [
-                    'the installed composer package under vendor/',
-                    'the capability operation providers registered in config/operations.php',
-                    // greenhouse decisions/0498: the first passkey's invitation, and the installer's growth.
-                    'on a signed enable that leaves a house recognizing nobody with a panel and a door: one invitation in storage/identity/invitations.json',
-                    'on an install by an enrolled principal: its recognition widened by the operator scopes the capability declares',
-                ],
-                observableEvidence: 'the result: what the install unlocked (re-read from disk after landing), the providers it registered, and any promise mismatch against the dated index',
-            ),
-            // B3 (evidence/0091): `repair` is DECLARED here — a hard dependency of every newborn —
-            // and IMPLEMENTED in `milpa/devtools`, which is opt-in. `doctor` and `make` do not
-            // escape because they live entirely in devtools; only what is split between a hard
-            // package and an optional one does. The doctrine is AgentOperations::operations()'s
-            // own: what cannot be done is not offered.
-            ...(class_exists(Repair::class) ? [new Operation(
-                name: 'repair',
-                effects: new EffectProfile(
-                    Mutation::Persistent,
-                    // Runs `composer require` against a registry — verified in `Doctor\Repair`.
-                    Externality::ThirdParty,
-                    Reversibility::ManualRecovery,
-                    Authority::Privileged,
-                    subject: Subject::Executable,
-                    escalatesOn: ['package'],
-                ),
-                description: 'Apply one repair the diagnosis recommends, by name — and verify it landed',
-                handler: fn (array $input): array => $this->repair($input),
-                inputSchema: [
-                    'type' => 'object',
-                    'properties' => [
-                        'package' => [
-                            'type' => 'string',
-                            'description' => 'The package `php bin/coa doctor` recommends installing, exactly as it names it',
-                        ],
-                        'dry_run' => [
-                            'type' => 'boolean',
-                            'description' => 'Print the exact command instead of running it',
-                        ],
-                    ],
-                    'required' => ['package'],
-                ],
-                mutating: true,
-                // EL OBJETIVO LO NOMBRA EL HUMANO (ADR-0044). Reparar es la operación con más
-                // tentación de decidir sola —el diagnóstico ya «sabe» qué hacer— y por eso es donde
-                // más importa que no lo haga: instalar algo que nadie pidió es cambiar la app por una
-                // conclusión propia. Si la petición no nombra el paquete, la llamada se detiene y
-                // escala.
-                namedTarget: 'package',
-                // The same scope as `capabilities:enable`: repair reinstalls what a capability
-                // needs, so it changes which code will run and its consent is derived from that
-                // ceiling. It opts into no http surface today; the scope is what keeps this judgeable
-                // if it ever does (greenhouse decisions/0278).
-                scopes: ['capabilities:enable'],
-                surfaces: ['cli', 'tui', 'mcp'],
-            )] : []),
+            self::refreshOperation(),
+            $this->enableOperation(),
+            // Repair is implemented in the optional devtools package (evidence/0091).
+            ...(class_exists(Repair::class) ? [$this->repairOperation()] : []),
         ];
+    }
+
+    /** Refresh has its own grant, independent of the authority to install executable code. */
+    private static function refreshOperation(): Operation
+    {
+        return new Operation(
+            name: 'capabilities:refresh',
+            effects: new EffectProfile(
+                // Writes the dated index artifact under `var/` — a cache, deletable without loss.
+                Mutation::Persistent,
+                // Reads the package registry. Nothing is sent beyond the request itself.
+                Externality::ThirdParty,
+                // DEGRADED, and the degradation IS the result (greenhouse evidence/0553).
+                //
+                // This claimed `Guaranteed` backed by «delete var/capability-index.json» — a
+                // sentence, not an operation. Nothing can run it, nothing can check it ran, and no
+                // gate can put it through the ceremony this call went through. The index is a cache
+                // and deleting it loses nothing, so recovering it by hand is cheap — but cheap is
+                // not the same as guaranteed, and only a named inverse earns the lower scrutiny.
+                //
+                // If an operation to forget the index is ever declared, this becomes `Guaranteed`
+                // naming it. Until then it says what it is.
+                Reversibility::ManualRecovery,
+                // It changes what this app KNOWS exists — never what it can do.
+                Authority::Read,
+                subject: Subject::Data,
+                rollbackContract: 'delete var/capability-index.json',
+            ),
+            description: 'Refresh the signed capability catalogue and report the source, date and any fallback',
+            handler: static fn (array $input): array => CapabilityIndex::refresh(),
+            inputSchema: ['type' => 'object', 'properties' => []],
+            mutating: true,
+            // The registry is configured locally. Remote callers still need a scoped
+            // grant and explicit confirmation for the network request and cache write.
+            requiresConfirmation: true,
+            scopes: ['capabilities:refresh'],
+            surfaces: ['cli', 'tui', 'mcp', 'http'],
+        );
+    }
+
+    /**
+     * The named target keeps the same intent boundary as repair (Q-P20-J). The
+     * command takes `capability` from `available[].package`, since `installed`
+     * carries the same field with a different meaning (evidence/0098 and 0099).
+     *
+     * The HTTP policy must judge the scope before the confirmation ceremony
+     * (decisions/0193 and 0278). The executable comes from a third party and
+     * removing it cannot guarantee the old lock file or dependency tree.
+     *
+     * Capabilities::install enforces the conditions below (decisions/0183).
+     * The enrolled operator and first passkey invitation follow decisions/0498.
+     */
+    private function enableOperation(): DryRunOperation
+    {
+        return new DryRunOperation(
+            name: 'capabilities:enable',
+            effects: new EffectProfile(
+                Mutation::Persistent,
+                Externality::ThirdParty,
+                Reversibility::ManualRecovery,
+                Authority::Privileged,
+                subject: Subject::Executable,
+                escalatesOn: ['capability'],
+            ),
+            description: 'Install an opt-in capability by name — one step instead of three',
+            handler: fn (array $input, ?InvocationContext $context = null, ?ToolContext $authority = null): array => $this->enable($input, $context, $authority),
+            inputSchema: [
+                'type' => 'object',
+                'properties' => [
+                    'capability' => [
+                        'type' => 'string',
+                        'description' => 'The package name `capabilities` lists under `available`',
+                        'x-milpa-source' => ['tool' => 'capabilities', 'path' => 'available', 'key' => 'package'],
+                    ],
+                    'dry_run' => [
+                        'type' => 'boolean',
+                        'description' => 'Print the exact command instead of running it',
+                    ],
+                ],
+                'required' => ['capability'],
+            ],
+            mutating: true,
+            namedTarget: 'capability',
+            scopes: ['capabilities:enable'],
+            surfaces: ['cli', 'tui', 'mcp', 'http'],
+            preconditions: [
+                new DeclaredCondition(
+                    'capability-named',
+                    'a non-empty `capability` names what to install — an empty one is refused asking which',
+                ),
+                new DeclaredCondition(
+                    'capability-known',
+                    'the requested capability is one `capabilities` lists, installed or available — an unknown name is refused carrying the valid answers',
+                ),
+            ],
+            postconditions: [
+                new DeclaredCondition(
+                    'capability-declared-after-install',
+                    'after composer exits 0 the package really declares the capability in this vendor tree — a zero exit without the declaration landing is reported as failure, never as success',
+                ),
+            ],
+            artifacts: [
+                'the installed composer package under vendor/',
+                'the capability operation providers registered in config/operations.php',
+                'on a signed enable that leaves a house recognizing nobody with a panel and a door: one invitation in storage/identity/invitations.json',
+                'on an install by an enrolled principal: its recognition widened by the operator scopes the capability declares',
+            ],
+            observableEvidence: 'the result: what the install unlocked (re-read from disk after landing), the providers it registered, and any promise mismatch against the dated index',
+        );
+    }
+
+    /** Only called when the optional repair handler exists. */
+    private function repairOperation(): Operation
+    {
+        return new Operation(
+            name: 'repair',
+            effects: new EffectProfile(
+                Mutation::Persistent,
+                // Runs `composer require` against a registry — verified in `Doctor\Repair`.
+                Externality::ThirdParty,
+                Reversibility::ManualRecovery,
+                Authority::Privileged,
+                subject: Subject::Executable,
+                escalatesOn: ['package'],
+            ),
+            description: 'Apply one repair the diagnosis recommends, by name — and verify it landed',
+            handler: fn (array $input): array => $this->repair($input),
+            inputSchema: [
+                'type' => 'object',
+                'properties' => [
+                    'package' => [
+                        'type' => 'string',
+                        'description' => 'The package `php bin/coa doctor` recommends installing, exactly as it names it',
+                    ],
+                    'dry_run' => [
+                        'type' => 'boolean',
+                        'description' => 'Print the exact command instead of running it',
+                    ],
+                ],
+                'required' => ['package'],
+            ],
+            mutating: true,
+            // EL OBJETIVO LO NOMBRA EL HUMANO (ADR-0044). Reparar es la operación con más
+            // tentación de decidir sola —el diagnóstico ya «sabe» qué hacer— y por eso es donde
+            // más importa que no lo haga: instalar algo que nadie pidió es cambiar la app por una
+            // conclusión propia. Si la petición no nombra el paquete, la llamada se detiene y
+            // escala.
+            namedTarget: 'package',
+            // The same scope as `capabilities:enable`: repair reinstalls what a capability
+            // needs, so it changes which code will run and its consent is derived from that
+            // ceiling. It opts into no http surface today; the scope is what keeps this judgeable
+            // if it ever does (greenhouse decisions/0278).
+            scopes: ['capabilities:enable'],
+            surfaces: ['cli', 'tui', 'mcp'],
+        );
     }
 
     /**
@@ -377,18 +367,19 @@ final readonly class CapabilityOperations implements CommandProvider
         ?array $index = null,
         ?BootProbe $probe = null,
     ): array {
+        $root = $house ?? Capabilities::raizDeLaApp();
         $dryRun = ($input['dry_run'] ?? false) === true;
         $result = Capabilities::install(
             \is_string($input['capability'] ?? null) ? $input['capability'] : '',
-            vendor: $house === null ? null : $house . '/vendor',
+            vendor: $root . '/vendor',
             dryRun: $dryRun,
             // The dated index, when one was derived: it widens `available` to what the registry
             // publishes, and it is the PROMISE the delivery gets compared against afterwards.
-            index: $index ?? CapabilityIndex::read(),
-            root: $house,
+            index: $index ?? CapabilityIndex::read($root),
+            root: $root,
             // What it declares boots in a copy of the house before it lands (greenhouse decisions/0515).
             witness: new HouseBootWitness(
-                $house ?? Capabilities::raizDeLaApp(),
+                $root,
                 $probe ?? new BootProbe(),
                 unconfinedAccepted: AcceptedOnTheConsole::words(),
                 acceptedUnder: ['authorized_by' => (string) $context?->actor, 'authorization' => (string) $context?->authorizationId],
@@ -399,17 +390,7 @@ final readonly class CapabilityOperations implements CommandProvider
         }
 
         // What the install means for the person who made it (greenhouse decisions/0498).
-        return InstallIdentity::settle($result, $house ?? Capabilities::raizDeLaApp(), null, $context, $authority);
-    }
-
-    /**
-     * Derive the index from the registry and persist it dated — the logic lives with its seam.
-     *
-     * @return array<string, mixed>
-     */
-    private function refresh(): array
-    {
-        return CapabilityIndex::refresh();
+        return InstallIdentity::settle($result, $root, null, $context, $authority);
     }
 
     /**

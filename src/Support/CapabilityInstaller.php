@@ -64,6 +64,7 @@ final readonly class CapabilityInstaller
         return $offers === [] ? [
             'ok' => false,
             'error' => "unknown capability «{$request}»",
+            'reason' => $state['fallback_reason'] ?? ($state['complete'] ? 'capability_not_in_index' : 'offline_floor'),
             'available' => array_column($state['available'], 'package'),
         ] : $this->acquire($offers[array_key_last($offers)]['package'], $runner, $dryRun);
     }

@@ -637,7 +637,7 @@ final class Capabilities
      *                                         and the floor answers — whoever holds one passes it
      *                                         (the operation passes {@see CapabilityIndex::read()})
      *
-     * @return array{installed: list<array<string, mixed>>, available: list<array<string, mixed>>, ports: array<string, list<string>>, source: string, complete: bool, grow?: string}
+     * @return array{installed: list<array<string, mixed>>, available: list<array<string, mixed>>, ports: array<string, list<string>>, source: string, complete: bool, verified: bool, derived_at?: string, age_seconds?: int, index_source?: string, registry?: string, signature?: array<string, string>, key_id?: string, fallback_reason?: string, hint?: string, grow?: string}
      */
     public static function state(?string $vendor = null, ?array $index = null): array
     {
@@ -660,7 +660,7 @@ final class Capabilities
      * against a key static analysis swore did not exist. Measured by execution against a booted
      * app (greenhouse decisions/0266).
      *
-     * @return array{ok: bool, installed: list<array<string, mixed>>, available: list<array<string, mixed>>, ports: array<string, list<string>>, source: string, complete: bool, hint?: string}
+     * @return array{ok: bool, installed: list<array<string, mixed>>, available: list<array<string, mixed>>, ports: array<string, list<string>>, source: string, complete: bool, verified: bool, derived_at?: string, age_seconds?: int, index_source?: string, registry?: string, signature?: array<string, string>, key_id?: string, fallback_reason?: string, hint?: string, grow?: string}
      */
     public static function answer(?string $vendor = null): array
     {
@@ -703,7 +703,10 @@ final class Capabilities
     ): array {
         $installer = new CapabilityInstaller($root ?? self::raizDeLaApp(), $vendor, $vendorAfter ?? $vendor, $index, $witness);
 
-        return $installer->install(trim($pedido), $runner, $dryRun);
+        $result = $installer->install(trim($pedido), $runner, $dryRun);
+
+        return $result + CapabilityCatalogue::origin($index)
+            + CapabilityCatalogue::published($index['capabilities'][$result['capability'] ?? ''] ?? null);
     }
 
     /**

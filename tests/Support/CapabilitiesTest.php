@@ -18,6 +18,7 @@ use Milpa\AppRuntime\Operations\CapabilityOperations;
 use Milpa\AppRuntime\Support\Capabilities;
 use Milpa\AppRuntime\Support\CapabilityComposerManifest;
 use Milpa\AppRuntime\Support\CapabilityInstallPolicy;
+use Milpa\Command\Effect\Externality;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -355,13 +356,8 @@ final class CapabilitiesTest extends TestCase
         self::assertIsArray($r['promise_mismatch'] ?? null, 'la diferencia con la promesa no quedó registrada');
     }
 
-    /**
-     * `capabilities:refresh` exists with its effects said: it reaches a third-party registry, it
-     * writes a deletable cache, and it never changes what the app can DO — only what it knows
-     * exists. And it is not offered over http: a web request that makes this server fan out to a
-     * registry is a surface nobody asked for.
-     */
-    public function testRefreshDeclaresItsEffectsAndStaysOffTheWeb(): void
+    /** Reaching the registry and writing its dated artifact requires a scoped, confirmed act. */
+    public function testRefreshOffersTheGovernedHttpSurface(): void
     {
         $refresh = null;
         foreach ((new CapabilityOperations())->operations() as $o) {
@@ -372,7 +368,10 @@ final class CapabilitiesTest extends TestCase
 
         self::assertNotNull($refresh, 'capabilities:refresh no se ofrece');
         self::assertTrue($refresh->mutating, 'escribe el artefacto y lo dice');
-        self::assertNotContains('http', $refresh->surfaces ?? []);
+        self::assertSame(Externality::ThirdParty, $refresh->effects?->externality);
+        self::assertSame(['cli', 'tui', 'mcp', 'http'], $refresh->surfaces);
+        self::assertTrue($refresh->requiresConfirmation);
+        self::assertSame(['capabilities:refresh'], $refresh->scopes);
     }
 
     /** A delivery that matches its promise carries no mismatch — the field only exists when true. */

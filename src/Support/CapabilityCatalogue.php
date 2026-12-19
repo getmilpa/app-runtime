@@ -29,35 +29,100 @@ final class CapabilityCatalogue
      *
      * @param array<string, mixed>|null $index
      *
-     * @return array{installed: list<array<string, mixed>>, available: list<array<string, mixed>>, ports: array<string, list<string>>, source: string, complete: bool, grow?: string}
+     * @return array{installed: list<array<string, mixed>>, available: list<array<string, mixed>>, ports: array<string, list<string>>, source: string, complete: bool, verified: bool, derived_at?: string, age_seconds?: int, index_source?: string, registry?: string, signature?: array<string, string>, key_id?: string, fallback_reason?: string, hint?: string, grow?: string}
      */
     public static function state(?string $vendor, ?array $index): array
     {
         $installed = Capabilities::declaredBy($vendor);
         $indexed = \is_array($index['capabilities'] ?? null) ? $index['capabilities'] : [];
-        $date = \is_string($index['derived_at'] ?? null) ? $index['derived_at'] : null;
+        $facts = self::origin($index);
+        $date = $facts['derived_at'] ?? null;
+        $trust = $facts['verified'] ? 'verified Ed25519' : 'unverified';
 
         return [
-            'installed' => array_map(self::installed(...), array_keys($installed), array_values($installed)),
+            'installed' => array_map(
+                static fn (string $package, array $cap): array => self::installed($package, $cap) + self::published($indexed[$package] ?? null),
+                array_keys($installed),
+                array_values($installed),
+            ),
             'available' => self::offers(array_diff_key($indexed, $installed), array_diff_key(Capabilities::knownOptIns(), $installed)),
             'ports' => Capabilities::ports($vendor),
             'source' => $date !== null
-                ? "registry index derived {$date}, offline floor beneath"
+                ? "cached {$trust} registry index derived {$date}, offline floor beneath"
                 : 'offline floor — no derived index; run `capabilities:refresh` to build one',
             'complete' => $date !== null,
             ...($date === null ? ['grow' => Capabilities::cli() . 'capabilities:refresh'] : []),
-        ];
+        ] + $facts;
+    }
+
+    /**
+     * Attach the same dated facts to discovery, installation and a retained snapshot.
+     * Verification describes the index. An installed contract still speaks for the
+     * actual software on disk, even when the registry lists a different version.
+     *
+     * @param array<string, mixed>|null $index
+     *
+     * @return array{verified: bool, derived_at?: string, age_seconds?: int, index_source?: string, registry?: string, signature?: array<string, string>, key_id?: string, fallback_reason?: string}
+     */
+    public static function origin(?array $index): array
+    {
+        $verified = ($index['verified'] ?? false) === true;
+        $origin = ['verified' => $verified] + self::date($index['derived_at'] ?? null);
+        if (\is_string($index['source'] ?? null)) {
+            $origin['index_source'] = $index['source'];
+        }
+        if (\is_string($index['registry'] ?? null)) {
+            $origin['registry'] = $index['registry'];
+        }
+
+        return $origin + self::trust($verified, $index ?? []);
+    }
+
+    /**
+     * @param array<string, mixed> $index
+     *
+     * @return array{signature?: array<string, string>, key_id?: string, fallback_reason?: string}
+     */
+    private static function trust(bool $verified, array $index): array
+    {
+        if (!$verified) {
+            return \is_string($index['fallback_reason'] ?? null) ? ['fallback_reason' => $index['fallback_reason']] : [];
+        }
+
+        return (\is_string($index['key_id'] ?? null) ? ['key_id' => $index['key_id']] : [])
+            + (\is_array($index['signature'] ?? null) ? ['signature' => array_filter($index['signature'], 'is_string')] : []);
+    }
+
+    /** @return array{derived_at?: string, age_seconds?: int} */
+    private static function date(mixed $date): array
+    {
+        if (!\is_string($date) || $date === '') {
+            return [];
+        }
+        $time = strtotime($date);
+
+        return ['derived_at' => $date] + ($time === false ? [] : ['age_seconds' => max(0, time() - $time)]);
+    }
+
+    /**
+     * Project just the published facts that also travel in the install report.
+     *
+     * @return array<string, mixed>
+     */
+    public static function published(mixed $entry): array
+    {
+        return \is_array($entry) ? array_intersect_key($entry, array_flip(['kind', 'graduated', 'latest', 'provenance', 'evidence'])) : [];
     }
 
     /**
      * The operation cannot accept a vendor path. The supporting API keeps this seam for
      * a caller describing a different vendor tree (greenhouse decisions/0266).
      *
-     * @return array{ok: bool, installed: list<array<string, mixed>>, available: list<array<string, mixed>>, ports: array<string, list<string>>, source: string, complete: bool, hint?: string, grow?: string}
+     * @return array{ok: bool, installed: list<array<string, mixed>>, available: list<array<string, mixed>>, ports: array<string, list<string>>, source: string, complete: bool, verified: bool, derived_at?: string, age_seconds?: int, index_source?: string, registry?: string, signature?: array<string, string>, key_id?: string, fallback_reason?: string, hint?: string, grow?: string}
      */
     public static function answer(?string $vendor): array
     {
-        $state = self::state($vendor, CapabilityIndex::read());
+        $state = self::state($vendor, CapabilityIndex::read($vendor === null ? null : \dirname($vendor)));
         $hint = Capabilities::hintFor($state['available']);
 
         return ['ok' => true, ...$state] + ($hint === null ? [] : ['hint' => $hint]);
@@ -87,11 +152,12 @@ final class CapabilityCatalogue
     private static function offers(array $indexed, array $floor): array
     {
         $offers = [];
+        $indexed = array_filter($indexed, CapabilityIndex::packageName(...), \ARRAY_FILTER_USE_KEY);
         $missing = array_diff_key($floor, array_filter($indexed, static fn (mixed $item): bool => $item !== null));
         $floorRows = array_map(static fn (string $title): array => ['title' => $title], $missing);
         foreach (array_filter($indexed, 'is_array') + $floorRows as $package => $cap) {
             $version = isset($indexed[$package]) ? ['version' => \is_string($cap['version'] ?? null) ? $cap['version'] : ''] : [];
-            $offers[] = self::row($package, $cap, $version + [
+            $offers[] = self::row($package, $cap, self::published($cap) + $version + [
                 'command' => Capabilities::enableCommand() . $package . ' --sign',
             ]);
         }
