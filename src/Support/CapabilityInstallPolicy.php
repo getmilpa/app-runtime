@@ -29,13 +29,7 @@ final class CapabilityInstallPolicy
      */
     public static function isProductionOnlyVendor(string $vendor): bool
     {
-        $file = rtrim($vendor, '/') . '/composer/installed.json';
-        if (!is_file($file)) {
-            return false;
-        }
-        $decoded = json_decode((string) file_get_contents($file), true);
-
-        return \is_array($decoded) && ($decoded['dev'] ?? null) === false;
+        return (CapabilityComposerManifest::read(rtrim($vendor, '/') . '/composer/installed.json')['dev'] ?? null) === false;
     }
 
     /**
@@ -57,11 +51,18 @@ final class CapabilityInstallPolicy
     public static function lockedDevCapability(string $root, string $package): ?array
     {
         $dir = rtrim($root, '/');
-        if (!self::declaredInRequireDev($dir . '/composer.json', $package)) {
+        $dev = CapabilityComposerManifest::read($dir . '/composer.json')['require-dev'] ?? null;
+        if (!\is_array($dev) || !\array_key_exists($package, $dev)) {
             return null;
         }
+        $entries = CapabilityComposerManifest::read($dir . '/composer.lock')['packages-dev'] ?? [];
+        foreach (\is_array($entries) ? $entries : [] as $entry) {
+            if (($entry['name'] ?? null) === $package) {
+                return Capabilities::contract($entry);
+            }
+        }
 
-        return self::capabilityInLockDev($dir . '/composer.lock', $package);
+        return null;
     }
 
     /**
@@ -71,10 +72,7 @@ final class CapabilityInstallPolicy
      */
     public static function alreadyLockedDevResponse(string $root, string $package, bool $isDevOnly): ?array
     {
-        if (!$isDevOnly || !self::isComposerNoDevActive()) {
-            return null;
-        }
-        if (self::lockedDevCapability($root, $package) === null) {
+        if (!$isDevOnly || !self::isComposerNoDevActive() || self::lockedDevCapability($root, $package) === null) {
             return null;
         }
 
@@ -140,20 +138,21 @@ final class CapabilityInstallPolicy
         ?BootWitnessInterface $witness,
     ): array {
         if ($witness instanceof HouseBootWitness) {
-            return self::runThroughWitness($package, $command, $preserveNoDev, $runner, $witness);
+            $run = $witness->composeIfItBoots($command, $runner, false, $preserveNoDev);
+            ['output' => $output, 'said' => $said, 'code' => $code] = $run;
+        } else {
+            [$code, $output] = $runner !== null
+                ? $runner($command)
+                : self::composerRunner($preserveNoDev)($command . ' --no-interaction', $root);
+            $said = [];
         }
+        $failed = match (true) {
+            isset($run['refused']) => self::composerRefusalResponse($package, $command, $run['refused'], $said),
+            $code !== 0 => self::composerExitFailure($package, $command, $output, $said),
+            default => null,
+        };
 
-        $runner ??= self::defaultRunner($root, $preserveNoDev);
-        [$code, $output] = $runner($command);
-        if ($code !== 0) {
-            return [
-                'failed' => self::composerExitFailure($package, $command, $output, []),
-                'output' => $output,
-                'said' => [],
-            ];
-        }
-
-        return ['failed' => null, 'output' => $output, 'said' => []];
+        return compact('failed', 'output', 'said');
     }
 
     /**
@@ -253,52 +252,17 @@ final class CapabilityInstallPolicy
     }
 
     /**
-     * @param null|callable(string, string=): array{0: int, 1: list<string>} $runner
+     * Run in the caller's chosen directory. Both the initial require and a staged
+     * rehearsal preserve an existing production-only installation.
      *
-     * @return array{failed: array<string, mixed>|null, output: list<string>, said: array<string, mixed>}
+     * @return \Closure(string, string): array{0: int, 1: list<string>}
      */
-    private static function runThroughWitness(
-        string $package,
-        string $command,
-        bool $preserveNoDev,
-        ?callable $runner,
-        HouseBootWitness $witness,
-    ): array {
-        $composed = $witness->composeIfItBoots(
-            $command,
-            $runner === null ? null : static fn (string $cmd, string $cwd): array => $runner($cmd, $cwd),
-            false,
-            $preserveNoDev,
-        );
-        if ($composed['refused'] !== null) {
-            return [
-                'failed' => self::composerRefusalResponse($package, $command, $composed['refused'], $composed['said']),
-                'output' => $composed['output'],
-                'said' => $composed['said'],
-            ];
-        }
-        if ($composed['code'] !== 0) {
-            return [
-                'failed' => self::composerExitFailure($package, $command, $composed['output'], $composed['said']),
-                'output' => $composed['output'],
-                'said' => $composed['said'],
-            ];
-        }
-
-        return ['failed' => null, 'output' => $composed['output'], 'said' => $composed['said']];
-    }
-
-    /**
-     * @return \Closure(string): array{0: int, 1: list<string>}
-     */
-    private static function defaultRunner(string $root, bool $preserveNoDev): \Closure
+    public static function composerRunner(bool $preserveNoDev): \Closure
     {
         $envPrefix = $preserveNoDev ? 'COMPOSER_NO_DEV=1 ' : '';
 
-        return static function (string $cmd) use ($root, $envPrefix): array {
-            $output = [];
-            $code = 1;
-            exec('cd ' . ShellArgument::quote($root) . ' && ' . $envPrefix . $cmd . ' --no-interaction 2>&1', $output, $code);
+        return static function (string $cmd, string $cwd) use ($envPrefix): array {
+            exec('cd ' . ShellArgument::quote($cwd) . ' && ' . $envPrefix . $cmd . ' 2>&1', $output, $code);
 
             return [$code, $output];
         };
@@ -337,52 +301,5 @@ final class CapabilityInstallPolicy
         }
 
         return 'nothing was installed, and the house is as it was.';
-    }
-
-    private static function declaredInRequireDev(string $manifestPath, string $package): bool
-    {
-        if (!is_file($manifestPath)) {
-            return false;
-        }
-        $manifest = json_decode((string) file_get_contents($manifestPath), true);
-        $dev = \is_array($manifest) ? ($manifest['require-dev'] ?? null) : null;
-
-        return \is_array($dev) && \array_key_exists($package, $dev);
-    }
-
-    /**
-     * @return array<string, mixed>|null
-     */
-    private static function capabilityInLockDev(string $lockPath, string $package): ?array
-    {
-        if (!is_file($lockPath)) {
-            return null;
-        }
-        $lock = json_decode((string) file_get_contents($lockPath), true);
-        $devPackages = \is_array($lock) ? ($lock['packages-dev'] ?? null) : null;
-        if (!\is_array($devPackages)) {
-            return null;
-        }
-        foreach ($devPackages as $entry) {
-            if (\is_array($entry) && ($entry['name'] ?? null) === $package) {
-                return self::extractCapabilityBlock($entry);
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * @param array<array-key, mixed> $entry
-     *
-     * @return array<string, mixed>|null
-     */
-    private static function extractCapabilityBlock(array $entry): ?array
-    {
-        $extra = \is_array($entry['extra'] ?? null) ? $entry['extra'] : [];
-        $milpa = \is_array($extra['milpa'] ?? null) ? $extra['milpa'] : [];
-        $cap = $milpa['capability'] ?? null;
-
-        return \is_array($cap) && \is_string($cap['id'] ?? null) ? $cap : null;
     }
 }

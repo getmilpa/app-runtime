@@ -31,8 +31,8 @@ final class CapabilityRequirementPlanner
      */
     public static function requiredCapabilities(string $package, string $vendor): array
     {
-        $requires = self::readPackageRequires($vendor);
-        $manifests = Capabilities::declaredBy($vendor);
+        $records = Capabilities::installedPackages($vendor);
+        $requires = array_map(self::requireNamesOf(...), $records);
         $seen = [$package => true];
         $queue = $requires[$package] ?? [];
         $found = [];
@@ -43,8 +43,9 @@ final class CapabilityRequirementPlanner
                 continue;
             }
             $seen[$next] = true;
-            if (isset($manifests[$next])) {
-                $found[$next] = $manifests[$next];
+            $manifest = Capabilities::contract($records[$next]);
+            if ($manifest !== null) {
+                $found[$next] = $manifest;
             }
             array_push($queue, ...$requires[$next]);
         }
@@ -203,31 +204,6 @@ final class CapabilityRequirementPlanner
         }
 
         return $writes;
-    }
-
-    /**
-     * @return array<string, list<string>>
-     */
-    private static function readPackageRequires(string $vendor): array
-    {
-        $file = $vendor . '/composer/installed.json';
-        if (!is_file($file)) {
-            return [];
-        }
-        $json = json_decode((string) file_get_contents($file), true);
-        $packages = \is_array($json) ? ($json['packages'] ?? null) : null;
-        if (!\is_array($packages)) {
-            return [];
-        }
-
-        $requires = [];
-        foreach ($packages as $entry) {
-            if (\is_array($entry) && \is_string($entry['name'] ?? null)) {
-                $requires[$entry['name']] = self::requireNamesOf($entry);
-            }
-        }
-
-        return $requires;
     }
 
     /**

@@ -250,14 +250,7 @@ final class HouseBootWitness implements BootWitnessInterface
      */
     public function composeIfItBoots(string $command, ?callable $run = null, bool $recovery = false, bool $preserveNoDev = false): array
     {
-        $envPrefix = $preserveNoDev ? 'COMPOSER_NO_DEV=1 ' : '';
-        $run ??= static function (string $cmd, string $cwd) use ($envPrefix): array {
-            $out = [];
-            $code = 1;
-            exec('cd ' . ShellArgument::quote($cwd) . ' && ' . $envPrefix . $cmd . ' 2>&1', $out, $code);
-
-            return [$code, $out];
-        };
+        $run ??= CapabilityInstallPolicy::composerRunner($preserveNoDev);
         if (!is_file($this->root . '/vendor/autoload.php')) {
             [$code, $out] = $run($command . ' --no-interaction', $this->root);
 
@@ -623,19 +616,8 @@ final class HouseBootWitness implements BootWitnessInterface
     public static function contentHash(string $composerJson): string
     {
         $content = json_decode($composerJson, true);
-        $content = \is_array($content) ? $content : [];
-        $relevant = [];
-        foreach (['name', 'version', 'require', 'require-dev', 'conflict', 'replace', 'provide', 'minimum-stability', 'prefer-stable', 'repositories', 'extra'] as $key) {
-            if (isset($content[$key])) {
-                $relevant[$key] = $content[$key];
-            }
-        }
-        if (isset($content['config']['platform'])) {
-            $relevant['config']['platform'] = $content['config']['platform'];
-        }
-        ksort($relevant);
 
-        return md5((string) json_encode($relevant));
+        return CapabilityComposerManifest::composerContentHash(\is_array($content) ? $content : []);
     }
 
     /**

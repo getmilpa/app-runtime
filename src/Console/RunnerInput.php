@@ -15,7 +15,9 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Console;
 
 use Milpa\Command\Operation;
+use Milpa\Console\CliProjector;
 use Milpa\Console\CliRunner;
+use Milpa\Console\SequenceReceipts;
 
 /**
  * The input the terminal's runner hands an operation for the tokens it was typed with — derived HERE the way the
@@ -60,5 +62,72 @@ final class RunnerInput
         }
 
         return $bag;
+    }
+
+    /**
+     * Translate positional values and hyphenated flags once for both ordinary and recovery calls.
+     * A positional value fills the next required field, in schema order. A closed schema must
+     * report the first surplus word before a default can grant more than was requested (0616).
+     * Recovery keeps the pre-existing positional projection for the two offline verbs.
+     * Only flag names are normalized. The rest of a value, including any equals signs, stays intact.
+     *
+     * @param list<string> $argv words following the operation name
+     *
+     * @return array{list<string>, ?string} runner tokens and any refusal for a closed schema
+     */
+    public static function terminal(Operation $operation, array $argv, bool $recovery = false): array
+    {
+        $flags = (new CliProjector())->project($operation)->flags;
+        $required = array_keys(array_filter($flags, static fn (array $flag): bool => $flag['required']));
+        $tokens = [];
+        $position = 0;
+        foreach ($argv as $word) {
+            if (!str_starts_with($word, '--')) {
+                if (isset($required[$position])) {
+                    $tokens[] = '--' . $required[$position++] . '=' . $word;
+                } elseif (!$recovery && ($operation->inputSchema['additionalProperties'] ?? null) === false) {
+                    return [[], self::surplus($operation, $word, $position, array_keys($flags))];
+                }
+                continue;
+            }
+            $parts = explode('=', substr($word, 2), 2);
+            $name = str_replace('-', '_', $parts[0]);
+            if ($name !== 'json') {
+                $tokens[] = $name === 'sign' ? '--sign' : '--' . $name . (isset($parts[1]) ? '=' . $parts[1] : '');
+            }
+        }
+
+        return [$tokens, null];
+    }
+
+    /** @param list<string> $names */
+    private static function surplus(Operation $operation, string $word, int $required, array $names): string
+    {
+        $flags = array_map(static fn (string $name): string => '--' . str_replace('_', '-', $name), $names);
+
+        return "«{$word}» was given without a flag, and «" . CommandName::of($operation->name) . '» takes '
+            . ($required === 0 ? 'no argument' : "only {$required}") . ' that way. Nothing ran. '
+            . ($flags === [] ? 'It declares no flags.' : 'Name what it is: ' . implode(', ', $flags) . '.');
+    }
+
+    /**
+     * Let the runner explain invalid arguments. An unsigned terminal may cite a standing
+     * sequence only where this door actually has a receipt book (0522).
+     *
+     * @param list<string> $tokens
+     */
+    public static function unsignedRefusal(Operation $operation, array $tokens, ?SequenceReceipts $receipts): ?string
+    {
+        if (\in_array('--sign', $tokens, true)) {
+            return null;
+        }
+        try {
+            $input = $operation->inputSchema === null ? [] : self::of($operation, $tokens);
+        } catch (\Throwable) {
+            return null;
+        }
+        $refusal = UnsignedTerminal::refusal($operation, $input, $receipts);
+
+        return $refusal === null ? null : implode("\n", $refusal);
     }
 }

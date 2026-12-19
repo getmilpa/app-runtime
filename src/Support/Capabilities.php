@@ -384,25 +384,36 @@ final class Capabilities
      */
     public static function declaredBy(?string $vendor = null): array
     {
-        $declared = [];
-        foreach (self::installedPackages($vendor ?? self::raizDeLaApp() . '/vendor') as $package) {
-            $cap = $package['extra']['milpa']['capability'] ?? null;
-            if (\is_string($package['name'] ?? null) && \is_array($cap) && \is_string($cap['id'] ?? null)) {
-                $declared[$package['name']] = $cap;
-            }
-        }
+        $declared = array_filter(array_map(self::contract(...), self::installedPackages($vendor ?? self::raizDeLaApp() . '/vendor')));
         ksort($declared);
 
         return $declared;
     }
 
-    /** @return array<array-key, mixed> */
-    private static function installedPackages(string $vendor): array
+    /**
+     * Read the capability contract of a single Composer record, installed or locked.
+     *
+     * @param array<string, mixed> $package
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function contract(array $package): ?array
     {
-        $file = $vendor . '/composer/installed.json';
-        $packages = is_file($file) ? (json_decode((string) file_get_contents($file), true)['packages'] ?? null) : null;
+        $cap = $package['extra']['milpa']['capability'] ?? null;
 
-        return \is_array($packages) ? $packages : [];
+        return \is_array($cap) && \is_string($cap['id'] ?? null) ? $cap : null;
+    }
+
+    /**
+     * Read installed records keyed by package, including dependencies without a capability.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    public static function installedPackages(string $vendor): array
+    {
+        $packages = CapabilityComposerManifest::read($vendor . '/composer/installed.json')['packages'] ?? [];
+
+        return array_column(array_filter(\is_array($packages) ? $packages : [], static fn ($p): bool => \is_string($p['name'] ?? null)), null, 'name');
     }
 
     /**

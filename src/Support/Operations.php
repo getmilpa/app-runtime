@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Support;
 
+use Milpa\AppRuntime\Agent\PluginAuthoringPolicy;
+use Milpa\AppRuntime\Agent\RecordedEdit;
 use Milpa\Command\CommandProvider;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Command\Effect\Authority;
@@ -62,69 +64,71 @@ final class Operations
      */
     public static function declared(DIContainerInterface $container, array $declared, string $root): array
     {
-        self::authoringBoundary($container, $root);
-        $operaciones = [];
-        /** @var list<array{0: CatalogueBorrower, 1: list<string>}> $prestatarios */
-        $prestatarios = [];
-
-        foreach ($declared as $clase) {
-            if (!class_exists($clase) || !is_a($clase, CommandProvider::class, true)) {
-                continue;
-            }
-            /** @var CommandProvider $instancia */
-            $instancia = new $clase($container);
-            $suyas = [];
-            foreach ($instancia->operations() as $operacion) {
-                $operaciones[] = $operacion;
-                $suyas[] = $operacion->name;
-            }
-            if ($instancia instanceof CatalogueBorrower) {
-                $prestatarios[] = [$instancia, $suyas];
-            }
-        }
-
-        foreach (self::providers($root) as $proveedor) {
-            $reflexion = new \ReflectionClass($proveedor);
-            /** @var CommandProvider $instancia */
-            $instancia = ($reflexion->getConstructor()?->getNumberOfParameters() ?? 0) > 0
-                ? $reflexion->newInstance($container)
-                : $reflexion->newInstance();
-            $suyas = [];
-            foreach ($instancia->operations() as $operacion) {
-                $operaciones[] = $operacion;
-                $suyas[] = $operacion->name;
-            }
-            if ($instancia instanceof CatalogueBorrower) {
-                $prestatarios[] = [$instancia, $suyas];
-            }
-        }
-
-        // THE ONE QUESTION, where the web surface is told what it serves (the sixth review, 6-M4): no caller is known
-        // here, so a house that keeps a book and does not judge by every door serves nothing.
-        if (\Milpa\AppRuntime\Agent\PluginAuthoringPolicy::closedTo($container, $root, null) !== null) {
-            return [];
-        }
-        // THE BOUNDARY IS TOLD WHAT IT WILL BE ASKED TO RUN (greenhouse decisions/0615, the fifth review, 5-M3). This
-        // installed it and returned: only the terminal and the agent's catalogue told it anything, so the boundary
-        // of a web process knew no operation by name — and its judge of standing grants was not asked.
-        // Run borrowed ceiling resolution identically to Operations::all() (greenhouse decisions/0650).
-        return \Milpa\AppRuntime\Agent\PluginAuthoringPolicy::catalogue($container, array_map(\Milpa\AppRuntime\Agent\RecordedEdit::operation(...), self::withBorrowedCeilings($operaciones, $prestatarios)));
+        return self::collect($container, $root, $declared, null);
     }
 
     /**
-     * @return list<class-string<CommandProvider>>
+     * Both views consume the same provider list, in the same order, on every call.
+     * The live view starts with the booted kernel's commands. Only the web view
+     * instantiates declared plugins, and it knows no caller at route construction.
+     *
+     * Keep 0615's boundary in front of the first provider. It needs the complete
+     * catalogue, including any borrowed ceilings (0650), to judge standing grants.
+     *
+     * @param list<class-string> $declared
+     *
+     * @return list<Operation>
      */
-    private static function providers(string $root): array
+    private static function collect(DIContainerInterface $container, string $root, array $declared, ?Kernel $kernel): array
     {
-        $declarados = $root . '/config/operations.php';
-        if (!is_file($declarados)) {
+        PluginAuthoringPolicy::install($container, $root);
+        $operations = $kernel?->commands() ?? [];
+        $borrowers = [];
+        foreach (self::providers($container, $declared, $root) as $provider) {
+            $own = $provider->operations();
+            foreach ($own as $operation) {
+                $operations[] = $operation;
+            }
+            if ($provider instanceof CatalogueBorrower) {
+                $borrowers[] = [$provider, array_column($own, 'name')];
+            }
+        }
+        if ($kernel === null && PluginAuthoringPolicy::closedTo($container, $root, null) !== null) {
             return [];
         }
 
-        /** @var list<class-string<CommandProvider>> $proveedores */
-        $proveedores = require $declarados;
+        return PluginAuthoringPolicy::catalogue(
+            $container,
+            array_map(RecordedEdit::operation(...), self::withBorrowedCeilings($operations, $borrowers)),
+        );
+    }
 
-        return array_values(array_filter($proveedores, static fn (string $c): bool => class_exists($c)));
+    /**
+     * Yield one provider at a time. A plugin must contribute its operations before the
+     * next constructor runs, and the config list may change after an installation.
+     *
+     * @param list<class-string> $declared
+     *
+     * @return \Generator<int, CommandProvider>
+     */
+    private static function providers(DIContainerInterface $container, array $declared, string $root): \Generator
+    {
+        foreach ($declared as $class) {
+            if (class_exists($class) && is_a($class, CommandProvider::class, true)) {
+                yield new $class($container);
+            }
+        }
+        $file = $root . '/config/operations.php';
+        /** @var list<class-string<CommandProvider>> $providers */
+        $providers = is_file($file) ? require $file : [];
+        foreach ($providers as $class) {
+            if (class_exists($class)) {
+                $type = new \ReflectionClass($class);
+                yield ($type->getConstructor()?->getNumberOfParameters() ?? 0) > 0
+                    ? $type->newInstance($container)
+                    : $type->newInstance();
+            }
+        }
     }
 
     /**
@@ -177,10 +181,7 @@ final class Operations
         /** @var array<string, Operation> $current */
         $current = [];
         foreach ($borrowers as [$borrower, $mine]) {
-            $floor = [];
-            foreach ($borrower->operationsAtTheFloor() as $op) {
-                $floor[$op->name] = $op;
-            }
+            $floor = array_column($borrower->operationsAtTheFloor(), null, 'name');
             self::sameNamesOrRefuse($borrower, array_keys($floor), $mine, 'operationsAtTheFloor()');
             $current += $floor;
         }
@@ -311,46 +312,6 @@ final class Operations
      */
     public static function all(Kernel $kernel, string $root): array
     {
-        self::authoringBoundary($kernel->container(), $root);
-        /** @var list<Operation> $operaciones */
-        $operaciones = $kernel->commands();
-
-        $declarados = $root . '/config/operations.php';
-        if (!is_file($declarados)) {
-            return \Milpa\AppRuntime\Agent\PluginAuthoringPolicy::catalogue($kernel->container(), array_map(\Milpa\AppRuntime\Agent\RecordedEdit::operation(...), $operaciones));
-        }
-
-        /** @var list<class-string<CommandProvider>> $proveedores */
-        $proveedores = require $declarados;
-        /** @var list<array{0: CatalogueBorrower, 1: list<string>}> $prestatarios */
-        $prestatarios = [];
-        foreach ($proveedores as $proveedor) {
-            if (!class_exists($proveedor)) {
-                continue;
-            }
-            $reflexion = new \ReflectionClass($proveedor);
-            /** @var CommandProvider $instancia */
-            $instancia = ($reflexion->getConstructor()?->getNumberOfParameters() ?? 0) > 0
-                ? $reflexion->newInstance($kernel->container())
-                : $reflexion->newInstance();
-
-            $suyas = [];
-            foreach ($instancia->operations() as $operacion) {
-                $operaciones[] = $operacion;
-                $suyas[] = $operacion->name;
-            }
-
-            if ($instancia instanceof CatalogueBorrower) {
-                $prestatarios[] = [$instancia, $suyas];
-            }
-        }
-
-        return \Milpa\AppRuntime\Agent\PluginAuthoringPolicy::catalogue($kernel->container(), array_map(\Milpa\AppRuntime\Agent\RecordedEdit::operation(...), self::withBorrowedCeilings($operaciones, $prestatarios)));
+        return self::collect($kernel->container(), $root, [], $kernel);
     }
-    /** Install the host's policy once; projection and execution consume the same object. */
-    private static function authoringBoundary(DIContainerInterface $container, string $root): void
-    {
-        \Milpa\AppRuntime\Agent\PluginAuthoringPolicy::install($container, $root);
-    }
-
 }

@@ -186,10 +186,7 @@ final class RecipeOperations implements CommandProvider
      */
     public static function recipeInSession(string $sessionId): ?string
     {
-        if (! str_starts_with($sessionId, 'recipe:')) {
-            return null;
-        }
-        $name = substr($sessionId, \strlen('recipe:'));
+        $name = str_starts_with($sessionId, 'recipe:') ? substr($sessionId, \strlen('recipe:')) : '';
 
         return $name === '' ? null : $name;
     }
@@ -309,15 +306,7 @@ final class RecipeOperations implements CommandProvider
                 continue;
             }
 
-            $missing = [];
-            foreach ($loaded->capabilities as $package) {
-                $installed = class_exists(\Composer\InstalledVersions::class)
-                    && \Composer\InstalledVersions::isInstalled($package);
-                $undeclared = $installed ? Capabilities::unwired($root, $manifests[$package] ?? []) : [];
-                if (! $installed || $undeclared !== []) {
-                    $missing[] = $package;
-                }
-            }
+            [, $missing] = $this->requirements($loaded, $root, $manifests);
 
             $recipes[] = [
                 'name' => $loaded->name,
@@ -361,19 +350,16 @@ final class RecipeOperations implements CommandProvider
     }
 
     /**
-     * The plan: the steps, the capabilities, what is missing, and the exact command for each.
+     * A single view of delivery and wiring for both discovery operations.
      *
-     * Every line is derivable without authority — the recipe declares its work, Composer knows what
-     * is installed, `Foundation` knows whether the house is founded, and the session store is either
-     * wired or not. Nothing here mutates, so nothing here is worth a signature.
+     * @param array<string, array<string, mixed>> $manifests
      *
-     * @return array<string, mixed>
+     * @return array{list<array<string, mixed>>, list<string>}
      */
-    private function plan(Recipe $recipe, string $root): array
+    private function requirements(Recipe $recipe, string $root, array $manifests): array
     {
         $missing = [];
         $capabilities = [];
-        $manifests = Capabilities::declaredBy();
         foreach ($recipe->capabilities as $package) {
             $installed = class_exists(\Composer\InstalledVersions::class)
                 && \Composer\InstalledVersions::isInstalled($package);
@@ -390,12 +376,27 @@ final class RecipeOperations implements CommandProvider
                 // `create-project`, so a typed one names something the reader cannot run
                 // (greenhouse decisions/0305).
                 'command' => $ready ? '' : Capabilities::enableCommand() . $package,
-                ...($undeclared === [] ? [] : ['undeclared' => $undeclared]),
-            ];
+            ] + array_filter(['undeclared' => $undeclared]);
             if (! $ready) {
                 $missing[] = $package;
             }
         }
+
+        return [$capabilities, $missing];
+    }
+
+    /**
+     * The plan: the steps, the capabilities, what is missing, and the exact command for each.
+     *
+     * Every line is derivable without authority — the recipe declares its work, Composer knows what
+     * is installed, `Foundation` knows whether the house is founded, and the session store is either
+     * wired or not. Nothing here mutates, so nothing here is worth a signature.
+     *
+     * @return array<string, mixed>
+     */
+    private function plan(Recipe $recipe, string $root): array
+    {
+        [$capabilities, $missing] = $this->requirements($recipe, $root, Capabilities::declaredBy());
 
         // THE PREREQUISITE THAT IS NOT ONE OF THE RECIPE'S OWN: a governed sequence pauses for
         // consent on each STEP — a signature on the apply call cannot be presented for a different
@@ -451,11 +452,10 @@ final class RecipeOperations implements CommandProvider
 
         // ONE READER FOR BOTH DOORS. `recipe:plan` reads the same file this applies, so the reading
         // lives in one place: two readers would be two answers to «what does this recipe say».
-        $loaded = $this->load($name, $root);
-        if (! $loaded instanceof Recipe) {
-            return $loaded;
+        $recipe = $this->load($name, $root);
+        if (!$recipe instanceof Recipe) {
+            return $recipe;
         }
-        $recipe = $loaded;
 
         // THE SAME STORE agent sessions live in, so a pause is recorded where a session already is —
         // never a second truth about what happened (mirrors SessionOperations exactly).
@@ -473,9 +473,8 @@ final class RecipeOperations implements CommandProvider
         $petition = "apply recipe {$name}";
 
         $existing = $store->load($sessionId);
-        $resuming = $existing?->pausedSequence !== null;
 
-        if (! $resuming && $existing === null) {
+        if ($existing === null) {
             // AutonomyMode::Ask: the sequence pauses before any mutation until a human grants it.
             $store->start($sessionId, $petition, AutonomyMode::Ask, by: ObservedExecutor::fromContext($context)->principal);
         }
@@ -488,7 +487,7 @@ final class RecipeOperations implements CommandProvider
         $executor = GovernedDoor::open($kernel, $root, $store, $session, $petition, $context, $authority);
         $driver = new RecipeDriver();
 
-        if ($resuming) {
+        if ($existing?->pausedSequence !== null) {
             return $driver->resume($store, $sessionId, $executor);
         }
 
@@ -502,16 +501,10 @@ final class RecipeOperations implements CommandProvider
         // landed it undeclared — and failed three steps later on «make resolves to no Operation». A
         // capability counts as done only when nothing its manifest names is still undeclared; one that is
         // installed but not declared gets its enable step, which now declares it.
-        $installed = static function () use ($root): array {
-            $usable = [];
-            foreach (Capabilities::declaredBy() as $package => $manifest) {
-                if (Capabilities::unwired($root, $manifest) === []) {
-                    $usable[] = $package;
-                }
-            }
-
-            return $usable;
-        };
+        $installed = static fn (): array => array_keys(array_filter(
+            Capabilities::declaredBy(),
+            static fn (array $manifest): bool => Capabilities::unwired($root, $manifest) === [],
+        ));
 
         return $driver->apply($recipe, $executor, $store, $sessionId, $verdict, $installed);
     }

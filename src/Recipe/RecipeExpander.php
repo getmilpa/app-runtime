@@ -53,36 +53,30 @@ final class RecipeExpander
             );
         }
 
-        $steps = [];
+        $missing = array_filter($recipe->capabilities, static fn (string $name): bool => !\in_array($name, $installedPackages, true));
 
-        if ($frontier === 'proceed-unfounded' && $recipe->foundation !== null) {
-            $steps[] = new SequenceStep('foundation:found', $recipe->foundation);
-        }
+        return [
+            ...($frontier === 'proceed-unfounded' && $recipe->foundation !== null
+                ? [new SequenceStep('foundation:found', $recipe->foundation)] : []),
+            ...array_map(static fn (string $package): SequenceStep => new SequenceStep('capabilities:enable', ['capability' => $package]), $missing),
+            ...array_map(self::work(...), $recipe->work),
+        ];
+    }
 
-        foreach ($recipe->capabilities as $capability) {
-            if (\in_array($capability, $installedPackages, true)) {
-                continue;
-            }
-            $steps[] = new SequenceStep('capabilities:enable', ['capability' => $capability]);
-        }
+    /**
+     * Expand the single shorthand the recipe language admits. A declared kind
+     * takes precedence over a conflicting `what` in the arguments.
+     *
+     * @param array{op: string, args?: array<string, mixed>} $item
+     */
+    private static function work(array $item): SequenceStep
+    {
+        $operation = $item['op'];
+        $args = $item['args'] ?? [];
 
-        foreach ($recipe->work as $item) {
-            $op = $item['op'];
-            $args = $item['args'] ?? [];
-
-            // THE ONLY SPECIAL-CASING ALLOWED: `make:<kind>` names the `make` operation this
-            // runtime actually offers, with the kind carried as an ordinary argument. Nothing
-            // domain-specific decides this — the substring after `make:` is never inspected.
-            if (\str_starts_with($op, 'make:')) {
-                $kind = \substr($op, \strlen('make:'));
-                $steps[] = new SequenceStep('make', ['what' => $kind] + $args);
-                continue;
-            }
-
-            $steps[] = new SequenceStep($op, $args);
-        }
-
-        return $steps;
+        return str_starts_with($operation, 'make:')
+            ? new SequenceStep('make', ['what' => substr($operation, 5)] + $args)
+            : new SequenceStep($operation, $args);
     }
 
     /**
@@ -96,18 +90,11 @@ final class RecipeExpander
      */
     public function foundationFrontier(Recipe $recipe, string $verdict, ?string $foundedDomain): string
     {
-        if ($verdict === 'unfounded') {
-            return 'proceed-unfounded';
-        }
-
-        if ($verdict === 'founded') {
-            if ($recipe->foundation === null) {
-                return 'compatible';
-            }
-
-            return $recipe->foundation['domain'] === $foundedDomain ? 'compatible' : 'incompatible';
-        }
-
-        return 'indeterminate';
+        return match ($verdict) {
+            'unfounded' => 'proceed-unfounded',
+            'founded' => $recipe->foundation === null || $recipe->foundation['domain'] === $foundedDomain
+                ? 'compatible' : 'incompatible',
+            default => 'indeterminate',
+        };
     }
 }

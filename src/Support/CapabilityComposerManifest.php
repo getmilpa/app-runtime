@@ -89,16 +89,8 @@ final class CapabilityComposerManifest
         }
 
         $path = $dir . '/composer.json';
-        $manifest = is_file($path) ? json_decode((string) file_get_contents($path), true) : null;
-        if (!\is_array($manifest)) {
-            return null;
-        }
-
-        $section = self::findPackageSection($manifest, $package);
-        if ($section === null) {
-            return null;
-        }
-
+        $manifest = self::read($path);
+        $section = \array_key_exists($package, (array) ($manifest['require'] ?? [])) ? 'require' : 'require-dev';
         $current = $manifest[$section][$package] ?? null;
         if (!\is_string($current) || preg_match('/\A\^0\.(\d+(?:\.\d+)*)\z/', $current) !== 1) {
             return null;
@@ -170,11 +162,10 @@ final class CapabilityComposerManifest
         ];
 
         $relevantContent = array_intersect_key($manifest, $relevantKeys);
-        if (\is_array($manifest['config'] ?? null)) {
-            foreach (['platform', 'policy'] as $configKey) {
-                if (\array_key_exists($configKey, $manifest['config'])) {
-                    $relevantContent['config'][$configKey] = $manifest['config'][$configKey];
-                }
+        // Locker projects these in this order, omitting null but preserving an empty policy.
+        foreach (['platform', 'policy'] as $key) {
+            if (isset($manifest['config'][$key])) {
+                $relevantContent['config'][$key] = $manifest['config'][$key];
             }
         }
         ksort($relevantContent);
@@ -205,17 +196,16 @@ final class CapabilityComposerManifest
     }
 
     /**
-     * @param array<array-key, mixed> $manifest
+     * Read the optional Composer metadata shared by discovery, installation and dependency planning.
+     * A missing or malformed document provides no evidence of a package or constraint.
+     *
+     * @return array<array-key, mixed>
      */
-    private static function findPackageSection(array $manifest, string $package): ?string
+    public static function read(string $path): array
     {
-        foreach (['require', 'require-dev'] as $candidate) {
-            if (\is_array($manifest[$candidate] ?? null) && \array_key_exists($package, $manifest[$candidate])) {
-                return $candidate;
-            }
-        }
+        $data = is_file($path) ? json_decode((string) file_get_contents($path), true) : null;
 
-        return null;
+        return \is_array($data) ? $data : [];
     }
 
     private static function isSafeVendorNeonPath(string $path): bool

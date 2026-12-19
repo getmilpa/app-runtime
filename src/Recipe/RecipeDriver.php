@@ -137,14 +137,10 @@ final class RecipeDriver
     {
         $said = [];
         foreach ($result->outcomes as $outcome) {
-            if (! \is_array($outcome->result)) {
-                continue;
+            $guidance = \is_array($outcome->result) ? ($outcome->result['guidance'] ?? null) : null;
+            if (\is_string($guidance) && trim($guidance) !== '') {
+                $said[] = ['operation' => $outcome->step->operation, 'guidance' => trim($guidance)];
             }
-            $guidance = $outcome->result['guidance'] ?? null;
-            if (! \is_string($guidance) || trim($guidance) === '') {
-                continue;
-            }
-            $said[] = ['operation' => $outcome->step->operation, 'guidance' => trim($guidance)];
         }
 
         return $said;
@@ -187,23 +183,21 @@ final class RecipeDriver
         string $sequenceId,
         bool $resuming,
     ): array {
+        $frontier = $result->frontier();
+        $counts = ['executed_count' => $result->executedCount(), 'steps_total' => \count($steps)];
+        $pause = static fn (int $at, string $digest): PausedSequence => new PausedSequence(
+            $sequenceId,
+            $digest,
+            array_map(static fn (SequenceStep $step): array => ['operation' => $step->operation, 'arguments' => $step->arguments], $steps),
+            $at,
+        );
         $cursor = $result->pausedCursor($steps);
         if ($cursor !== null) {
-            $paused = new PausedSequence(
-                $sequenceId,
-                $cursor->digest,
-                array_map(
-                    static fn (SequenceStep $step): array => ['operation' => $step->operation, 'arguments' => $step->arguments],
-                    $steps,
-                ),
-                $cursor->nextIndex,
-            );
-
             // 0076 CONTRACT (b): the append IS the frontier's persistence. If it throws, the pause was
             // not written — so it is not resumable, and there is no in-memory cursor to hand back. A
             // process that dies here leaves nothing; a process that catches this reports nothing more.
             try {
-                $store->recordSequencePaused($sessionId, $paused);
+                $store->recordSequencePaused($sessionId, $pause($cursor->nextIndex, $cursor->digest));
             } catch (\Throwable) {
                 return [
                     'ok' => false,
@@ -211,9 +205,7 @@ final class RecipeDriver
                     'paused' => true,
                     'resumable' => false,
                     'reason' => 'pause could not be persisted',
-                    'executed_count' => $result->executedCount(),
-                    'steps_total' => \count($steps),
-                ];
+                ] + $counts;
             }
 
             return [
@@ -221,19 +213,17 @@ final class RecipeDriver
                 'applied' => false,
                 'paused' => true,
                 'resumable' => true,
-                'pending_operation' => $result->frontier()?->step->operation,
+                'pending_operation' => $frontier?->step->operation,
                 // THE REFUSAL REASON, PASSED THROUGH VERBATIM. This driver draws no line between a
                 // real consent pause and an UNJUDGEABLE hard-deny (SessionToolGate::UNJUDGEABLE) —
                 // that classification belongs to the caller, who can inspect this string for the
                 // marker. Dropping it here (as before) left the two frontiers indistinguishable.
-                'pending_reason' => $result->frontier()?->reason,
+                'pending_reason' => $frontier?->reason,
                 // WHICH QUESTION THE RUN PAUSED ON (greenhouse decisions/0633): a surface that paints this pause names
                 // it when it answers, so its answer is refused when another question came to wait after. A later ask
                 // of the SAME operation carries the same id (`perm:<operation>`) and is not told apart — a known limit.
-                'pending_question_id' => $this->pendingQuestionId($store, $sessionId, $result->frontier()?->step->operation),
-                'executed_count' => $result->executedCount(),
-                'steps_total' => \count($steps),
-            ];
+                'pending_question_id' => $this->pendingQuestionId($store, $sessionId, $frontier?->step->operation),
+            ] + $counts;
         }
 
         if ($result->completed()) {
@@ -257,25 +247,9 @@ final class RecipeDriver
             // a clean run keeps its short answer.
             $remaining = self::whatTheStepsSaidRemains($result);
 
-            return $remaining === []
-                ? [
-                    'ok' => true,
-                    'applied' => true,
-                    'paused' => false,
-                    'executed_count' => $result->executedCount(),
-                    'steps_total' => \count($steps),
-                ]
-                : [
-                    'ok' => true,
-                    'applied' => true,
-                    'paused' => false,
-                    'executed_count' => $result->executedCount(),
-                    'steps_total' => \count($steps),
-                    'remaining' => $remaining,
-                ];
+            return ['ok' => true, 'applied' => true, 'paused' => false] + $counts
+                + ($remaining === [] ? [] : ['remaining' => $remaining]);
         }
-
-        $frontier = $result->frontier();
 
         // Not paused, not complete: a step failed (something broke) or was denied (the gate closed it).
         //
@@ -288,15 +262,7 @@ final class RecipeDriver
             $index = array_search($frontier, $result->outcomes, true);
             if (\is_int($index)) {
                 try {
-                    $store->recordSequencePaused($sessionId, new PausedSequence(
-                        $sequenceId,
-                        SequenceCursor::digestOf($steps),
-                        array_map(
-                            static fn (SequenceStep $step): array => ['operation' => $step->operation, 'arguments' => $step->arguments],
-                            $steps,
-                        ),
-                        $index,
-                    ));
+                    $store->recordSequencePaused($sessionId, $pause($index, SequenceCursor::digestOf($steps)));
                 } catch (\Throwable) {
                     // The cursor could not be moved: the failure below is still reported, and the old pause
                     // stands — the shape this branch improves on, never worse than it.
@@ -308,27 +274,16 @@ final class RecipeDriver
         // UNJUDGEABLE call (decisions/0078). Not paused, so nothing was persisted and nothing
         // resumes; not failed, because nothing broke — the gate judged. The reason passes through
         // verbatim, marker included; this driver still draws no line of its own, the runner did.
-        if ($frontier?->status === StepStatus::Denied) {
-            return [
-                'ok' => false,
-                'applied' => false,
-                'paused' => false,
-                'denied' => true,
-                'resumable' => false,
-                'denied_operation' => $frontier->step->operation,
-                'reason' => $frontier->reason,
-                'executed_count' => $result->executedCount(),
-                'steps_total' => \count($steps),
-            ];
-        }
-
         return [
             'ok' => false,
             'applied' => false,
             'paused' => false,
+            ...($frontier?->status === StepStatus::Denied ? [
+                'denied' => true,
+                'resumable' => false,
+                'denied_operation' => $frontier->step->operation,
+            ] : []),
             'reason' => $frontier?->reason,
-            'executed_count' => $result->executedCount(),
-            'steps_total' => \count($steps),
-        ];
+        ] + $counts;
     }
 }

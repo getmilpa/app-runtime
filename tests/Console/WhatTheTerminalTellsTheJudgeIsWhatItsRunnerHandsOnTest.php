@@ -89,4 +89,24 @@ final class WhatTheTerminalTellsTheJudgeIsWhatItsRunnerHandsOnTest extends TestC
         $this->expectException(SchemaCoercionException::class);
         RunnerInput::of($typed, ['--sign']);
     }
+
+    public function testOnlyTheNameOfAFlagIsTranslatedAndSurplusWordsStayVisible(): void
+    {
+        $operation = new Operation('lab:two_words', 'Lab', static fn (): array => [], [
+            'type' => 'object', 'additionalProperties' => false,
+            'properties' => ['first' => ['type' => 'string'], 'save_as' => ['type' => 'string'], 'last' => ['type' => 'string']],
+            'required' => ['first', 'last'],
+        ], scopes: [], effects: EffectProfile::readOnly());
+        $argv = ['alpha', '--save-as=a-b=c', '--json', 'end', '--sign'];
+        $expected = ['--first=alpha', '--save_as=a-b=c', '--last=end', '--sign'];
+
+        self::assertSame([$expected, null], RunnerInput::terminal($operation, $argv));
+        self::assertSame([$expected, null], RunnerInput::terminal($operation, [...$argv, 'extra'], recovery: true));
+        self::assertSame(
+            [[], '«extra» was given without a flag, and «lab:two_words» takes only 2 that way. Nothing ran. Name what it is: --first, --save-as, --last.'],
+            RunnerInput::terminal($operation, [...$argv, 'extra'])
+        );
+        self::assertSame([['--save_as=', '--debug'], null], RunnerInput::terminal($operation, ['--save-as=', '--debug']));
+        self::assertNull(RunnerInput::unsignedRefusal($operation, [], null));
+    }
 }
