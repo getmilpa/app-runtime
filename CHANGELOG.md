@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.244.0](https://github.com/getmilpa/app-runtime/compare/v0.243.0...v0.244.0) (2026-12-19)
+
+
+### Features
+
+* apply a signed starter recipe in one invocation without requiring an agent ([#929](https://github.com/getmilpa/app-runtime/issues/929)) ([72c1a55](https://github.com/getmilpa/app-runtime/commit/72c1a55f5ee16ccc1cd9ad9a6adc87102345efff))
+* opt in to v2 session writes with a fail-closed public setting ([#927](https://github.com/getmilpa/app-runtime/issues/927)) ([feb2e2f](https://github.com/getmilpa/app-runtime/commit/feb2e2f92bd7fef9539aefb721e6b3e38e781f81))
+
 ## [0.243.0](https://github.com/getmilpa/app-runtime/compare/v0.242.10...v0.243.0) (2026-12-19)
 
 ### Features
