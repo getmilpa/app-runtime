@@ -132,7 +132,9 @@ return $loader;
     public function testACandidateNeverContainsABearerCredentialStore(): void
     {
         $canary = 'bearer-' . bin2hex(random_bytes(8));
-        mkdir($this->root . '/storage');
+        if (!is_dir($this->root . '/storage')) {
+            mkdir($this->root . '/storage');
+        }
         file_put_contents($this->root . '/storage/confirm-tokens.json', "{\"held\":\"{$canary}\"}\n");
         file_put_contents($this->root . '/storage/app-data.json', "{\"ok\":true}\n");
 

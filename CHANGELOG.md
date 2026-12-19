@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.242.9](https://github.com/getmilpa/app-runtime/compare/v0.242.8...v0.242.9) (2026-12-19)
+
+### Bug Fixes
+
+* Verify removal of a staged PHP file against its trial history, the normalized PHP bytes and the actual workspace. An inline write that deletes staging without a valid receipt now leaves the candidate indeterminate.
+* Preserve existing finish receipts and recognize a verified cleanup when PHP was already identical. A trial with no pending changes offers no promotion.
+
 ## [0.242.8](https://github.com/getmilpa/app-runtime/compare/v0.242.7...v0.242.8) (2026-12-19)
 
 ### Features

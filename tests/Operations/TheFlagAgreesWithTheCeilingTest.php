@@ -18,6 +18,7 @@ use Milpa\Command\CommandProvider;
 use Milpa\Command\Effect\Mutation;
 use Milpa\Command\Operation;
 use Milpa\Container\DIContainer;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -56,9 +57,8 @@ final class TheFlagAgreesWithTheCeilingTest extends TestCase
 
     /**
      * @param class-string<CommandProvider> $provider
-     *
-     * @dataProvider providers
      */
+    #[DataProvider('providers')]
     public function testEveryOperationsFlagAgreesWithItsCeiling(string $provider): void
     {
         $built = $this->build($provider);
