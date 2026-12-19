@@ -14,7 +14,9 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Console;
 
+use Milpa\AppRuntime\Operations\RecipeOperations;
 use Milpa\Command\Operation;
+use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Console\CliProjector;
 use Milpa\Console\CliRunner;
 use Milpa\Console\SequenceReceipts;
@@ -108,6 +110,28 @@ final class RunnerInput
         return "«{$word}» was given without a flag, and «" . CommandName::of($operation->name) . '» takes '
             . ($required === 0 ? 'no argument' : "only {$required}") . ' that way. Nothing ran. '
             . ($flags === [] ? 'It declares no flags.' : 'Name what it is: ' . implode(', ', $flags) . '.');
+    }
+
+    /**
+     * A stale plan should cost neither a signature nor a replay-ledger entry.
+     * Leave malformed tokens to the CLI's normal schema refusal.
+     *
+     * @param list<string> $tokens
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function planRefusal(Operation $operation, array $tokens, DIContainerInterface $container): ?array
+    {
+        if ($operation->name !== 'recipe:apply' || !\in_array('--sign', $tokens, true)) {
+            return null;
+        }
+        try {
+            $input = self::of($operation, $tokens);
+        } catch (\Milpa\Console\SchemaCoercionException) {
+            return null;
+        }
+
+        return \array_key_exists('plan', $input) ? (new RecipeOperations($container))->planFor($input, true) : null;
     }
 
     /**

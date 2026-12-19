@@ -31,6 +31,7 @@ final readonly class Recipe
         public ?array $foundation,
         public array $capabilities,
         public array $work,
+        public ?string $sourceHash = null,
     ) {
     }
 
@@ -42,7 +43,7 @@ final readonly class Recipe
      *
      * @param array<string, mixed> $decl
      */
-    public static function fromArray(string $name, array $decl): self
+    public static function fromArray(string $name, array $decl, ?string $sourceHash = null): self
     {
         /** @var array{domain: string, objective: string, boundaries?: list<string>}|null $foundation */
         $foundation = $decl['foundation'] ?? null;
@@ -51,6 +52,6 @@ final readonly class Recipe
         /** @var list<array{op: string, args?: array<string, mixed>}> $work */
         $work = $decl['work'] ?? [];
 
-        return new self($name, $foundation, $capabilities, $work);
+        return new self($name, $foundation, $capabilities, $work, $sourceHash);
     }
 }

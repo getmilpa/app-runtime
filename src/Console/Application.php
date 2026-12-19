@@ -335,9 +335,9 @@ final class Application
             return $this->mcp($argv);
         }
 
-        if ($comando === 'doctor' && !Capabilities::installed('devtools')) {
+        if (\in_array($comando, ['doctor', 'repair', 'update'], true) && !Capabilities::installed('devtools')) {
             return $this->faltaCapability(
-                '`doctor` lives in the dev tools, and this app does not have them yet.',
+                '`' . $comando . '` lives in the dev tools, and this app does not have them yet.',
                 Capabilities::enableCommand() . 'milpa/devtools --sign',
             );
         }
@@ -368,22 +368,8 @@ final class Application
         // corriendo la suite contra el paquete instalado desde Packagist, no una prueba local.
         // ACTUALIZAR TAMBIÉN CORRE SIN KERNEL, por lo mismo que `doctor` y `repair`: una app que no
         // arranca es justo la que puede necesitar mover sus versiones.
-        if ($comando === 'update' && !Capabilities::installed('devtools')) {
-            return $this->faltaCapability(
-                '`update` lives in the dev tools, and this app does not have them yet.',
-                Capabilities::enableCommand() . 'milpa/devtools --sign',
-            );
-        }
-
         if ($comando === 'update') {
             return $this->actualizarSinKernel(\array_slice($argv, 2));
-        }
-
-        if ($comando === 'repair' && !Capabilities::installed('devtools')) {
-            return $this->faltaCapability(
-                '`repair` lives in the dev tools, and this app does not have them yet.',
-                Capabilities::enableCommand() . 'milpa/devtools --sign',
-            );
         }
 
         if ($comando === 'repair') {
@@ -698,6 +684,11 @@ final class Application
         $refusal = $identity === null ? RunnerInput::unsignedRefusal($operacion, $tokens, $receipts) : null;
         if ($refusal !== null) {
             return $this->refused($renderer->presentError($refusal));
+        }
+
+        $changed = RunnerInput::planRefusal($operacion, $tokens, $this->kernel()->container());
+        if ($changed !== null) {
+            return $this->refused($renderer->present($changed, false));
         }
 
         // Normalize the reason for a stop before signing the call (0615, D15).

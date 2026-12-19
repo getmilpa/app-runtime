@@ -111,16 +111,45 @@ final class GovernedDoor
             houseRoot: $root,
         );
 
-        // WHEN A STEP MAKES THE APP GROW (`capabilities:enable` writes a provider into config/operations.php),
-        // the next step may name an operation this door was not born with. Asked for a tool the registry does
-        // not know, the door folds the catalogue again, projects what is new, and tells the gate — reading
-        // the app as it is now, never inventing: a tool the app still does not offer stays unjudgeable.
-        // A memo on the DECLARED list: the app grows by a line in config/operations.php, so the fold repeats
-        // only when that file changed — a model naming a tool that does not exist pays nothing per step.
+        return new ConsentBridge(
+            $registry,
+            // THE GRANTS THE HUMAN ALREADY GAVE, or the tool-runtime gate refuses the very step the session
+            // just allowed. Measured in the browser ceremony (greenhouse evidence/0561): `permission_granted`
+            // for `config:set` was in the ledger and the resume still answered «needs explicit consent —
+            // none was presented», because this door handed an empty list while the agent's door derived
+            // the session's. Same derivation now, for both.
+            grants: SessionGrants::of($session->decisions, $session->id, new \DateTimeImmutable(), $offered, $session),
+            gate: $gate,
+            recorder: $gate,
+            executions: $gate,
+            executor: self::observedExecutor($context),
+            grown: self::whenGrown($kernel, $root, $registry, $gate),
+            // THE SAME IDENTITY DERIVATION AS THE AGENT'S DOOR. Two doors deciding the caller's scopes
+            // differently is the shape of the regression this seam exists to avoid — one site kept the
+            // default and the other replaced it (greenhouse decisions/0311).
+            identity: $authority === null ? self::presented($kernel) : null,
+            authority: $authority,
+            // The same boundary the agent's door keeps (greenhouse decisions/0569, 0589): a step's result goes
+            // back to whoever drives the sequence without the house's secrets.
+            root: $root,
+        );
+    }
+
+
+    /**
+     * A step can enable a new provider. Both agent sessions and step-by-step recipes
+     * re-read the catalogue on a miss only when config/operations.php changed (0226).
+     * Projection and the consent gate always see the same snapshot. Each invocation
+     * keeps its own registry and stamp, including nested or resumed sessions.
+     *
+     * @return \Closure(string): void
+     */
+    public static function whenGrown(Kernel $kernel, string $root, ToolRegistry $registry, ?SessionToolGate $gate): \Closure
+    {
         $declared = $root . '/config/operations.php';
         $stamp = static fn (): string => is_file($declared) ? (string) hash_file('xxh128', $declared) : '';
         $folded = $stamp();
-        $grown = static function (string $tool) use ($kernel, $root, $registry, $gate, $stamp, &$folded): void {
+        return static function (string $tool) use ($kernel, $root, $registry, $gate, $stamp, &$folded): void {
             if ($registry->getDefinition($tool) !== null) {
                 return;
             }
@@ -137,33 +166,9 @@ final class GovernedDoor
             if ($fresh !== []) {
                 (new McpProjector(\Milpa\AppRuntime\Support\AppKernel::dispatcherOf($kernel)))->projectAll($fresh, $registry, $kernel->container());
             }
-            $gate->sees($all);
+            $gate?->sees($all);
         };
-
-        return new ConsentBridge(
-            $registry,
-            // THE GRANTS THE HUMAN ALREADY GAVE, or the tool-runtime gate refuses the very step the session
-            // just allowed. Measured in the browser ceremony (greenhouse evidence/0561): `permission_granted`
-            // for `config:set` was in the ledger and the resume still answered «needs explicit consent —
-            // none was presented», because this door handed an empty list while the agent's door derived
-            // the session's. Same derivation now, for both.
-            grants: SessionGrants::of($session->decisions, $session->id, new \DateTimeImmutable(), $offered, $session),
-            gate: $gate,
-            recorder: $gate,
-            executions: $gate,
-            executor: self::observedExecutor($context),
-            grown: $grown,
-            // THE SAME IDENTITY DERIVATION AS THE AGENT'S DOOR. Two doors deciding the caller's scopes
-            // differently is the shape of the regression this seam exists to avoid — one site kept the
-            // default and the other replaced it (greenhouse decisions/0311).
-            identity: $authority === null ? self::presented($kernel) : null,
-            authority: $authority,
-            // The same boundary the agent's door keeps (greenhouse decisions/0569, 0589): a step's result goes
-            // back to whoever drives the sequence without the house's secrets.
-            root: $root,
-        );
     }
-
 
     /**
      * The identity this caller presented, or null when it presented none — and null when we cannot ask.

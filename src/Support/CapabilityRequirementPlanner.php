@@ -172,6 +172,41 @@ final class CapabilityRequirementPlanner
     }
 
     /**
+     * Build all declarations in scratch space. Commit only the exact bytes that booted,
+     * once per file, after rechecking the original files. No recovery mode for an install.
+     *
+     * @param array<string, array<string, mixed>> $manifests
+     */
+    public static function declareBatch(string $root, array $manifests, BootWitnessInterface $witness): ?string
+    {
+        $expected = [];
+        foreach (DeclarationLedger::LISTS as $path) {
+            $expected[$path] = HouseFile::digest((new HouseFile($root, $path))->read());
+        }
+        $writes = self::rehearseDeclarationDiff($root, static function (string $at) use ($manifests): array {
+            foreach ($manifests as $package => $manifest) {
+                Capabilities::registerOperations($at, self::providersFor($manifest));
+                Capabilities::registerPlugins($at, self::pluginsFor($manifest));
+                Capabilities::registerPhpstanExtensions($at, Capabilities::phpstanExtensionsFor($package, $manifest));
+                if (CapabilityRelyingParty::missing($at, $manifest) !== null) {
+                    CapabilityRelyingParty::declare($at);
+                }
+                if (Capabilities::unwired($at, $manifest, $package) !== []) {
+                    throw new \RuntimeException('Incomplete capability declaration.');
+                }
+            }
+
+            return [];
+        });
+        if ($writes === []) {
+            return null;
+        }
+        $change = new VerifiedHouseChange($root, $expected, $writes, recovery: false);
+
+        return DeclarationLedger::around($root, static fn (): array => $change->apply($witness))['refused'];
+    }
+
+    /**
      * @param callable(string): array<mixed> $declare
      *
      * @return array<string, string>

@@ -50,6 +50,9 @@ use Milpa\Plugin\Contracts\BootWitnessInterface;
  */
 final class HouseBootWitness implements BootWitnessInterface
 {
+    /** Every staged require, including the second partition of a batch, uses these restrictions. */
+    public const COMPOSER_FLAGS = ' --no-plugins --no-scripts --no-interaction';
+
     private readonly string $root;
 
     private readonly ?string $unconfinedAccepted;
@@ -243,12 +246,13 @@ final class HouseBootWitness implements BootWitnessInterface
      * the answer says which (`plugins_not_loaded`) instead of dropping Composer's line. The house's first install,
      * with no `vendor/` yet, is another door and keeps its command as it was.
      *
-     * @param string                                                        $command the Composer command, without `--no-interaction`
-     * @param null|callable(string, string): array{0: int, 1: list<string>} $run     runs a command in a directory
+     * @param string                                                        $command   the Composer command, without `--no-interaction`
+     * @param null|callable(string, string): array{0: int, 1: list<string>} $run       runs a command in a directory
+     * @param null|\Closure(): ?string                                      $afterBoot Commit dependent declarations while the previous vendor and manifests are still held. A refusal restores them.
      *
      * @return array{refused: ?string, said: array<string, mixed>, code: int, output: list<string>}
      */
-    public function composeIfItBoots(string $command, ?callable $run = null, bool $recovery = false, bool $preserveNoDev = false): array
+    public function composeIfItBoots(string $command, ?callable $run = null, bool $recovery = false, bool $preserveNoDev = false, ?\Closure $afterBoot = null): array
     {
         $run ??= CapabilityInstallPolicy::composerRunner($preserveNoDev);
         if (!is_file($this->root . '/vendor/autoload.php')) {
@@ -256,7 +260,7 @@ final class HouseBootWitness implements BootWitnessInterface
 
             return ['refused' => null, 'said' => [], 'code' => $code, 'output' => $out];
         }
-        $command .= ' --no-plugins --no-scripts --no-interaction';
+        $command .= self::COMPOSER_FLAGS;
         $files = ['composer.json', 'composer.lock'];
         $paths = [...$files, 'vendor/'];
         // A PROCESS THAT SAYS IT IS A TRIAL AND IS NOT ONE (decisions/0631): nothing runs, whatever was accepted.
@@ -333,7 +337,11 @@ final class HouseBootWitness implements BootWitnessInterface
             }
             CompiledCode::forget($this->root, ['vendor/autoload.php', ...self::composerMaps($this->root)]);
 
-            $after = $this->probe->whyNot($this->root);
+            try {
+                $after = $this->probe->whyNot($this->root) ?? $afterBoot?->__invoke();
+            } catch (\Throwable) {
+                $after = 'The dependent change could not be verified.';
+            }
             if ($after === null) {
                 return ['refused' => null, 'said' => ['house_boots' => true, 'landed_by' => $landedBy] + $room, 'code' => $code, 'output' => $out];
             }

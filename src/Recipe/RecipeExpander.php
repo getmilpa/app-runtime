@@ -69,7 +69,7 @@ final class RecipeExpander
      *
      * @param array{op: string, args?: array<string, mixed>} $item
      */
-    private static function work(array $item): SequenceStep
+    public static function work(array $item): SequenceStep
     {
         $operation = $item['op'];
         $args = $item['args'] ?? [];
