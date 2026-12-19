@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Operations;
 
+use Milpa\AppRuntime\Agent\CandidateTreeInspector;
 use Milpa\AppRuntime\Agent\TrialPromotionSession;
 use Milpa\AppRuntime\Support\VerifiedHouseChange;
 use Milpa\Agent\SessionStore;
@@ -75,10 +76,18 @@ final readonly class TrialPromotionExecutor
                 $input,
                 fn () => $this->sessions ?? SessionStores::forPromotion($this->container, $this->root),
             ));
-            $plan = TrialPromotionPlan::prepare($ws, $diff, $authority);
+            // Stale detection hashes moved destinations. Reject a linked
+            // target or parent before that first read of the house.
+            foreach (array_keys($diff) as $relative) {
+                CandidateTreeInspector::regularPath($this->root, $relative);
+            }
         } catch (\RuntimeException $failure) {
             return ['ok' => false, 'error' => $failure->getMessage()];
         }
+
+        // The operation boundary handles an authorization refusal as an
+        // exception. Only trial evidence failures are local domain results.
+        $plan = TrialPromotionPlan::prepare($ws, $diff, $authority);
         if (!$plan instanceof TrialPromotionPlan) {
             return $plan;
         }
