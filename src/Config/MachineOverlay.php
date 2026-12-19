@@ -51,23 +51,7 @@ final class MachineOverlay
      */
     public static function sobre(array $delHumano, string $root): array
     {
-        $archivo = $root . self::RUTA;
-        if (! is_file($archivo)) {
-            return $delHumano;
-        }
-
-        $crudo = json_decode((string) file_get_contents($archivo), true);
-
-        // UN ARCHIVO ILEGIBLE NO BORRA LA CONFIGURACIÓN DE NADIE.
-        //
-        // Devolver lo del humano intacto es lo único honesto: la alternativa —arrancar con la
-        // configuración vacía— convertiría un JSON con una coma de más en una app sin instrucciones
-        // y sin plazos, y lo haría en silencio.
-        if (! \is_array($crudo)) {
-            return $delHumano;
-        }
-
-        return self::fundir($delHumano, $crudo);
+        return array_replace_recursive($delHumano, self::read($root));
     }
 
     /**
@@ -86,17 +70,7 @@ final class MachineOverlay
      */
     public static function divergencias(array $delHumano, string $root): array
     {
-        $archivo = $root . self::RUTA;
-        if (! is_file($archivo)) {
-            return [];
-        }
-
-        $crudo = json_decode((string) file_get_contents($archivo), true);
-        if (! \is_array($crudo)) {
-            return [];
-        }
-
-        $rutas = self::comunes($delHumano, $crudo, '');
+        $rutas = self::comunes($delHumano, self::read($root), '');
         sort($rutas);
 
         return $rutas;
@@ -134,19 +108,16 @@ final class MachineOverlay
     }
 
     /**
-     * @param array<string, mixed> $base
-     * @param array<string, mixed> $encima
+     * An unreadable overlay leaves the human configuration intact. A stray comma must never
+     * erase the application's instructions or deadlines, or manufacture a conflict.
      *
      * @return array<string, mixed>
      */
-    private static function fundir(array $base, array $encima): array
+    private static function read(string $root): array
     {
-        foreach ($encima as $llave => $valor) {
-            $base[$llave] = \is_array($valor) && \is_array($base[$llave] ?? null)
-                ? self::fundir($base[$llave], $valor)
-                : $valor;
-        }
+        $file = $root . self::RUTA;
+        $overlay = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
 
-        return $base;
+        return \is_array($overlay) ? $overlay : [];
     }
 }
