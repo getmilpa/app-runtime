@@ -112,8 +112,12 @@ final readonly class StagingCleanupProof
         return is_string($sha) && preg_match('/^[a-f0-9]{64}$/D', $sha) === 1;
     }
 
-    /** @param array<string,mixed> $arguments */
-    private static function valid(mixed $proof, string $part, array $arguments): bool
+    /**
+     * Match the complete producer schema and the operation that could issue it.
+     *
+     * @param array<string,mixed> $arguments
+     */
+    public static function valid(mixed $proof, string $part, array $arguments): bool
     {
         return is_array($proof) && count($proof) === 6
             && isset($proof['schema'], $proof['staging'], $proof['deleted'], $proof['action'], $proof['before_sha256'], $proof['landed_sha256'])

@@ -124,7 +124,7 @@ final class TrialAwareRegistryTest extends TestCase
         self::assertArrayNotHasKey('trial', $result->meta);
     }
 
-    public function testStagedMultipartPartNarrowsTheOfferUntilPromotionReturnsDomainSuccess(): void
+    public function testStandaloneAppendNarrowsTheOfferUntilPromotionReturnsDomainSuccess(): void
     {
         $root = $this->root();
         $sessions = new SessionStore(new InMemoryEventStore());
@@ -170,7 +170,7 @@ final class TrialAwareRegistryTest extends TestCase
         $offer = new ConsentBridge($door);
 
         self::assertSame(['implement', 'sandbox_promote', 'source_read'], array_column($offer->getToolSummaries(), 'name'));
-        $part = $door->call('implement', ['plugin' => 'Owned', 'class' => 'TodoItemRenderer', 'mode' => 'start']);
+        $part = $door->call('implement', ['plugin' => 'Owned', 'class' => 'TodoItemRenderer', 'mode' => 'append']);
         self::assertTrue($part->success, (string) $part->error);
         self::assertSame(['src/Plugins/Owned/Services/TodoItemRenderer.php.milpa-part' => 'added'], $part->data['changed']);
         self::assertSame(['sandbox_promote'], array_column($offer->getToolSummaries(), 'name'));
@@ -236,9 +236,65 @@ final class TrialAwareRegistryTest extends TestCase
         self::assertStringContainsString('do NOT call sandbox:promote until mode=finish', (string) $part->data['note']);
     }
 
+    public function testAnImplicitStartSurvivesReopeningWithoutForcingPromotionAndKeepsTheOriginalDigest(): void
+    {
+        $root = $this->root();
+        $sessions = new SessionStore(new InMemoryEventStore());
+        $sessions->start('s-1', 'goal', AutonomyMode::Auto);
+        $inner = new ToolRegistry(new NullLogger());
+        foreach (['implement', 'sandbox_promote', 'sandbox_discard'] as $name) {
+            $inner->register($name, 'trial', ['type' => 'object'], static fn (): array => ['unexpected' => true]);
+        }
+        $implement = new Operation(
+            name: 'implement',
+            description: 'stages a part',
+            handler: static fn (): array => [],
+            mutating: true,
+            effects: new EffectProfile(
+                mutation: Mutation::Persistent,
+                externality: Externality::None,
+                reversibility: Reversibility::Compensatable,
+                authority: Authority::WriteAsUser,
+                subject: Subject::Executable,
+            ),
+        );
+        $router = new TrialRouter(
+            $root,
+            new TrialRunner(bwrap: $this->fakeExecBwrap()),
+            dirname(__DIR__) . '/Fixtures/trial-staged-part-runner.php'
+        );
+        $open = static fn () => new TrialAwareRegistry($inner, $router, [$implement], $sessions, 's-1');
+        $first = $open();
+        $arguments = ['plugin' => 'Owned', 'class' => 'TodoItemRenderer', 'mode' => 'start'];
+        $all = ['implement', 'sandbox_promote', 'sandbox_discard'];
+        $result = $first->call('implement', $arguments);
+        self::assertTrue($result->success, (string) $result->error);
+        $data = $result->data;
+        self::assertTrue($data['composable'] ?? false);
+        self::assertArrayNotHasKey('applies', $data);
+        self::assertSame($data['workspace'], $data['to_discard']['arguments']['workspace']);
+        self::assertStringContainsString('workspace="' . $data['workspace'] . '"', $data['note']);
+        self::assertStringContainsString('mode=append', $data['note']);
+        self::assertStringContainsString('sandbox:discard', $data['note']);
+        self::assertSame($all, array_column($first->getToolSummaries(), 'name'));
+
+        $run = array_values(array_filter($sessions->stream('s-1'), static fn ($event) => $event->type === 'session.trial_run_recorded'))[0];
+        self::assertSame(\Milpa\Agent\EffectObservation::argumentsDigest($arguments), $run->payload['arguments_digest']);
+        $raw = json_encode($data, JSON_THROW_ON_ERROR);
+        $sessions->recordToolCall('s-1', 'implement', $arguments, $raw, true, true, strlen($raw), false);
+        self::assertSame($all, array_column($open()->getToolSummaries(), 'name'));
+
+        // Before the transition an unselected start offered an individual handoff.
+        unset($data['composable']);
+        $legacy = json_encode($data, JSON_THROW_ON_ERROR);
+        $sessions->recordToolCall('s-1', 'implement', $arguments, $legacy, true, true, strlen($legacy), false);
+        self::assertSame(['sandbox_promote'], array_column($open()->getToolSummaries(), 'name'));
+    }
+
     /** @return iterable<string, array{string}> */
     public static function multipartContinuationModes(): iterable
     {
+        yield 'append' => ['append'];
         yield 'amend' => ['amend'];
         yield 'reset from live' => ['reset'];
     }
@@ -291,7 +347,7 @@ final class TrialAwareRegistryTest extends TestCase
         self::assertSame(
             ['sandbox_promote'],
             array_column($first->getToolSummaries(), 'name'),
-            "{$mode} has the same mandatory promotion transition as start and append"
+            "{$mode} has the same standalone transition as append"
         );
 
         $raw = json_encode($part->data, JSON_THROW_ON_ERROR);

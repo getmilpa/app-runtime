@@ -360,20 +360,21 @@ final class TrialRunner
         $cmd = $this->command($command, $temporary, [$workspace->runnerPath(), $operation, $json]);
 
         $attempt = new TrialInputAttempt(bin2hex(random_bytes(16)), $workspace->root, $workspace->copy, $operation, $input);
+        $staging = TrialStagingAttribution::begin($workspace, $attempt, $writePaths);
         [$exit, $stdout, $stderr, $witness] = $this->executeTrial($cmd, $attempt);
 
-        return new TrialRun(
+        $run = new TrialRun(
             exit: $exit,
             output: $this->lastJson($stdout),
             stdout: $stdout,
             stderr: $this->diagnostic($exit, $stderr, 'trial'),
-            bounds: $writePaths === null ? $this->bounds() : [
-                'fs' => 'ro-root+rw-plugin-source+rw-plugin-tests+rw-trial-var+tmpfs-phpunit-cache',
-                'net' => 'unshared', 'pid' => 'unshared',
-            ],
+            bounds: $writePaths === null ? $this->bounds() : TrialWriteBoundary::PLUGIN_BOUNDS,
             report: $workspace->diff(),
             inputWitness: $witness,
         );
+        $staging?->complete($run);
+
+        return $run;
     }
 
     /**

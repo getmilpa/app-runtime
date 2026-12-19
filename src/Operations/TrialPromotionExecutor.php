@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Operations;
 
+use Milpa\AppRuntime\Agent\TrialPromotionSession;
+use Milpa\AppRuntime\Support\VerifiedHouseChange;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\SessionStores;
 use Milpa\AppRuntime\Agent\HouseRouteObserver;
@@ -21,7 +23,6 @@ use Milpa\AppRuntime\Agent\RouteRegression;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
 use Milpa\AppRuntime\Agent\WhatAPromotionLands;
 use Milpa\AppRuntime\Support\BootProbe;
-use Milpa\AppRuntime\Support\CompiledCode;
 use Milpa\AppRuntime\Support\HouseBootWitness;
 use Milpa\AppRuntime\Support\ShellArgument;
 use Milpa\Command\InvocationContext;
@@ -56,22 +57,34 @@ final readonly class TrialPromotionExecutor
      */
     public function execute(array $input, ?InvocationContext $context = null, ?ToolContext $authority = null): array
     {
-        $id = \is_string($input['workspace'] ?? null) ? $input['workspace'] : '';
-        $ws = $id === '' ? null : TrialWorkspace::open($this->root, $id);
+        $id = self::workspaceId($input);
+        $ws = TrialWorkspace::open($this->root, $id);
         if ($ws === null) {
             return $this->closedTrial($id);
         }
 
-        $diff = $ws->diff();
-        $approved = $authority?->extra[TrialOperations::APPROVED_PROMOTION] ?? null;
-        $plan = $this->refusal($ws, $diff, $input, $authority, $approved)
-            ?? TrialPromotionPlan::prepare($ws, $diff, $authority);
+        try {
+            $diff = $ws->diff();
+            $approved = $authority?->extra[TrialOperations::APPROVED_PROMOTION] ?? null;
+            $refusal = $this->refusal($ws, $diff, $input, $authority, $approved);
+            if ($refusal !== null) {
+                return $refusal;
+            }
+            $watch = TrialPromotionStagingGuard::inspect($ws, $diff, fn () => TrialPromotionSession::select(
+                $authority,
+                $input,
+                fn () => $this->sessions ?? SessionStores::forPromotion($this->container, $this->root),
+            ));
+            $plan = TrialPromotionPlan::prepare($ws, $diff, $authority);
+        } catch (\RuntimeException $failure) {
+            return ['ok' => false, 'error' => $failure->getMessage()];
+        }
         if (!$plan instanceof TrialPromotionPlan) {
             return $plan;
         }
 
         $routes = ['regressed' => [], 'unjudged' => []];
-        $failure = $this->applyToHost($plan, $routes);
+        $failure = $this->applyToHost($plan, $routes, $watch);
         if ($failure !== null) {
             return $failure;
         }
@@ -84,15 +97,17 @@ final readonly class TrialPromotionExecutor
             ? []
             : $this->recordPromotion($plan, $input, $authority);
 
-        // What sandbox:undo reads to reverse this: the diff, whose sha256 per path is exactly the
-        // content the promotion just wrote to the host (0069). It outlives collapse() with the pre-image.
-        $this->write($ws->baseDirectory() . '/promoted.json', (string) json_encode($plan->diff, \JSON_UNESCAPED_SLASHES | \JSON_PRETTY_PRINT));
-
         // DISCARD-ON-PROMOTE (decisions/0071): the consequence has crossed the door (0068); the copy
         // is spent. Collapse it — free the ~656 KB, keep the tiny pre-image for manual undo (0069).
         $ws->collapse();
 
         return TrialPromotionReceipt::describe($plan, $this->observer, $routes, $directRecord);
+    }
+
+    /** @param array<string, mixed> $input */
+    private static function workspaceId(array $input): string
+    {
+        return is_string($input['workspace'] ?? null) ? $input['workspace'] : '';
     }
 
     /**
@@ -164,11 +179,12 @@ final readonly class TrialPromotionExecutor
     /**
      * Judge precisely the payload that would be applied. A refusal leaves the trial open.
      *
+     * @param array<string, ?string>                                                                            $watch
      * @param array{regressed: list<array<string, mixed>>, unjudged: list<array<string, mixed>>, room?: string} $routes
      *
      * @return array<string, mixed>|null
      */
-    private function applyToHost(TrialPromotionPlan $plan, array &$routes): ?array
+    private function applyToHost(TrialPromotionPlan $plan, array &$routes, array $watch): ?array
     {
         $root = $this->root;
         $paths = $plan->paths;
@@ -182,25 +198,13 @@ final readonly class TrialPromotionExecutor
         //     (evidence/1036, R1, seq 442), a promotion the house could not boot with answered `ok: true` and from
         //     then on EVERY `coa` died at boot; if it does not boot now, what was written is put back.
         // `probeBeforeWriting: false` is 0506's order, kept as the positive control of the window.
-        $land = function () use ($root, $paths, $plan, $preDir): void {
-            foreach ($paths as $rel) {
-                $hostFile = $root . '/' . $rel;
-                // THE PRE-IMAGE: what the house had, kept before we overwrite it, so a promotion can be
-                // undone (the reversibility we declared is manual, and this is the material).
-                if (is_file($hostFile)) {
-                    $this->write($preDir . '/' . $rel, (string) file_get_contents($hostFile));
-                }
-                if (!isset($plan->writes[$rel])) {
-                    @unlink($hostFile);
-                    continue;
-                }
-                // WRITE-THEN-RENAME: the house never sees a half-written file.
-                $this->write($hostFile, $plan->writes[$rel]);
-            }
-            // THE NEXT REQUEST RUNS WHAT LANDED (0506): when this process is the server, its OPcache would otherwise
-            // serve the old bytecode for up to `revalidate_freq` seconds (evidence/1038, o4).
-            CompiledCode::forget($root, $paths);
-        };
+        $manifest = $plan->workspace->manifest();
+        $expected = $after = [];
+        foreach ($paths as $rel) {
+            $expected[$rel] = isset($plan->merges[$rel]) ? $plan->merges[$rel]['houseSha'] : ($manifest[$rel] ?? null);
+            $after[$rel] = $plan->writes[$rel] ?? null;
+        }
+        $land = new VerifiedHouseChange($root, $expected + $watch, $after, 'var/trials/' . $plan->workspace->id, $plan->diff);
         // A ROUTE IT BREAKS IS A REFUSAL TOO (greenhouse decisions/0540). The house booted with this promotion in the copy
         // — and in that same copy, before the write, the touched plugins' GET routes are requested. Measured in Rod's
         // first live run (evidence/1071, B3, seq 291): the house booted, GET /blog went 200 → 500, and the receipt said
@@ -211,16 +215,10 @@ final readonly class TrialPromotionExecutor
 
             return $routes['regressed'] === [] ? null : RouteRegression::sentence($routes['regressed']);
         };
-        if ($this->bootProbe === null) {
-            $land();
-        } else {
-            $boot = (new HouseBootWitness($root, $this->bootProbe, $this->probeBeforeWriting))
-                ->writeIfItBoots($plan->writes, $land, recovery: false, deletes: $plan->deletes, judge: $judge);
+        $witness = $this->bootProbe === null ? null : new HouseBootWitness($root, $this->bootProbe, $this->probeBeforeWriting);
+        $boot = $land->apply($witness, $judge);
 
-            return $this->bootFailure($paths, $preDir, $boot, $routes);
-        }
-
-        return null;
+        return $this->bootFailure($paths, $preDir, $boot, $routes);
     }
 
     /**
@@ -232,6 +230,9 @@ final readonly class TrialPromotionExecutor
      */
     private function bootFailure(array $paths, string $preDir, array $boot, array $routes): ?array
     {
+        if (isset($boot['said']['write_failed']) || isset($boot['said']['restoration_incomplete'])) {
+            return ['ok' => false, 'error' => $boot['refused']] + $boot['said'];
+        }
         if (isset($boot['said']['judged'])) {
             return $this->refuseBrokenRoutes($paths, $routes['regressed'], $routes['room'] ?? null);
         }
@@ -332,16 +333,5 @@ final readonly class TrialPromotionExecutor
     private static function surface(mixed $by): string
     {
         return is_string($by) && $by !== '' ? $by : 'cli';
-    }
-
-    private function write(string $path, string $contents): void
-    {
-        $dir = \dirname($path);
-        if (! is_dir($dir)) {
-            mkdir($dir, 0o777, true);
-        }
-        $tmp = $path . '.trial-tmp';
-        file_put_contents($tmp, $contents);
-        rename($tmp, $path);
     }
 }

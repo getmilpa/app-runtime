@@ -232,7 +232,9 @@ final class TheHouseAppliesTheVerifiedTrialOfAnAdmittedOperationTest extends Tes
         $result = $registry->call('implement', ['fixture' => 'start', 'mode' => 'start']);
 
         self::assertTrue($result->success, (string) $result->error);
-        self::assertStringContainsString('The accepted part exists only in this trial', $result->data['note'], 'a part is not the work: the model promotes it, as before');
+        self::assertTrue($result->data['composable']);
+        self::assertStringContainsString('mode=finish', $result->data['note']);
+        self::assertStringContainsString($result->data['workspace'], $result->data['note']);
         self::assertArrayNotHasKey('applies', $result->data, 'authoring cannot be admitted — whoever admits it one day meets this test first');
     }
 

@@ -239,4 +239,91 @@ PHP);
         self::assertFalse($mixed->allowed, 'The config scope names the plugin list, not all configuration.');
         self::assertStringContainsString("Export 'config/app.php' is outside", (string) $mixed->reason);
     }
+
+    public function testARejectedFinishLeavesAnIntactDraftRepairableInTheSameWorkspace(): void
+    {
+        file_put_contents($this->root . '/config/operations.php', '<?php return [\\Milpa\\DevTools\\Operations\\DevToolsOperations::class];');
+        file_put_contents($this->root . '/config/boot.php', <<<'PHP'
+<?php
+$container = new \Milpa\Container\DIContainer();
+$container->registerService(\Milpa\DevTools\Support\RootResolver::class, new \Milpa\DevTools\Support\RootResolver(dirname(__DIR__)));
+return ['container' => $container, 'plugins' => []];
+PHP);
+        $path = 'src/Plugins/Owned/Probe.php';
+        $initial = "<?php\ndeclare(strict_types=1);\nnamespace App\\Plugins\\Owned;\nfinal class Probe {}\n";
+        $proposal = str_replace('{}', '{ public function read(): int { return 42; } }', $initial);
+        file_put_contents($this->root . '/' . $path, $initial);
+        $implement = array_column((new \Milpa\DevTools\Operations\DevToolsOperations())->operations(), null, 'name')['implement'];
+        $run = fn (array $args) => $this->policy->execute(
+            $implement,
+            ['plugin' => 'Owned', 'class' => 'Probe'] + $args,
+            $this->context,
+            static fn () => self::fail('No host execution is allowed.'),
+        );
+        $draft = str_replace('return 42;', 'return 42 + ;', $proposal);
+        $start = $run(['mode' => 'start', 'content' => $draft]);
+        self::assertTrue($start['ok'], (string) json_encode($start));
+        self::assertTrue($start['composable']);
+        $workspace = $start['workspace'];
+        self::assertSame($workspace, $start['to_discard']['arguments']['workspace']);
+        $base = $this->root . '/var/trials/' . $workspace;
+        $record = $base . '/staging-attribution.json';
+        $part = $path . '.milpa-part';
+        $entry = static fn () => json_decode((string) file_get_contents($record), true, flags: JSON_THROW_ON_ERROR)['entries'][$part];
+        self::assertSame('active', $entry()['state']);
+        self::assertSame('plugin', $entry()['scope']);
+        self::assertSame(hash('sha256', $draft), $entry()['staging_sha256']);
+        self::assertFileDoesNotExist($base . '/copy/staging-attribution.json');
+        $red = $run(['workspace' => $workspace, 'mode' => 'finish']);
+        self::assertFalse($red['ok']);
+        self::assertSame('active', $entry()['state']);
+        self::assertSame($draft, file_get_contents($base . '/copy/' . $part));
+        $amended = $run(['workspace' => $workspace, 'mode' => 'amend', 'expected_sha256' => hash('sha256', $draft),
+            'edits' => [['find' => 'return 42 + ;', 'replace' => 'return 42;']]]);
+        self::assertTrue($amended['ok'], (string) json_encode($amended));
+        self::assertSame(hash('sha256', $proposal), $entry()['staging_sha256']);
+        $finished = $run(['workspace' => $workspace, 'mode' => 'finish']);
+        self::assertTrue($finished['ok'], (string) json_encode($finished));
+        self::assertSame('cleaned', $entry()['state']);
+        self::assertSame(hash('sha256', $proposal), $entry()['landed_sha256']);
+        self::assertSame($initial, file_get_contents($this->root . '/' . $path));
+        self::assertFileDoesNotExist($this->root . '/' . $part);
+
+        $app = new Application($this->root);
+        $kernel = (new \ReflectionMethod($app, 'kernel'))->invoke($app);
+        PluginAuthoringPolicy::install($kernel->container(), $this->root);
+        $promote = (new TrialOperations($kernel->container(), root: $this->root))->operations()[0];
+        $authority = \Milpa\AppRuntime\Tests\Fixtures\ApprovedPromotion::of($this->context, $this->root, $workspace);
+        $result = (new OperationRunner($kernel->container()))->run($promote, ['workspace' => $workspace], 'cli', authority: $authority);
+        self::assertTrue($result['ok'], (string) json_encode($result));
+        self::assertSame($proposal, file_get_contents($this->root . '/' . $path));
+        self::assertFileDoesNotExist($this->root . '/' . $part);
+    }
+
+    public function testTheChildCannotReplaceHostEvidenceEvenWithTheWholeCopyWritable(): void
+    {
+        file_put_contents($this->root . '/src/Plugins/Owned/Probe.php', '<?php');
+        $script = $this->root . '/var/staging-probe.php';
+        mkdir($this->root . '/var');
+        file_put_contents($script, <<<'PHP'
+<?php
+$name = '/staging-attribution.json';
+$inside = file_put_contents(__DIR__ . '/var' . $name, 'copy');
+$outside = @file_put_contents(dirname(__DIR__) . $name, 'child');
+echo json_encode(['ok' => true, 'inside' => $inside, 'outside' => $outside]) . "\n";
+PHP);
+        foreach (['plugin' => ['src/Plugins/Owned', 'tests/Plugins/Owned'], 'copy' => null] as $id => $paths) {
+            $ws = TrialWorkspace::materialize($this->root, $id, $script);
+            $run = (new TrialRunner())->run($ws, 'implement', [
+                'mode' => 'start', 'plugin' => 'Owned', 'class' => 'Probe', 'content' => 'draft',
+            ], $paths);
+            self::assertSame(0, $run->exit, $run->stderr);
+            self::assertSame(['ok' => true, 'inside' => 4, 'outside' => false], $run->output);
+            self::assertSame('copy', file_get_contents($ws->copy . '/var/staging-attribution.json'));
+            $record = json_decode((string) file_get_contents($ws->baseDirectory() . '/staging-attribution.json'), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame($ws->id, $record['workspace_id']);
+            self::assertMatchesRegularExpression('/^[a-f0-9]{32}$/D', $record['pending']);
+            self::assertArrayNotHasKey('entries', $record);
+        }
+    }
 }

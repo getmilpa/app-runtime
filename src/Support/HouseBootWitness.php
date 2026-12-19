@@ -132,7 +132,7 @@ final class HouseBootWitness implements BootWitnessInterface
             return $refusal;
         }
 
-        $before = $this->snapshot($paths);
+        $before = $commit instanceof VerifiedHouseChange ? [] : $this->snapshot($paths);
         $commit();
         CompiledCode::forget($this->root, $paths);
 
@@ -143,20 +143,15 @@ final class HouseBootWitness implements BootWitnessInterface
         if ($recovery && $why !== null) {
             return ['refused' => null, 'said' => ['house_boots' => false, 'still_broken' => $after]];
         }
-        foreach ($before as $path => $bytes) {
-            $file = $this->root . '/' . $path;
-            if ($bytes === null) {
-                @unlink($file);
-            } else {
-                if (!is_dir(\dirname($file))) {
-                    mkdir(\dirname($file), 0o777, true);
-                }
-                // WRITE-THEN-RENAME, as the promotion's own reversa did (0506): the house never sees a half-written file.
-                file_put_contents($file . '.witness-tmp', $bytes);
-                rename($file . '.witness-tmp', $file);
-            }
+        $restored = $commit instanceof VerifiedHouseChange
+            ? $commit->rollback()
+            : VerifiedHouseChange::restore($this->root, $before, $writes);
+        if (!$restored) {
+            return [
+                'refused' => 'The house did not boot after this change and restoration is incomplete.',
+                'said' => ['restoration_incomplete' => true, 'reason' => $after],
+            ];
         }
-        CompiledCode::forget($this->root, $paths);
 
         return [
             'refused' => 'The house did not boot after this change was written: ' . rtrim($after, '.') . '. It was put back to what it held.',

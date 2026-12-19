@@ -36,7 +36,6 @@ final readonly class TrialPromotionPlan
      * @param array<string, Change> $diff
      * @param list<string>          $paths
      * @param array<string, string> $writes
-     * @param list<string>          $deletes
      * @param array<string, Merge>  $merges
      */
     private function __construct(
@@ -44,7 +43,6 @@ final readonly class TrialPromotionPlan
         public array $diff,
         public array $paths,
         public array $writes,
-        public array $deletes,
         public array $merges,
     ) {
     }
@@ -58,7 +56,7 @@ final readonly class TrialPromotionPlan
      */
     public static function prepare(TrialWorkspace $ws, array $diff, ?ToolContext $authority): self|array
     {
-        $resolution = self::protectedPaths(array_keys($diff)) ?? self::staging($diff) ?? self::resolve($ws, $diff);
+        $resolution = self::protectedPaths(array_keys($diff)) ?? self::resolve($ws, $diff);
         if (!isset($resolution['merges'])) {
             return $resolution;
         }
@@ -146,28 +144,6 @@ final readonly class TrialPromotionPlan
     /**
      * @param array<string, Change> $diff
      *
-     * @return array{ok: false, error: string}|null
-     */
-    private static function staging(array $diff): ?array
-    {
-        // UNFINISHED MULTIPART STAGING NEVER LANDS ALONGSIDE REAL FILES (greenhouse evidence/1297, Big One v3).
-        // A standalone single-file `.milpa-part` trial remains valid for non-composable multipart handoffs,
-        // and deleting a `.milpa-part` during `mode=finish` cleans up the house; only an added/modified
-        // `.milpa-part` mixed with real files is refused fail-closed.
-        $staging = array_keys(array_filter($diff, static fn (array $entry, string $rel): bool =>
-            $entry['status'] !== 'deleted' && str_ends_with(strtolower($rel), '.milpa-part'), ARRAY_FILTER_USE_BOTH));
-        if ($staging !== [] && \count($staging) < \count($diff)) {
-            return ['ok' => false, 'error' => 'a mixed trial never promotes unfinished multipart staging files — '
-                . implode(', ', array_map(static fn (string $rel): string => "«{$rel}»", $staging))
-                . '; finish the multipart write with implement mode=finish (or discard it with mode=reset) before promoting; nothing was promoted'];
-        }
-
-        return null;
-    }
-
-    /**
-     * @param array<string, Change> $diff
-     *
      * @return array{merges: array<string, Merge>}|array{ok: false, error: string, stale?: list<string>, conflicts?: array<string, list<string>>}
      */
     private static function resolve(TrialWorkspace $ws, array $diff): array
@@ -222,6 +198,6 @@ final readonly class TrialPromotionPlan
         $paths = array_keys($diff);
         sort($paths);
 
-        return new self($ws, $diff, $paths, $files['writes'], $files['deletes'], $merges);
+        return new self($ws, $diff, $paths, $files['writes'], $merges);
     }
 }

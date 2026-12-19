@@ -142,7 +142,7 @@ final class TrialCallOutcome
             $isMultipartStage => sprintf(
                 'The accepted part is staged inside open trial workspace "%s" (%s). '
                     . 'Continue directly with implement (mode=append, mode=amend, or mode=finish) passing workspace="%s" — '
-                    . 'do NOT call sandbox:promote until mode=finish verifies the complete PHP class.',
+                    . 'do NOT call sandbox:promote until mode=finish verifies the complete PHP class. To abandon this trial, call sandbox:discard.',
                 $workspaceId,
                 \is_string($staging) ? $staging : '',
                 $workspaceId,
@@ -156,6 +156,21 @@ final class TrialCallOutcome
                 $workspaceId,
             ),
         };
+    }
+
+    /**
+     * Keep the individual handoff available for manual use. A new agent
+     * invocation reads this explicit evidence instead of inferring it from prose.
+     *
+     * @return array{composable: true, to_discard: array{operation: string, arguments: array{workspace: string}}, note: string}
+     */
+    public static function openPart(string $id, mixed $staging): array
+    {
+        return [
+            'composable' => true,
+            'to_discard' => ['operation' => 'sandbox:discard', 'arguments' => ['workspace' => $id]],
+            'note' => self::changeNote($id, true, true, $staging),
+        ];
     }
 
     /**
@@ -312,15 +327,17 @@ final class TrialCallOutcome
     }
 
     /**
+     * Recognize a partial declaration only if it carries no verification claim.
+     *
      * @param array<string, mixed>|null $output
      *
      * @phpstan-assert-if-true =array{staging: string, sha256: string, ...} $output
      */
-    private static function hasVerifiedPartialOutput(?array $output): bool
+    public static function hasVerifiedPartialOutput(?array $output): bool
     {
         $partial = $output['partial'] ?? null;
 
-        return ($output['ok'] ?? null) === true && !isset($output['verified'])
+        return ($output['ok'] ?? null) === true && !array_key_exists('verified', $output)
             && \is_string($partial) && trim($partial) !== '' && self::hasValidStagingFile($output);
     }
 

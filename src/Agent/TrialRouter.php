@@ -263,6 +263,18 @@ final class TrialRouter
     }
 
     /**
+     * A fresh multipart start selects a new workspace without modifying
+     * the arguments that consent, receipts and confinement all digest.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    public static function composes(Operation $operation, array $arguments): bool
+    {
+        return self::hasExplicitWorkspace($operation, $arguments)
+            || ($operation->name === 'implement' && ($arguments['mode'] ?? null) === 'start');
+    }
+
+    /**
      * Strip the router-owned `workspace` selector before forwarding arguments to the inner operation handler.
      *
      * @param array<string, mixed> $arguments
@@ -302,8 +314,7 @@ final class TrialRouter
      */
     public static function boundPlugin(TrialWorkspace $workspace): ?string
     {
-        $raw = @file_get_contents($workspace->baseDirectory() . '/authoring.json');
-        $record = \is_string($raw) ? json_decode($raw, true) : null;
+        $record = json_decode($workspace->hostFile('authoring.json')->read() ?? '', true);
         $plugin = \is_array($record) ? ($record['plugin'] ?? null) : null;
 
         return \is_string($plugin) && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) === 1 ? $plugin : null;
@@ -318,10 +329,10 @@ final class TrialRouter
      */
     public function workspaceError(Operation $operation, array $arguments, ?string $targetPlugin = null): ?string
     {
-        $raw = $arguments['workspace'] ?? null;
+        $raw = array_key_exists('workspace', $arguments) ? $arguments['workspace'] : 'new';
 
         return match (true) {
-            !self::hasExplicitWorkspace($operation, $arguments) || !$this->isComposable($operation) => null,
+            !self::composes($operation, $arguments) || !$this->isComposable($operation) => null,
             !\is_string($raw) || trim($raw) === '' => 'Invalid workspace: pass "new" to open a composable trial or an open workspace id (w...). Nothing ran.',
             $raw !== 'new' && preg_match(self::WORKSPACE_PATTERN, $raw) !== 1 => "Invalid workspace «{$raw}»: pass \"new\" or an open workspace id (w...). Nothing ran.",
             !$this->runner->available() => 'Composable trials require an available confined trial runner. Nothing ran.',
@@ -359,19 +370,19 @@ final class TrialRouter
             return null;
         }
 
-        if (self::hasExplicitWorkspace($operation, $arguments)) {
+        if (self::composes($operation, $arguments)) {
             if ($this->workspaceError($operation, $arguments, self::targetPlugin($operation, $arguments)) !== null) {
                 return null;
             }
-            $requested = $arguments['workspace'];
+            $requested = $arguments['workspace'] ?? 'new';
             if (\is_string($requested) && $requested !== 'new') {
                 $workspace = $this->workspace($requested);
 
-                return $workspace === null ? null : self::plan($operation, $workspace, $this->digest($arguments), true);
+                return $workspace === null ? null : self::plan($operation, $workspace, self::digest($arguments), true);
             }
         }
 
-        return $this->freshPlan($operation, $this->digest($arguments));
+        return $this->freshPlan($operation, self::digest($arguments));
     }
 
     private function freshPlan(Operation $operation, string $digest): ?TrialPlan
@@ -415,8 +426,14 @@ final class TrialRouter
         ));
     }
 
-    /** @param array<string, mixed> $arguments */
-    private function digest(array $arguments): string
+    /**
+     * Bind a host witness to the same canonical argument digest as a trial plan.
+     *
+     * @param array<string, mixed> $arguments
+     *
+     * @internal
+     */
+    public static function digest(array $arguments): string
     {
         $canonical = static function (mixed $value) use (&$canonical): mixed {
             if (! \is_array($value)) {

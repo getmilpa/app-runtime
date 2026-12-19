@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\AppRuntime\Support\HouseFile;
+use Milpa\AppRuntime\Support\VerifiedHouseChange;
 use Milpa\AppRuntime\Config\SecretFiles;
 use Milpa\AppRuntime\Support\ChildProcess;
 use Milpa\AppRuntime\Support\ShellArgument;
@@ -66,7 +68,7 @@ final class TrialWorkspace
      */
     public static function materialize(string $root, string $id, string $runnerPath): self
     {
-        return self::copyUnder(self::baseDir($root, $id), $root, $id, $runnerPath);
+        return self::copyUnder('var/trials', $root, $id, $runnerPath);
     }
 
     /**
@@ -82,13 +84,16 @@ final class TrialWorkspace
      */
     public static function forExercise(string $root, string $id, string $runnerPath): self
     {
-        return self::copyUnder(rtrim($root, '/') . '/var/exercises/' . $id, $root, $id, $runnerPath);
+        return self::copyUnder('var/exercises', $root, $id, $runnerPath);
     }
 
-    private static function copyUnder(string $base, string $root, string $id, string $runnerPath): self
+    private static function copyUnder(string $area, string $root, string $id, string $runnerPath): self
     {
-        self::guardId($id);
-        $copy = $base . '/copy';
+        if (!self::validId($id)) {
+            throw new \InvalidArgumentException("a trial id must name one directory, not a path: {$id}");
+        }
+        $copy = CandidateTreeInspector::regularPath($root, "{$area}/{$id}/copy");
+        $base = dirname($copy);
         if (is_dir($base)) {
             self::rmrf($base);
         }
@@ -130,19 +135,69 @@ final class TrialWorkspace
      */
     public static function promotedPaths(string $root, string $id): ?array
     {
-        self::guardId($id);
-        $record = @file_get_contents(self::baseDir($root, $id) . '/promoted.json');
-        $promoted = \is_string($record) ? json_decode($record, true) : null;
+        $record = self::receipt($root, $id);
 
-        return \is_array($promoted) && $promoted !== [] ? array_map('strval', array_keys($promoted)) : null;
+        return $record === null ? null : array_map('strval', array_keys($record));
+    }
+
+    /** @return array<array-key, mixed>|null */
+    private static function receipt(string $root, string $id): ?array
+    {
+        if (!self::validId($id)) {
+            return null;
+        }
+        try {
+            CandidateTreeInspector::regularPath($root, "var/trials/{$id}/copy");
+            $record = (new HouseFile($root, "var/trials/{$id}/promoted.json"))->read();
+            $data = json_decode($record ?? '', true);
+            // A very early receipt named paths only. It still identifies a closed
+            // workspace, but does not contain enough evidence to authorize undo.
+            return is_array($data) && $data !== [] ? $data : null;
+        } catch (\RuntimeException) {
+            return null;
+        }
+    }
+
+    /**
+     * @param array<array-key, mixed> $data
+     *
+     * @phpstan-assert-if-true array<string, array{status?: string, sha256: ?string}> $data
+     */
+    private static function validEntries(array $data): bool
+    {
+        foreach ($data as $path => $meta) {
+            if (!is_string($path) || !is_array($meta) || !array_key_exists('sha256', $meta)
+                || !self::validEntry($meta)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @param array<array-key,mixed> $meta */
+    private static function validEntry(array $meta): bool
+    {
+        $sha = $meta['sha256'];
+        if ($sha !== null && (!is_string($sha) || preg_match('/^[a-f0-9]{64}$/D', $sha) !== 1)) {
+            return false;
+        }
+        return !array_key_exists('status', $meta)
+            || ($sha === null ? $meta['status'] === 'deleted' : in_array($meta['status'], ['modified', 'added'], true));
     }
 
     /** Reopen an existing trial, or `null` if there is none by that id. */
     public static function open(string $root, string $id): ?self
     {
-        $copy = self::baseDir($root, $id) . '/copy';
-
-        return is_dir($copy) ? new self($root, $id, $copy) : null;
+        if (!self::validId($id)) {
+            return null;
+        }
+        try {
+            clearstatcache(true);
+            $copy = CandidateTreeInspector::regularPath($root, "var/trials/{$id}/copy");
+            return is_dir($copy) ? new self($root, $id, $copy) : null;
+        } catch (\RuntimeException) {
+            return null;
+        }
     }
 
     /**
@@ -152,9 +207,13 @@ final class TrialWorkspace
      */
     public static function ids(string $root): array
     {
-        $dir = $root . '/var/trials';
+        try {
+            $dir = CandidateTreeInspector::regularPath($root, 'var/trials');
+        } catch (\RuntimeException) {
+            return [];
+        }
         $ids = is_dir($dir) ? array_filter(scandir($dir) ?: [], static fn (string $entry): bool =>
-            $entry !== '.' && $entry !== '..' && is_dir($dir . '/' . $entry . '/copy')) : [];
+            self::open($root, $entry) !== null) : [];
         sort($ids);
 
         return $ids;
@@ -248,8 +307,8 @@ final class TrialWorkspace
      */
     public function manifest(): array
     {
-        $raw = @file_get_contents($this->baseDirectory() . '/manifest.json');
-        $decoded = \is_string($raw) ? json_decode($raw, true) : null;
+        $raw = $this->hostFile('manifest.json')->read();
+        $decoded = json_decode($raw ?? '', true);
 
         if (!\is_array($decoded)) {
             throw new \RuntimeException('The trial baseline cannot be read; its changes cannot be judged.');
@@ -267,6 +326,12 @@ final class TrialWorkspace
     public function baseDirectory(): string
     {
         return \dirname($this->copy);
+    }
+
+    /** Resolve a trial record from the house root, rechecking all ancestors on every access. */
+    public function hostFile(string $name): HouseFile
+    {
+        return new HouseFile($this->root, substr($this->baseDirectory(), strlen($this->root) + 1) . '/' . $name);
     }
 
     /** Erase this trial entirely. */
@@ -329,79 +394,75 @@ final class TrialWorkspace
      */
     public static function undo(string $root, string $id, ?BootWitnessInterface $witness = null): array
     {
-        self::guardId($id);
-        $base = self::baseDir($root, $id);
-        $record = @file_get_contents($base . '/promoted.json');
-        $promoted = \is_string($record) ? json_decode($record, true) : null;
-        if (! \is_array($promoted) || $promoted === []) {
+        $promoted = self::receipt($root, $id);
+        if ($promoted === null || !self::validEntries($promoted)) {
             return ['ok' => false, 'error' => "no promotion «{$id}» to undo"];
         }
 
-        $stale = [];
-        foreach ($promoted as $rel => $meta) {
-            $expected = \is_array($meta) ? ($meta['sha256'] ?? null) : null;
-            $hostFile = $root . '/' . $rel;
-            $current = is_file($hostFile) ? (hash_file('sha256', $hostFile) ?: null) : null;
-            if ($current !== $expected) {
-                $stale[] = (string) $rel;
+        ksort($promoted, SORT_STRING);
+        $paths = array_keys($promoted);
+        $hashes = array_map(static fn (array $meta): ?string => $meta['sha256'], $promoted);
+        try {
+            $stale = array_filter($paths, static fn (string $rel): bool =>
+                HouseFile::digest((new HouseFile($root, $rel))->read()) !== $hashes[$rel]);
+            if ($stale !== []) {
+                return ['ok' => false, 'error' => 'the target moved since the promotion; this is a new proposal', 'stale' => array_values($stale)];
             }
-        }
-        if ($stale !== []) {
-            sort($stale);
 
-            return ['ok' => false, 'error' => 'the target moved since the promotion; this is a new proposal', 'stale' => $stale];
-        }
-
-        $paths = array_map('strval', array_keys($promoted));
-        sort($paths);
-        $writes = [];
-        $deletes = [];
-        foreach ($paths as $rel) {
-            $preImage = $base . '/pre/' . $rel;
-            if (is_file($preImage)) {
-                $writes[$rel] = (string) file_get_contents($preImage);
-            } else {
-                $deletes[] = $rel; // an added path had no pre-image; undo removes what promotion added
-            }
-        }
-        $putBack = static function () use ($root, $writes, $deletes): void {
-            foreach ($writes as $rel => $bytes) {
-                self::putFile($root . '/' . $rel, $bytes);
-            }
-            foreach ($deletes as $rel) {
-                @unlink($root . '/' . $rel);
-            }
-        };
-
-        $said = [];
-        if ($witness !== null) {
-            $boot = $witness->writeIfItBoots($writes, $putBack, recovery: true, deletes: $deletes);
+            $before = self::preimages($root, $id, $promoted);
+            $boot = (new VerifiedHouseChange($root, $hashes, $before))->apply($witness);
             if ($boot['refused'] !== null) {
-                // The trial's record is kept: nothing was put back, so the promotion is still there to undo.
                 return ['ok' => false, 'error' => $boot['refused']] + $boot['said'];
             }
-            $said = $boot['said'];
-        } else {
-            $putBack();
+        } catch (\RuntimeException | \JsonException $failure) {
+            return ['ok' => false, 'error' => $failure->getMessage()];
         }
 
-        // The way back is visible on the next request too, not after OPcache's revalidation (decisions/0506).
-        \Milpa\AppRuntime\Support\CompiledCode::forget($root, $paths);
+        self::rmrf(self::baseDir($root, $id));
 
-        self::rmrf($base);
-
-        return ['ok' => true, 'undone' => $paths] + $said;
+        return ['ok' => true, 'undone' => $paths] + $boot['said'];
     }
 
-    private static function putFile(string $path, string $contents): void
+    /**
+     * The companion records the house SHA at application, including a keyed
+     * merge. Old receipts can omit status only if a real backup exists.
+     *
+     * @param array<string, array{status?: string, sha256: ?string}> $promoted
+     *
+     * @return array<string, ?string>
+     */
+    private static function preimages(string $root, string $id, array $promoted): array
     {
-        $dir = \dirname($path);
-        if (! is_dir($dir)) {
-            mkdir($dir, 0o777, true);
+        $dir = "var/trials/{$id}";
+        $map = self::backupMap($root, $dir, array_keys($promoted));
+
+        $before = [];
+        foreach ($promoted as $rel => $meta) {
+            $bytes = (new HouseFile($root, $dir . '/pre/' . $rel))->read();
+            $added = ($meta['status'] ?? null) === 'added';
+            if (($bytes === null && !$added) || ($map !== null && HouseFile::digest($bytes) !== $map[$rel])) {
+                throw new \RuntimeException("Missing or changed pre-image for '{$rel}'.");
+            }
+            $before[$rel] = $bytes;
         }
-        $tmp = $path . '.undo-tmp';
-        file_put_contents($tmp, $contents);
-        rename($tmp, $path);
+        return $before;
+    }
+
+    /**
+     * A malformed companion can never be read as an older receipt.
+     *
+     * @param list<string> $paths
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function backupMap(string $root, string $dir, array $paths): ?array
+    {
+        $raw = (new HouseFile($root, $dir . '/preimages.json'))->read();
+        $map = $raw === null ? null : json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
+        if ($raw !== null && (!is_array($map) || array_keys($map) !== $paths)) {
+            throw new \RuntimeException('The pre-image map is incomplete.');
+        }
+        return $map;
     }
 
     private static function baseDir(string $root, string $id): string
@@ -409,11 +470,9 @@ final class TrialWorkspace
         return $root . '/var/trials/' . $id;
     }
 
-    private static function guardId(string $id): void
+    private static function validId(string $id): bool
     {
-        if ($id === '' || str_contains($id, '/') || str_contains($id, '\\') || str_contains($id, '..')) {
-            throw new \InvalidArgumentException("a trial id must name one directory, not a path: {$id}");
-        }
+        return $id !== '' && $id !== '.' && !str_contains($id, '..') && strpbrk($id, "/\\\0") === false;
     }
 
     private static function copyTree(string $root, string $copy): void

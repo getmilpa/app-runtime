@@ -355,6 +355,9 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         $workspace = $workspaceId !== null ? $this->router->workspace($workspaceId) : null;
         $paths = $workspace === null ? [] : array_keys($workspace->diff());
         $before = $this->hostSnapshot($workspace, $paths);
+        if ($this->sessions !== null && $this->sessionId !== null) {
+            $ctx = TrialPromotionSession::attach($ctx ?? ToolContext::cli(), $this->sessions, $this->sessionId);
+        }
         $result = $this->inner->call($name, $args, $ctx);
         $after = $this->hostSnapshot($workspace, $paths);
         $this->recordEffect($name, $args, FileEffectObserver::compare($before, $after, 'applied'));
@@ -552,7 +555,10 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         TrialRun $run,
         array $meta,
     ): ToolResult {
-        $explicitWorkspace = TrialRouter::hasExplicitWorkspace($operation, $args);
+        $composing = TrialRouter::composes($operation, $args);
+        if ($operation->name === 'implement' && $composing) {
+            $this->multipart->completed($plan->workspace->id, true);
+        }
         $workspaceChanged = array_map(static fn (array $info): string => $info['status'], $run->report);
         $changed = TrialCallOutcome::stepDelta($diffBefore, $run->report);
         $ws = $plan->workspace->id;
@@ -572,12 +578,16 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
             return ToolResult::success($data, 'ran inside open trial workspace; pending changes remain unpromoted', $meta);
         }
         $isMultipartStage = TrialCallOutcome::isMultipartStage($operation, $args, $run, $changed);
-        if ($isMultipartStage && !$explicitWorkspace) {
+        if ($isMultipartStage && $composing) {
+            $data = TrialCallOutcome::openPart($ws, $run->output['staging'] ?? null) + $data;
+            return ToolResult::success($data, 'continue implement in the same workspace or call sandbox:discard', $meta);
+        }
+        if ($isMultipartStage) {
             $this->multipart->stage($ws);
         }
-        $data['note'] = TrialCallOutcome::changeNote($ws, $explicitWorkspace, $isMultipartStage, $run->output['staging'] ?? null);
+        $data['note'] = TrialCallOutcome::changeNote($ws, $composing, $isMultipartStage, $run->output['staging'] ?? null);
 
-        return $this->completeChangedTrial($operation, $ws, $args, $executionName, $executionInput, $explicitWorkspace, $data, $run, $meta);
+        return $this->completeChangedTrial($operation, $ws, $args, $executionName, $executionInput, $composing, $data, $run, $meta);
     }
 
     /**
@@ -592,12 +602,12 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         array $args,
         string $executionName,
         array $executionInput,
-        bool $explicitWorkspace,
+        bool $composing,
         array $data,
         TrialRun $run,
         array $meta,
     ): ToolResult {
-        $contract = !$explicitWorkspace && AppliedTrials::verified($data) ? $this->admittedCall($operation->name, $args) : null;
+        $contract = !$composing && AppliedTrials::verified($data) ? $this->admittedCall($operation->name, $args) : null;
         if ($contract !== null) {
             $data['applies'] = $data['to_apply'];
             unset($data['to_apply'], $data['to_discard']);
@@ -606,7 +616,7 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
 
             return ToolResult::success($data, 'ran in a trial and verified — the house applies it next', $meta);
         }
-        $partial = $explicitWorkspace ? null : TrialCallOutcome::partialTrialNote($executionName, $executionInput, $run->output, $run->report);
+        $partial = $composing ? null : TrialCallOutcome::partialTrialNote($executionName, $executionInput, $run->output, $run->report);
         if ($partial !== null) {
             $data['note'] = $partial . ' ' . $data['note'];
         }

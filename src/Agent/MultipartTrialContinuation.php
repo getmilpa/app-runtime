@@ -63,7 +63,7 @@ final class MultipartTrialContinuation
         if (is_array($properties) && !isset($properties['workspace'])) {
             $properties['workspace'] = [
                 'type' => 'string',
-                'description' => 'Optional trial workspace id. Pass "new" to start a composable trial without immediate auto-promotion, or pass the returned workspace id (w...) to keep authoring, registering, and testing inside the same trial copy before one sandbox:promote.',
+                'description' => 'Optional trial workspace id. Pass "new" to start a composable trial. An implement start opens one by default. Pass the returned workspace id (w...) to keep authoring, registering, and testing in the same copy before one sandbox:promote.',
             ];
             $schema['properties'] = $properties;
         }
@@ -132,6 +132,9 @@ final class MultipartTrialContinuation
         $arguments = is_array($call['arguments'] ?? null) ? $call['arguments'] : [];
         $tool = $call['tool'] ?? null;
         if ($tool === 'implement') {
+            // A legacy handoff can itself become a composable trial. Only
+            // continuing that same id retires its former single-tool offer.
+            $this->completed($arguments['workspace'] ?? null, true);
             $this->pending = self::handoff($arguments, $result) ?? $this->pending;
         } elseif (in_array($tool, ['sandbox_promote', 'sandbox_discard'], true)) {
             $this->completed($arguments['workspace'] ?? null, ($result['ok'] ?? null) === true);
@@ -160,7 +163,7 @@ final class MultipartTrialContinuation
         $next = $result['to_apply'] ?? null;
         $id = $next['arguments']['workspace'] ?? null;
 
-        return is_string($id) && ($next['operation'] ?? null) === 'sandbox:promote'
+        return ($result['composable'] ?? false) !== true && is_string($id) && ($next['operation'] ?? null) === 'sandbox:promote'
             && self::partial($result['output'] ?? null) ? $id : null;
     }
 

@@ -21,6 +21,12 @@ namespace Milpa\AppRuntime\Agent;
  */
 final class TrialWriteBoundary
 {
+    /** The exact host mounts attested in a native plugin trial. */
+    public const PLUGIN_BOUNDS = [
+        'fs' => 'ro-root+rw-plugin-source+rw-plugin-tests+rw-trial-var+tmpfs-phpunit-cache',
+        'net' => 'unshared', 'pid' => 'unshared',
+    ];
+
     /**
      * Validate each state entry and bind it only if it still exists in the house.
      *
@@ -75,9 +81,14 @@ final class TrialWriteBoundary
             if ($existing !== null && $existing !== $plugin) {
                 throw new \RuntimeException("Trial workspace «{$workspace->id}» is bound to plugin «{$existing}» and cannot write plugin «{$plugin}».");
             }
-            file_put_contents($workspace->baseDirectory() . '/authoring.json', (string) json_encode([
-                'plugin' => $plugin, 'write_paths' => $writePaths,
-            ], \JSON_THROW_ON_ERROR));
+            $binding = ['plugin' => $plugin, 'write_paths' => $writePaths];
+            $record = $workspace->hostFile('authoring.json');
+            $raw = $record->read();
+            if ($raw === null) {
+                $record->record($binding);
+            } elseif (json_decode($raw, true) !== $binding) {
+                throw new \RuntimeException('The trial write boundary has changed.');
+            }
         }
 
         // VENDOR IS BOUND READ-ONLY, NOT COPIED (decisions/0070): the trial boots from the host vendor
