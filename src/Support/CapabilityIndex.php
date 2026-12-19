@@ -36,20 +36,24 @@ namespace Milpa\AppRuntime\Support;
  *
  * ── WHAT IT RECORDS ON PURPOSE ───────────────────────────────────────────────────────────────────
  *
- * The version and the whole published contract, per package. When `capabilities:enable` later
- * verifies that the installed package DELIVERED what the registry promised, this artifact is the
- * promise it compares against — the chain-of-supply risk gets a record, not a mitigation (that
- * decision has no evidence yet, and it is deferred SAID).
+ * The signed catalogue records the published contract, release, provenance and evidence for
+ * each package. Verification establishes who signed the index. `capabilities:enable` still
+ * compares the delivered manifest with that promise after installation.
+ *
+ * Keep the signed bytes and check them under the operator's current policy at every read
+ * (decision 0654). A network failure preserves a verified snapshot. Without one, a valid
+ * Packagist listing can supply an explicitly unverified catalogue. If both sources fail,
+ * the previous cache stays in place and the caller gets its date and age when available.
  *
  * ── AND WHAT AN ANSWER PROVES, WHICH IS NOT THE SAME AS ARRIVING ─────────────────────────────────
  *
- * A registry that ANSWERS is not a registry (greenhouse decisions/0239). Measured: milpahq.com serves
- * `200` with a 22 KB HTML page on every path, `/index.json` included — and this class used to read
+ * A registry that ANSWERS is not a registry (greenhouse decisions/0239). During that measurement
+ * `/index.json` returned `200` with a 22 KB HTML page. This class used to read
  * that page, decode it to `null`, list zero names, and return an index with no error at all. The
  * refresh then wrote it: a good dated artifact replaced by an empty one carrying a FRESH date, after
  * which every «unknown capability» was caused by the blanking rather than by the registry.
  *
- * So the derivation now names three states that used to be one, and only the third is an index:
+ * Deriving from Packagist distinguishes three refusals:
  *
  *   `registry_unreachable`  nothing came back.
  *   `not_an_index`          something came back and it is not the registry's listing.
@@ -86,66 +90,36 @@ final class CapabilityIndex
             return self::refusal('registry_unreachable', 'the registry was unreachable — nothing derived, nothing invented');
         }
 
-        $json = json_decode($listing, true);
-        if (!\is_array($json) || !\is_array($json['packageNames'] ?? null)) {
-            // ANSWERING IS NOT BEING A REGISTRY. A host that serves its landing page on every path
-            // — milpahq.com does exactly this today — reaches here with 22 KB of HTML, and the old
-            // code read it as «the registry lists nothing». Deriving zero from that and letting the
-            // refresh stamp a fresh date on it is how a good catalogue disappears without a word.
+        // Preserve [] versus {} here too. An explicit empty list is a valid publication.
+        $names = json_decode($listing)->packageNames ?? null;
+        $packages = \is_array($names) ? array_filter($names, self::packageName(...)) : [];
+        if ($names !== [] && $packages === []) {
             return self::refusal('not_an_index', 'the registry answered with something that is not its listing — nothing derived, and what was there was left alone');
         }
-        $names = $json['packageNames'];
 
-        $capabilities = [];
-        $withoutContract = [];
-        $unreadable = [];
+        return self::fromListing($packages, $fetch);
+    }
+
+    /**
+     * @param array<array-key, string>  $names
+     * @param callable(string): ?string $fetch
+     *
+     * @return array{capabilities: array<string, array<string, mixed>>, undeclared: list<string>, unreadable: list<string>, error?: string, reason?: string}
+     */
+    private static function fromListing(array $names, callable $fetch): array
+    {
+        $capabilities = $withoutContract = $unreadable = [];
         foreach ($names as $name) {
-            // Each segment starts AND ends alphanumeric — «../evil» matched the loose class and
-            // walked the p2 URL up a directory. Found by the test that existed to cover this line.
-            if (!\is_string($name)
-                || preg_match('#\A[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?/[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?\z#i', $name) !== 1) {
-                continue;
-            }
-
-            $p2 = $fetch(self::P2_BASE . $name . '.json');
-            $doc = $p2 === null ? null : json_decode($p2, true);
-            $versions = \is_array($doc) ? ($doc['packages'][$name] ?? null) : null;
-            $newest = \is_array($versions) ? self::newestStable($versions) : null;
-
-            if (!\is_array($newest)) {
-                // COULD NOT READ IT — the fetch failed, or what came back is not a p2 document. That
-                // is a different fact from «it declares no contract», and collapsing the two made a
-                // half-answering network look like a registry full of packages that announce nothing.
+            $newest = self::packageVersion($name, $fetch);
+            $row = self::normalizeEntry($newest['extra']['milpa']['capability'] ?? null, $newest['version'] ?? null);
+            if ($newest === null) {
+                // Distinguish a broken p2 response from a package that declares no contract.
                 $unreadable[] = $name;
-
-                continue;
-            }
-
-            $cap = $newest['extra']['milpa']['capability'] ?? null;
-            if (!\is_array($cap) || !\is_string($cap['id'] ?? null)) {
-                // Declares the type but not the contract: left out AND said. Silence here would read
-                // as «covered» when it is not.
+            } elseif ($row === null) {
                 $withoutContract[] = $name;
-                continue;
+            } else {
+                $capabilities[$name] = $row + ['kind' => 'capability', 'latest' => $row['version']];
             }
-
-            $entry = [
-                'id' => $cap['id'],
-                'title' => \is_string($cap['title'] ?? null) ? $cap['title'] : '',
-                'unlocks' => \is_array($cap['unlocks'] ?? null) ? array_values($cap['unlocks']) : [],
-                'provides' => \is_array($cap['provides'] ?? null) ? array_values($cap['provides']) : [],
-                'briefing' => \is_string($cap['briefing'] ?? null) ? $cap['briefing'] : '',
-                'version' => \is_string($newest['version'] ?? null) ? $newest['version'] : '',
-            ];
-            foreach (['contracts', 'operations', 'plugins', 'operator_scopes', 'phpstan_extensions'] as $optionalArray) {
-                if (\is_array($cap[$optionalArray] ?? null) && $cap[$optionalArray] !== []) {
-                    $entry[$optionalArray] = $cap[$optionalArray];
-                }
-            }
-            if (\is_bool($cap['dev'] ?? null)) {
-                $entry['dev'] = $cap['dev'];
-            }
-            $capabilities[$name] = $entry;
         }
 
         ksort($capabilities);
@@ -191,71 +165,133 @@ final class CapabilityIndex
     }
 
     /**
-     * Persist the artifact WITH ITS DATE — the reader must know how stale it is reading.
+     * Persist a derived index with its source and observation date. Signed snapshots
+     * enter through refresh() instead, before any object shape is lost to normalization.
      *
-     * The date arrives as an argument instead of being minted here: whoever runs the derivation
-     * owns the moment, and a class that stamps its own clock cannot be replayed in a test.
-     *
-     * @param array{capabilities: array<string, array<string, mixed>>, undeclared: list<string>, unreadable?: list<string>, error?: string} $index
+     * @param array<string, mixed> $index
      */
     public static function write(array $index, string $derivedAt, ?string $root = null): void
     {
-        if (($index['error'] ?? null) !== null) {
-            // A refusal is not an index, and this is the last door before a good catalogue is lost.
-            // `refresh()` already declines to call this, but the class is public: the guarantee has
-            // to live where the write happens, not only where today's caller happens to check.
-            throw new \InvalidArgumentException('a refused derivation is not an index and is never written: ' . (string) $index['error']);
-        }
-
-        $root ??= Capabilities::raizDeLaApp();
-        $dir = $root . '/var';
-        if (!is_dir($dir) && !mkdir($dir, 0o775, true) && !is_dir($dir)) {
-            throw new \RuntimeException("cannot create {$dir}");
-        }
-
-        file_put_contents(
-            $dir . '/capability-index.json',
-            json_encode(
-                ['derived_at' => $derivedAt, 'source' => self::LIST_URL, ...$index],
-                \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_THROW_ON_ERROR,
-            ) . "\n",
-        );
+        self::store($root ?? Capabilities::raizDeLaApp(), $index, $derivedAt);
     }
 
     /**
-     * The dated artifact, or `null` when none exists — never an empty index that looks derived.
+     * Commit a complete snapshot with one rename. Recheck the cache under the writer
+     * lock so a slow unsigned refresh cannot overwrite a concurrent verified result.
+     * Network access always happens before locking.
      *
-     * Accepts both `var/capability-index.json` (native derived shape) and `var/marketplace/index.json`
-     * (`milpahq/index@1` schema, normalized via {@see self::fromMarketplace()}) so a house carrying the
-     * curated marketplace index benefits immediately (greenhouse decisions/0650).
+     * @param array<string, mixed> $index
+     *
+     * @return array<string, mixed>|null The signed snapshot that prevented a downgrade
+     */
+    private static function store(string $root, array $index, string $date, ?string $signed = null): ?array
+    {
+        if (isset($index['error'])) {
+            throw new \InvalidArgumentException('a refused derivation is not an index and is never written: ' . (string) $index['error']);
+        }
+        $dir = $root . '/var';
+        $lock = self::lock($dir);
+
+        try {
+            $previous = $signed === null ? self::read($root) : null;
+            if ($previous['verified'] ?? false) {
+                return $previous;
+            }
+            self::replace($dir, $signed ?? json_encode([
+                'derived_at' => $date, 'verified' => false,
+            ] + $index + ['source' => self::LIST_URL], \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_THROW_ON_ERROR) . "\n");
+
+            return null;
+        } finally {
+            fclose($lock);
+        }
+    }
+
+    /** @return resource */
+    private static function lock(string $dir)
+    {
+        if (!is_dir($dir) && !@mkdir($dir, 0o775, true) && !is_dir($dir)) {
+            throw new \RuntimeException("cannot create {$dir}");
+        }
+        $lock = @fopen($dir . '/capability-index.lock', 'c');
+        if (!$lock || !flock($lock, \LOCK_EX)) {
+            throw new \RuntimeException('cannot lock the capability index');
+        }
+
+        return $lock;
+    }
+
+    private static function replace(string $dir, string $contents): void
+    {
+        $path = $dir . '/.capabilities-' . bin2hex(random_bytes(12));
+        if (@file_put_contents($path, $contents) !== \strlen($contents) || !@rename($path, $dir . '/capability-index.json')) {
+            @unlink($path);
+
+            throw new \RuntimeException('cannot publish the capability index');
+        }
+    }
+
+    /**
+     * Re-establish trust on every read with the current local key. A valid signed
+     * snapshot outranks a derived one. Only the legacy local marketplace mirror may
+     * still contain an unsigned marketplace document (decision 0650).
      *
      * @return array<string, mixed>|null
      */
     public static function read(?string $root = null): ?array
     {
         $root ??= Capabilities::raizDeLaApp();
-        $file = $root . '/var/capability-index.json';
-        if (is_file($file)) {
-            $json = json_decode((string) file_get_contents($file), true);
-            if (\is_array($json)) {
-                if (($json['schema'] ?? null) === 'milpahq/index@1') {
-                    return self::fromMarketplace($json);
-                }
-                if (\is_string($json['derived_at'] ?? null)) {
-                    return $json;
-                }
-            }
+        $native = self::decodeJsonFile($root, 'capability-index.json');
+        if ($native['verified'] ?? false) {
+            return $native;
+        }
+        $mirror = self::decodeJsonFile($root, 'marketplace/index.json');
+
+        return ($mirror['verified'] ?? false) ? $mirror : ($native ?? $mirror);
+    }
+
+    /** @return array<string, mixed>|null */
+    private static function decodeJsonFile(string $root, string $path): ?array
+    {
+        $file = $root . '/var/' . $path;
+        $raw = is_file($file) ? (string) @file_get_contents($file) : '';
+        $doc = json_decode($raw, true);
+        if (!\is_array($doc)) {
+            return null;
+        }
+        if (\array_key_exists('signature', $doc)) {
+            $config = CapabilityRegistryConfig::load($root);
+            $proof = $config->verify($raw);
+
+            return $proof['verified'] ? $proof + ['registry' => $config->registry] + (array) self::fromMarketplace($doc) : null;
+        }
+        if ($path === 'marketplace/index.json') {
+            $legacy = self::fromMarketplace($doc);
+
+            return $legacy === null ? null : $legacy + ['fallback_reason' => 'unsigned'];
         }
 
-        $marketplace = $root . '/var/marketplace/index.json';
-        if (is_file($marketplace)) {
-            $json = json_decode((string) file_get_contents($marketplace), true);
-            if (\is_array($json) && ($json['schema'] ?? null) === 'milpahq/index@1') {
-                return self::fromMarketplace($json);
-            }
+        return self::nativeIndex($doc);
+    }
+
+    /**
+     * An old native cache may have no verification fields. Never import a trust
+     * assertion, a key id, or a signed wire envelope from this path.
+     *
+     * @param array<string, mixed> $doc
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function nativeIndex(array $doc): ?array
+    {
+        if (isset($doc['schema']) || !\is_string($doc['derived_at'] ?? null) || !\is_array($doc['capabilities'] ?? null)) {
+            return null;
         }
 
-        return null;
+        return [
+            'verified' => false,
+            'capabilities' => array_filter($doc['capabilities'], self::packageName(...), \ARRAY_FILTER_USE_KEY),
+        ] + array_intersect_key($doc, array_flip(['derived_at', 'source', 'registry', 'fallback_reason', 'undeclared', 'unreadable']));
     }
 
     /**
@@ -273,48 +309,105 @@ final class CapabilityIndex
         }
 
         $capabilities = [];
-        foreach ($doc['entries'] as $entry) {
-            if (!\is_array($entry) || ($entry['kind'] ?? null) !== 'capability') {
-                continue;
+        foreach (array_filter($doc['entries'], self::capabilityEntry(...)) as $entry) {
+            $row = self::marketplaceEntry($entry);
+            if ($row !== null) {
+                $capabilities[$entry['package']] = $row;
             }
-            $package = $entry['package'] ?? null;
-            $cap = $entry['capability'] ?? null;
-            if (!\is_string($package) || $package === '' || !\is_array($cap) || !\is_string($cap['id'] ?? null)) {
-                continue;
-            }
-            $versions = \is_array($entry['versions'] ?? null) ? $entry['versions'] : [];
-            $version = \is_string($versions['graduated'] ?? null)
-                ? $versions['graduated']
-                : (\is_string($versions['latest'] ?? null) ? $versions['latest'] : '');
-
-            $row = [
-                'id' => $cap['id'],
-                'title' => \is_string($cap['title'] ?? null) ? $cap['title'] : '',
-                'unlocks' => \is_array($cap['unlocks'] ?? null) ? array_values($cap['unlocks']) : [],
-                'provides' => \is_array($cap['provides'] ?? null) ? array_values($cap['provides']) : [],
-                'briefing' => \is_string($cap['briefing'] ?? null) ? $cap['briefing'] : '',
-                'version' => $version,
-            ];
-            foreach (['contracts', 'operations', 'plugins', 'operator_scopes', 'phpstan_extensions'] as $optionalArray) {
-                if (\is_array($cap[$optionalArray] ?? null) && $cap[$optionalArray] !== []) {
-                    $row[$optionalArray] = $cap[$optionalArray];
-                }
-            }
-            if (\is_bool($cap['dev'] ?? null)) {
-                $row['dev'] = $cap['dev'];
-            }
-            $capabilities[$package] = $row;
         }
 
         ksort($capabilities);
 
         return [
-            'derived_at' => \is_string($doc['generatedAt'] ?? null) ? $doc['generatedAt'] : '',
+            'derived_at' => self::text($doc['generatedAt'] ?? null),
             'source' => 'milpahq/index@1',
+            'verified' => false,
             'capabilities' => $capabilities,
             'undeclared' => [],
             'unreadable' => [],
         ];
+    }
+
+    private static function capabilityEntry(mixed $entry): bool
+    {
+        return \is_array($entry) && ($entry['kind'] ?? null) === 'capability'
+            && self::packageName($entry['package'] ?? null);
+    }
+
+    /**
+     * @param array<string, mixed> $entry
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function marketplaceEntry(array $entry): ?array
+    {
+        $entry += ['versions' => [], 'provenance' => [], 'evidence' => []];
+        $versions = $entry['versions'];
+        $graduated = self::text($versions['graduated'] ?? null);
+        $latest = self::text($versions['latest'] ?? null);
+        $row = self::normalizeEntry($entry['capability'] ?? null, $graduated !== '' ? $graduated : $latest);
+
+        return $row === null ? null : $row + [
+            'kind' => $entry['kind'],
+            'graduated' => $graduated === '' ? null : $graduated,
+            'latest' => $latest,
+            'evidence' => array_values(array_filter(self::values($entry['evidence']), 'is_string')),
+        ] + (\is_array($entry['provenance']) && !array_is_list($entry['provenance']) ? ['provenance' => $entry['provenance']] : []);
+    }
+
+    /**
+     * @param callable(string): ?string $fetch
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function packageVersion(string $name, callable $fetch): ?array
+    {
+        $raw = $fetch(self::P2_BASE . $name . '.json');
+        $versions = json_decode((string) $raw, true)['packages'][$name] ?? null;
+
+        return \is_array($versions) ? self::newestStable($versions) : null;
+    }
+
+    /** Both path segments must start and end in an alphanumeric character, even in a p2 URL. */
+    public static function packageName(mixed $name): bool
+    {
+        return \is_string($name) && preg_match('#\A[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?/[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?\z#i', $name) === 1;
+    }
+
+    /**
+     * A package promises the same contract through either registry. Keep the optional
+     * declarations, including an explicit false for a non-development dependency.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function normalizeEntry(mixed $cap, mixed $version): ?array
+    {
+        if (!\is_array($cap) || !\is_string($cap['id'] ?? null)) {
+            return null;
+        }
+
+        $optional = array_intersect_key($cap, array_flip(['contracts', 'operations', 'plugins', 'operator_scopes', 'phpstan_extensions']));
+
+        return [
+            'id' => $cap['id'],
+            'title' => self::text($cap['title'] ?? null),
+            'unlocks' => self::values($cap['unlocks'] ?? null),
+            'provides' => self::values($cap['provides'] ?? null),
+            'briefing' => self::text($cap['briefing'] ?? null),
+            'version' => self::text($version),
+        ] + array_filter($optional, static fn (mixed $field): bool => \is_array($field) && $field !== [])
+            + array_filter(array_intersect_key($cap, ['dev' => true]), 'is_bool');
+    }
+
+    private static function text(mixed $value): string
+    {
+        return \is_string($value) ? $value : '';
+    }
+
+    /** @return list<mixed> */
+    private static function values(mixed $value): array
+    {
+        return \is_array($value) ? array_values($value) : [];
     }
 
     /**
@@ -334,7 +427,7 @@ final class CapabilityIndex
                 continue;
             }
             $first ??= $entry;
-            $version = \is_string($entry['version'] ?? null) ? strtolower($entry['version']) : '';
+            $version = strtolower(self::text($entry['version'] ?? null));
             if ($version !== ''
                 && !str_starts_with($version, 'dev-')
                 && preg_match('/-(?:dev|alpha|beta|rc)/i', $version) !== 1) {
@@ -346,56 +439,105 @@ final class CapabilityIndex
     }
 
     /**
-     * Derive, persist dated, and summarise — the whole refresh in one governed step.
+     * Try the pinned registry first. If it fails, Packagist can populate an empty
+     * or unverified cache, but cannot replace a currently valid signed snapshot.
+     * A failed attempt reports the date of the retained data (decision 0239).
      *
-     * Lives here and not in the operation handler so the seam reaches it: an operation closure
-     * takes its input array and nothing else, and network logic that can only be exercised against
-     * the live registry is logic that in practice nobody exercises.
-     *
-     * @param null|callable(string): ?string $fetch the network seam
+     * @param null|callable(string): ?string $fetch
      *
      * @return array<string, mixed>
      */
     public static function refresh(?callable $fetch = null, ?string $derivedAt = null, ?string $root = null): array
     {
-        $index = self::derive($fetch);
-        if (($index['error'] ?? null) !== null) {
-            // The artifact is NOT touched on a refusal — that half was already right, and it is what
-            // makes the three states above worth naming. What it did not do is SAY it: a caller that
-            // reads «error» has no way to know whether yesterday's catalogue survived, and the answer
-            // decides whether a human should worry now or at leisure.
-            $kept = self::read($root);
+        $root ??= Capabilities::raizDeLaApp();
+        $fetch ??= self::httpFetcher();
+        $config = CapabilityRegistryConfig::load($root);
+        $raw = $config->fetch($fetch);
+        $proof = $config->verify($raw);
+        if ($proof['verified']) {
+            $index = self::fromMarketplace(json_decode((string) $raw, true, 512, \JSON_THROW_ON_ERROR))
+                ?? throw new \LogicException('Verified index could not be normalized.');
+            self::store($root, $index, $index['derived_at'], $raw);
 
-            return [
-                'ok' => false,
-                'error' => (string) $index['error'],
-                'reason' => (string) ($index['reason'] ?? 'unknown'),
-                'unreadable' => $index['unreadable'],
-                'kept' => $kept === null ? null : (string) ($kept['derived_at'] ?? ''),
-            ];
+            return $proof + ['registry' => $config->registry] + self::summary($index);
         }
 
-        $derivedAt ??= date(\DATE_ATOM);
-        self::write($index, $derivedAt, $root);
+        return self::fallback($root, $config->registry, $proof['reason'], $fetch, $derivedAt);
+    }
 
+    /**
+     * @param callable(string): ?string $fetch
+     *
+     * @return array<string, mixed>
+     */
+    private static function fallback(string $root, string $registry, string $reason, callable $fetch, ?string $date): array
+    {
+        $previous = self::read($root);
+        if ($previous['verified'] ?? false) {
+            return self::kept($previous, $reason, $registry);
+        }
+
+        $index = self::derive($fetch) + [
+            'derived_at' => $date ?? date(\DATE_ATOM),
+            'source' => self::LIST_URL,
+            'registry' => $registry,
+            'verified' => false,
+            'fallback_reason' => $reason,
+        ];
+        if (isset($index['error'])) {
+            return self::kept(self::read($root), $reason, $registry, $index);
+        }
+        $protected = self::store($root, $index, $index['derived_at']);
+
+        return $protected === null ? self::summary($index) : self::kept($protected, $reason, $registry);
+    }
+
+    /**
+     * @param array<string, mixed>|null $cache
+     * @param array<string, mixed>      $fallback
+     *
+     * @return array<string, mixed>
+     */
+    private static function kept(?array $cache, string $reason, string $registry, array $fallback = []): array
+    {
+        return [
+            'ok' => false,
+            'reason' => $reason,
+            'fallback_reason' => $reason,
+            'registry' => $registry,
+            'error' => $fallback['error'] ?? 'registry refresh failed; kept the last verified index instead of an unsigned replacement',
+            'unreadable' => $fallback['unreadable'] ?? [],
+            'kept' => $cache['derived_at'] ?? null,
+            'stale' => $cache !== null,
+            'verified' => $cache['verified'] ?? false,
+            'source' => $cache['source'] ?? 'offline_floor',
+        ] + (isset($fallback['reason']) ? ['packagist_reason' => $fallback['reason']] : [])
+            + CapabilityCatalogue::origin($cache);
+    }
+
+    /**
+     * Return the facts of the refresh without sending every package contract.
+     *
+     * @param array<string, mixed> $index
+     *
+     * @return array<string, mixed>
+     */
+    private static function summary(array $index): array
+    {
         return [
             'ok' => true,
-            'derived_at' => $derivedAt,
             'capabilities' => \count($index['capabilities']),
             'packages' => array_keys($index['capabilities']),
-            // Said, never silent: a package that declares the type but not the contract would
-            // otherwise look covered without being listable.
-            'undeclared' => $index['undeclared'],
-            // And the ones that could not be READ, which is a different fact with a different fix.
-            'unreadable' => $index['unreadable'],
-        ];
+        ] + $index;
     }
 
     /** The production fetcher: plain HTTP GET with a short ceiling, `null` on any failure. */
     private static function httpFetcher(): callable
     {
         return static function (string $url): ?string {
-            $context = stream_context_create(['http' => ['timeout' => 10, 'header' => 'User-Agent: milpa/app-runtime']]);
+            $context = stream_context_create(['http' => [
+                'timeout' => 10, 'follow_location' => 0, 'header' => 'User-Agent: milpa/app-runtime',
+            ]]);
             $body = @file_get_contents($url, false, $context);
 
             return $body === false ? null : $body;

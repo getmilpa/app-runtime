@@ -63,6 +63,7 @@
         "sort-packages": true
     },
     "suggest": {
+        "ext-sodium": "Verify signed Ed25519 capability indexes. Without it the registry can only fall back to an unverified source.",
         "milpa/agent": "The agent runtime itself: sessions, gates, sub-agents. Without it the agent operations are not offered.",
         "milpa/ai-gateway": "One message and tool-call shape across model providers. Needed by the agent operations.",
         "milpa/auth": "Verifying the token a caller presents over HTTP.",

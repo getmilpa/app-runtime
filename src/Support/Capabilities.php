@@ -65,12 +65,39 @@ use Milpa\Plugin\Contracts\BootWitnessInterface;
  *
  * ── LO QUE NO HACE ──────────────────────────────────────────────────────────────────────────────
  *
- * **No instala.** Devuelve el `composer require` exacto y ahí se detiene. Que un agente pueda
- * describir cómo crecer una app es útil; que pueda cambiarle las dependencias sin que nadie lo
- * autorice pertenece a una política, no a una lista.
+ * Listing capabilities never changes dependencies. The explicit enable operation applies
+ * the house's policy and hands the request to {@see CapabilityInstaller} for execution.
+ * A dry run reports the command or the pending declarations without applying them.
  */
 final class Capabilities
 {
+    /** @var array<string, array{string, string}> Package to its id and offline title. */
+    private const array KNOWN_CAPABILITIES = [
+        'milpa/admin' => ['admin', 'The admin panel: the house gets a web interface a human can use'],
+        'milpa/agent' => ['agent', 'Sessions that outlive the process: plan, todos and permissions'],
+        'milpa/agent-workspace' => ['agent-workspace', 'The room where a human meets the agent, inside the panel'],
+        'milpa/ai-gateway' => ['agent-runs', 'Let the agent RUN: a model on the other side'],
+        'milpa/auth' => ['identity', 'Identity: turns a Bearer into an actor with scopes'],
+        'milpa/cache-config' => ['cache-config', 'PSR-16 and PSR-6 cache adapters over swappable backends plus fail-closed typed config schema validation'],
+        'milpa/data' => ['persistence', 'Persistence with four backends'],
+        'milpa/devtools' => ['devtools', 'Scaffolding and diagnosis: make, validate, doctor'],
+        'milpa/filtered-queries' => ['filtered-queries', 'Zero-ORM filtered queries, sorting, pagination, and natural-key uniqueness over milpa/data'],
+        'milpa/forms' => ['forms', 'Opt-in web form binding, XSS-escaped HTML rendering, CSRF integration, and localized validation over Operation schemas'],
+        'milpa/jobs' => ['jobs', 'Durable versioned JobEnvelope, idempotency ledger, retry/backoff policy, dead-letter queue, and supervisor-driven worker steps'],
+        'milpa/mcp-server' => ['mcp', 'The operations, exposed to an MCP client'],
+        'milpa/openapi' => ['openapi', 'OpenAPI 3.1 and JSON Schema synthesis with drift detection over explicitly exposed Operations and Routes'],
+        'milpa/phpstan-rules' => ['phpstan-rules', 'Static PHPStan rules for Operations, effect profiles, authority, plugins, and routes without app boot'],
+        'milpa/psr14-bridge' => ['psr14-bridge', 'Explicit PSR-14 EventDispatcherInterface and ListenerProviderInterface bridge with zero double-dispatch'],
+        'milpa/request-scope' => ['request-scope', 'Per-request and per-job state isolation, PSR-11 scoped services, immutable identity, and guaranteed finally reset for persistent workers'],
+        'milpa/roadrunner' => ['roadrunner', 'Opt-in RoadRunner PSR-7 and PSR-15 persistent worker loop over milpa/request-scope with fail-closed staleness recycling'],
+        'milpa/sql' => ['sql', 'Opt-in transactional SQL connection and versioned schema migrations over PDO with zero ORM magic'],
+        'milpa/state-machine' => ['state-machine', 'Zero-ORM declarative state machine and filtered state queries over milpa/data'],
+        'milpa/telemetry' => ['telemetry', 'Opt-in HTTP-to-Operation correlation, PSR-3 structured spans, credential redaction, and OTLP export'],
+        'milpa/testing' => ['testing', 'Isolated PHPUnit contract fixtures and fluent HTTP, Operation, and Event assertions over real Kernel'],
+        'milpa/web-search' => ['web-search', 'Search the web through a LAN SearXNG, governed as a tool'],
+        'milpa/web-security' => ['web-security', 'Composable PSR-15 CSRF, session cookie hardening, and injected-store rate limiting with zero state on unopted routes'],
+    ];
+
     /**
      * The governed door, written ONCE so every surface says the same thing.
      *
@@ -125,16 +152,11 @@ final class Capabilities
      */
     public static function cli(): string
     {
-        $prefix = getenv(self::CLI_PREFIX_ENV);
-        if (!\is_string($prefix)) {
-            return self::CLI;
-        }
-        $prefix = trim($prefix);
-        if ($prefix === '' || \strlen($prefix) > 200 || preg_match('/[\x00-\x1f\x7f;&|`$<>]/', $prefix) === 1) {
-            return self::CLI;
-        }
+        $prefix = trim((string) getenv(self::CLI_PREFIX_ENV));
 
-        return $prefix . ' ' . self::CLI;
+        return $prefix === '' || \strlen($prefix) > 200 || preg_match('/[\x00-\x1f\x7f;&|`$<>]/', $prefix) === 1
+            ? self::CLI
+            : $prefix . ' ' . self::CLI;
     }
 
     /** The governed door as a person types it here: {@see self::ENABLE_COMMAND} after the declared way in ({@see self::cli()}). */
@@ -149,7 +171,7 @@ final class Capabilities
      * manifest (`extra.milpa.capability.id`) and pinned here; a mismatch on arrival is reported as a
      * promise mismatch, never hidden.
      *
-     * THIS LIST AND {@see knownOptIns()} ARE ONE FACT IN TWO PLACES, and they drifted apart the day
+     * This shares its floor with {@see knownOptIns()}. The separate lists drifted apart the day
      * the floor grew: three capabilities were invited by name and had no id, so the house offered the
      * panel and could not resolve `capabilities:enable admin` for it. A floor entry without an id is
      * an invitation nobody can accept by the name the catalogue prints, which is why the gate in the
@@ -160,31 +182,7 @@ final class Capabilities
      */
     public static function knownIds(): array
     {
-        return [
-            'milpa/admin' => 'admin',
-            'milpa/agent' => 'agent',
-            'milpa/agent-workspace' => 'agent-workspace',
-            'milpa/ai-gateway' => 'agent-runs',
-            'milpa/auth' => 'identity',
-            'milpa/cache-config' => 'cache-config',
-            'milpa/data' => 'persistence',
-            'milpa/devtools' => 'devtools',
-            'milpa/filtered-queries' => 'filtered-queries',
-            'milpa/forms' => 'forms',
-            'milpa/jobs' => 'jobs',
-            'milpa/mcp-server' => 'mcp',
-            'milpa/openapi' => 'openapi',
-            'milpa/phpstan-rules' => 'phpstan-rules',
-            'milpa/psr14-bridge' => 'psr14-bridge',
-            'milpa/request-scope' => 'request-scope',
-            'milpa/roadrunner' => 'roadrunner',
-            'milpa/sql' => 'sql',
-            'milpa/state-machine' => 'state-machine',
-            'milpa/telemetry' => 'telemetry',
-            'milpa/testing' => 'testing',
-            'milpa/web-search' => 'web-search',
-            'milpa/web-security' => 'web-security',
-        ];
+        return array_map(static fn (array $row): string => $row[0], self::KNOWN_CAPABILITIES);
     }
 
     /**
@@ -230,24 +228,19 @@ final class Capabilities
      */
     public static function pluginsDeclaredBy(array $contract): array
     {
-        $plugins = [];
-        $refused = [];
-        foreach ((array) ($contract['plugins'] ?? []) as $class) {
-            if (!\is_string($class) || trim($class, " \\") === '') {
+        $plugins = $refused = [];
+        foreach ((array) ($contract['plugins'] ?? []) as $candidate) {
+            $class = \is_string($candidate) ? trim($candidate, " \\") : '';
+            if ($class === '') {
                 continue;
             }
-            $class = trim($class, " \\");
             if (!class_exists($class)) {
                 $refused[$class] = 'the class the manifest declares does not exist in what was installed';
-
-                continue;
-            }
-            if (!is_a($class, PluginInterface::class, true)) {
+            } elseif (!is_a($class, PluginInterface::class, true)) {
                 $refused[$class] = 'the class the manifest declares is not a plugin';
-
-                continue;
+            } else {
+                $plugins[] = $class;
             }
-            $plugins[] = $class;
         }
 
         return ['plugins' => $plugins, 'refused' => $refused];
@@ -294,35 +287,7 @@ final class Capabilities
      */
     public static function knownOptIns(): array
     {
-        return [
-            // EL PANEL VA PRIMERO porque es la estación 2 del camino de un humano: instala el
-            // framework, le pone el panel, y desde el navegador ya tiene interfaz. Faltaba, y la
-            // ausencia no rompía nada — quien leía esta lista no tenía forma de saber que la casa
-            // tenía un panel (greenhouse decisions/0247).
-            'milpa/admin' => 'The admin panel: the house gets a web interface a human can use',
-            'milpa/agent' => 'Sessions that outlive the process: plan, todos and permissions',
-            'milpa/agent-workspace' => 'The room where a human meets the agent, inside the panel',
-            'milpa/ai-gateway' => 'Let the agent RUN: a model on the other side',
-            'milpa/auth' => 'Identity: turns a Bearer into an actor with scopes',
-            'milpa/cache-config' => 'PSR-16 and PSR-6 cache adapters over swappable backends plus fail-closed typed config schema validation',
-            'milpa/data' => 'Persistence with four backends',
-            'milpa/devtools' => 'Scaffolding and diagnosis: make, validate, doctor',
-            'milpa/filtered-queries' => 'Zero-ORM filtered queries, sorting, pagination, and natural-key uniqueness over milpa/data',
-            'milpa/forms' => 'Opt-in web form binding, XSS-escaped HTML rendering, CSRF integration, and localized validation over Operation schemas',
-            'milpa/jobs' => 'Durable versioned JobEnvelope, idempotency ledger, retry/backoff policy, dead-letter queue, and supervisor-driven worker steps',
-            'milpa/mcp-server' => 'The operations, exposed to an MCP client',
-            'milpa/openapi' => 'OpenAPI 3.1 and JSON Schema synthesis with drift detection over explicitly exposed Operations and Routes',
-            'milpa/phpstan-rules' => 'Static PHPStan rules for Operations, effect profiles, authority, plugins, and routes without app boot',
-            'milpa/psr14-bridge' => 'Explicit PSR-14 EventDispatcherInterface and ListenerProviderInterface bridge with zero double-dispatch',
-            'milpa/request-scope' => 'Per-request and per-job state isolation, PSR-11 scoped services, immutable identity, and guaranteed finally reset for persistent workers',
-            'milpa/roadrunner' => 'Opt-in RoadRunner PSR-7 and PSR-15 persistent worker loop over milpa/request-scope with fail-closed staleness recycling',
-            'milpa/sql' => 'Opt-in transactional SQL connection and versioned schema migrations over PDO with zero ORM magic',
-            'milpa/state-machine' => 'Zero-ORM declarative state machine and filtered state queries over milpa/data',
-            'milpa/telemetry' => 'Opt-in HTTP-to-Operation correlation, PSR-3 structured spans, credential redaction, and OTLP export',
-            'milpa/testing' => 'Isolated PHPUnit contract fixtures and fluent HTTP, Operation, and Event assertions over real Kernel',
-            'milpa/web-search' => 'Search the web through a LAN SearXNG, governed as a tool',
-            'milpa/web-security' => 'Composable PSR-15 CSRF, session cookie hardening, and injected-store rate limiting with zero state on unopted routes',
-        ];
+        return array_map(static fn (array $row): string => $row[1], self::KNOWN_CAPABILITIES);
     }
 
     /**
@@ -346,11 +311,7 @@ final class Capabilities
      */
     public static function isDevOnly(string $package, ?array $index = null): bool
     {
-        if (($index['capabilities'][$package]['dev'] ?? false) === true) {
-            return true;
-        }
-
-        return \in_array($package, self::knownDevOnly(), true);
+        return ($index['capabilities'][$package]['dev'] ?? false) === true || \in_array($package, self::knownDevOnly(), true);
     }
 
     /**
@@ -377,14 +338,6 @@ final class Capabilities
     public static function registerPhpstanExtensions(string $root, array $extensions): array
     {
         return CapabilityComposerManifest::registerPhpstanExtensions($root, $extensions);
-    }
-
-    /**
-     * Widens a first-party `^0.x` pin to `>=0.x <1.0` and syncs `composer.lock`'s `content-hash`.
-     */
-    private static function widenFirstPartyPin(string $package, ?string $root = null): ?string
-    {
-        return CapabilityComposerManifest::widenFirstPartyPin($package, $root ?? self::raizDeLaApp());
     }
 
     /**
@@ -431,32 +384,25 @@ final class Capabilities
      */
     public static function declaredBy(?string $vendor = null): array
     {
-        $vendor ??= self::raizDeLaApp() . '/vendor';
-        $archivo = $vendor . '/composer/installed.json';
-
-        if (!is_file($archivo)) {
-            // Sin `installed.json` no se adivina: un catálogo inventado enseñaría un camino que nadie
-            // recorrió. Vacío significa «no lo pude saber».
-            return [];
-        }
-
-        $json = json_decode((string) file_get_contents($archivo), true);
-        $paquetes = \is_array($json) && \is_array($json['packages'] ?? null) ? $json['packages'] : [];
-
-        $declarado = [];
-        foreach ($paquetes as $paquete) {
-            if (!\is_array($paquete) || !\is_string($paquete['name'] ?? null)) {
-                continue;
-            }
-            $cap = $paquete['extra']['milpa']['capability'] ?? null;
-            if (\is_array($cap) && \is_string($cap['id'] ?? null)) {
-                $declarado[$paquete['name']] = $cap;
+        $declared = [];
+        foreach (self::installedPackages($vendor ?? self::raizDeLaApp() . '/vendor') as $package) {
+            $cap = $package['extra']['milpa']['capability'] ?? null;
+            if (\is_string($package['name'] ?? null) && \is_array($cap) && \is_string($cap['id'] ?? null)) {
+                $declared[$package['name']] = $cap;
             }
         }
+        ksort($declared);
 
-        ksort($declarado);
+        return $declared;
+    }
 
-        return $declarado;
+    /** @return array<array-key, mixed> */
+    private static function installedPackages(string $vendor): array
+    {
+        $file = $vendor . '/composer/installed.json';
+        $packages = is_file($file) ? (json_decode((string) file_get_contents($file), true)['packages'] ?? null) : null;
+
+        return \is_array($packages) ? $packages : [];
     }
 
     /**
@@ -483,38 +429,18 @@ final class Capabilities
         $root = rtrim($root, '/');
         $missing = [];
         foreach ([
-            [$root . '/config/operations.php', CapabilityRequirementPlanner::providersFor($manifest)],
-            [$root . '/config/plugins.php', CapabilityRequirementPlanner::pluginsFor($manifest)],
-        ] as [$file, $classes]) {
-            // A list file that is not there is not invented — and not reported as missing either,
-            // which is the writers' rule too: nothing can be declared into a file that does not exist.
-            if (!is_file($file)) {
-                continue;
-            }
-            $src = (string) file_get_contents($file);
-            foreach ($classes as $class) {
-                if (!self::names($src, $class)) {
-                    $missing[] = $class;
-                }
+            '/config/operations.php' => CapabilityRequirementPlanner::providersFor($manifest),
+            '/config/plugins.php' => CapabilityRequirementPlanner::pluginsFor($manifest),
+            '/phpstan.neon' => $package === null ? [] : self::phpstanExtensionsFor($package, $manifest),
+        ] as $file => $names) {
+            if ($names !== [] && is_file($root . $file)) {
+                $source = (string) file_get_contents($root . $file);
+                array_push($missing, ...array_filter($names, static fn (string $name): bool => !self::names($source, $name)));
             }
         }
+        $party = CapabilityRelyingParty::missing($root, $manifest);
 
-        $phpstanFile = $root . '/phpstan.neon';
-        if ($package !== null && is_file($phpstanFile)) {
-            $neon = (string) file_get_contents($phpstanFile);
-            foreach (self::phpstanExtensionsFor($package, $manifest) as $ext) {
-                if (!str_contains($neon, $ext)) {
-                    $missing[] = $ext;
-                }
-            }
-        }
-
-        $relyingParty = CapabilityRelyingParty::missing($root, $manifest);
-        if ($relyingParty !== null) {
-            $missing[] = $relyingParty;
-        }
-
-        return $missing;
+        return $party === null ? $missing : [...$missing, $party];
     }
 
     /**
@@ -562,26 +488,23 @@ final class Capabilities
     private static function registerInConfigList(string $root, string $relativeFile, array $classes): array
     {
         $file = rtrim($root, '/') . '/' . $relativeFile;
-        if (!is_file($file)) {
+        $src = is_file($file) ? (string) file_get_contents($file) : '';
+        $end = strrpos($src, '];');
+        if ($end === false) {
             return [];
         }
 
-        $src = (string) file_get_contents($file);
         $written = [];
+        $lines = '';
         foreach ($classes as $class) {
             $class = trim((string) $class, " \\");
-            if ($class === '' || self::names($src, $class)) {
-                continue;
+            if ($class !== '' && !self::names($src . $lines, $class)) {
+                $lines .= '    \\' . $class . "::class,\n";
+                $written[] = $class;
             }
-            $pos = strrpos($src, '];');
-            if ($pos === false) {
-                continue;
-            }
-            $src = substr($src, 0, $pos) . '    \\' . $class . "::class,\n" . substr($src, $pos);
-            $written[] = $class;
         }
-        if ($written !== []) {
-            file_put_contents($file, $src);
+        if ($lines !== '') {
+            file_put_contents($file, substr_replace($src, $lines, $end, 0));
         }
 
         return $written;
@@ -631,14 +554,11 @@ final class Capabilities
      */
     public static function operatorScopesOf(array $manifest): array
     {
-        $scopes = [];
-        foreach (\is_array($manifest['operator_scopes'] ?? null) ? $manifest['operator_scopes'] : [] as $scope) {
-            if (\is_string($scope) && trim($scope) !== '') {
-                $scopes[] = trim($scope);
-            }
-        }
+        $scopes = $manifest['operator_scopes'] ?? [];
 
-        return array_values(array_unique($scopes));
+        $names = \is_array($scopes) ? array_filter($scopes, static fn (mixed $scope): bool => \is_string($scope) && trim($scope) !== '') : [];
+
+        return array_values(array_unique(array_map('trim', $names)));
     }
 
     /**
@@ -648,24 +568,15 @@ final class Capabilities
      */
     public static function operatorScopes(?string $vendor = null): array
     {
-        $scopes = [];
-        foreach (self::declaredBy($vendor) as $manifest) {
-            array_push($scopes, ...self::operatorScopesOf($manifest));
-        }
+        $lists = array_map(self::operatorScopesOf(...), self::declaredBy($vendor));
 
-        return array_values(array_unique($scopes));
+        return array_values(array_unique(array_merge(...array_values($lists))));
     }
 
     /** ¿Está puesta esta capacidad, por su `id`? */
     public static function installed(string $id, ?string $vendor = null): bool
     {
-        foreach (self::declaredBy($vendor) as $cap) {
-            if (($cap['id'] ?? null) === $id) {
-                return true;
-            }
-        }
-
-        return false;
+        return \in_array($id, array_column(self::declaredBy($vendor), 'id'), true);
     }
 
     /**
@@ -680,16 +591,10 @@ final class Capabilities
      */
     public static function briefing(?string $vendor = null): array
     {
-        $lineas = [];
-        foreach (self::declaredBy($vendor) as $cap) {
-            $linea = \is_string($cap['briefing'] ?? null) ? trim($cap['briefing']) : '';
-            if ($linea !== '') {
-                $lineas[] = $linea;
-            }
-        }
-        sort($lineas);
+        $lines = array_map('trim', array_filter(array_column(self::declaredBy($vendor), 'briefing'), 'is_string'));
+        sort($lines);
 
-        return $lineas;
+        return array_values(array_filter($lines, static fn (string $line): bool => $line !== ''));
     }
 
     /**
@@ -703,18 +608,15 @@ final class Capabilities
      */
     public static function ports(?string $vendor = null): array
     {
-        $puertos = [];
-        foreach (self::declaredBy($vendor) as $paquete => $cap) {
-            $provee = \is_array($cap['provides'] ?? null) ? $cap['provides'] : [];
-            foreach ($provee as $puerto) {
-                if (\is_string($puerto)) {
-                    $puertos[$puerto][] = $paquete;
-                }
+        $ports = [];
+        foreach (self::declaredBy($vendor) as $package => $cap) {
+            foreach (\is_array($cap['provides'] ?? null) ? array_filter($cap['provides'], 'is_string') : [] as $port) {
+                $ports[$port][] = $package;
             }
         }
-        ksort($puertos);
+        ksort($ports);
 
-        return $puertos;
+        return $ports;
     }
 
     /**
@@ -735,90 +637,11 @@ final class Capabilities
      *                                         and the floor answers — whoever holds one passes it
      *                                         (the operation passes {@see CapabilityIndex::read()})
      *
-     * @return array{installed: list<array<string, mixed>>, available: list<array<string, mixed>>, ports: array<string, list<string>>, source: string, complete: bool, grow?: string}
+     * @return array{installed: list<array<string, mixed>>, available: list<array<string, mixed>>, ports: array<string, list<string>>, source: string, complete: bool, verified: bool, derived_at?: string, age_seconds?: int, index_source?: string, registry?: string, signature?: array<string, string>, key_id?: string, fallback_reason?: string, hint?: string, grow?: string}
      */
     public static function state(?string $vendor = null, ?array $index = null): array
     {
-        $declarado = self::declaredBy($vendor);
-
-        $puestas = [];
-        foreach ($declarado as $package => $cap) {
-            $row = [
-                'id' => $cap['id'],
-                'package' => $package,
-                'title' => \is_string($cap['title'] ?? null) ? $cap['title'] : '',
-                'unlocks' => \is_array($cap['unlocks'] ?? null) ? array_values($cap['unlocks']) : [],
-                'provides' => \is_array($cap['provides'] ?? null) ? array_values($cap['provides']) : [],
-            ];
-            if (\is_string($cap['briefing'] ?? null) && $cap['briefing'] !== '') {
-                $row['briefing'] = $cap['briefing'];
-            }
-            $puestas[] = $row;
-        }
-
-        $fromIndex = \is_array($index['capabilities'] ?? null) ? $index['capabilities'] : [];
-
-        $faltantes = [];
-        foreach ($fromIndex as $package => $cap) {
-            if (isset($declarado[$package]) || !\is_array($cap)) {
-                continue;
-            }
-            $row = [
-                'id' => \is_string($cap['id'] ?? null) ? $cap['id'] : (self::knownIds()[$package] ?? null),
-                'package' => $package,
-                'title' => \is_string($cap['title'] ?? null) ? $cap['title'] : '',
-                // FILLED from what was published: the registry already declared what this version unlocks.
-                'unlocks' => \is_array($cap['unlocks'] ?? null) ? array_values($cap['unlocks']) : [],
-                'version' => \is_string($cap['version'] ?? null) ? $cap['version'] : '',
-                // THE GOVERNED DOOR, and the same one everywhere (greenhouse decisions/0241).
-                //
-                // This used to read `composer require <package>` — the door that walks past the gate,
-                // the consent and the effect profile, offered by the house's own catalogue as if it
-                // were the way. `capabilities:enable` is the way; `composer require` still works for
-                // whoever types it, but the house stops TEACHING it. And `--sign` is part of the
-                // command because without it the call is refused, so a command printed without it is
-                // a command that does not run.
-                'command' => self::enableCommand() . $package . ' --sign',
-            ];
-            if (\is_string($cap['briefing'] ?? null) && $cap['briefing'] !== '') {
-                $row['briefing'] = $cap['briefing'];
-            }
-            $faltantes[] = $row;
-        }
-
-        foreach (self::knownOptIns() as $paquete => $para) {
-            if (isset($declarado[$paquete]) || isset($fromIndex[$paquete])) {
-                continue;
-            }
-            $faltantes[] = [
-                'id' => self::knownIds()[$paquete] ?? null,
-                'package' => $paquete,
-                'title' => $para,
-                // What it unlocks CANNOT be known with no network and no package: it ships empty
-                // and fills on arrival. Promising a list here would be the hand-written catalogue again.
-                'unlocks' => [],
-                // EL COMANDO ARMADO, no descrito. Un agente que tiene que componerlo tiene una
-                // decisión más que tomar, y ya sabemos lo que cuesta cada una que se le agrega.
-                'command' => self::enableCommand() . $paquete . ' --sign',
-            ];
-        }
-
-        $date = \is_string($index['derived_at'] ?? null) ? $index['derived_at'] : null;
-
-        return [
-            'installed' => $puestas,
-            'available' => $faltantes,
-            'ports' => self::ports($vendor),
-            'source' => $date !== null
-                ? "registry index derived {$date}, offline floor beneath"
-                : 'offline floor — no derived index; run `capabilities:refresh` to build one',
-            // AND SAID AS A FACT, not only inside a sentence a surface may or may not print. A house
-            // that has never derived its index is showing a FLOOR — a handful of packages this
-            // runtime happens to know by name — and presenting it as the world is how a human
-            // concludes the panel does not exist (greenhouse decisions/0241).
-            'complete' => $date !== null,
-            ...($date === null ? ['grow' => self::cli() . 'capabilities:refresh'] : []),
-        ];
+        return CapabilityCatalogue::state($vendor, $index);
     }
 
     /**
@@ -837,19 +660,11 @@ final class Capabilities
      * against a key static analysis swore did not exist. Measured by execution against a booted
      * app (greenhouse decisions/0266).
      *
-     * @return array{ok: bool, installed: list<array<string, mixed>>, available: list<array<string, mixed>>, ports: array<string, list<string>>, source: string, complete: bool, hint?: string}
+     * @return array{ok: bool, installed: list<array<string, mixed>>, available: list<array<string, mixed>>, ports: array<string, list<string>>, source: string, complete: bool, verified: bool, derived_at?: string, age_seconds?: int, index_source?: string, registry?: string, signature?: array<string, string>, key_id?: string, fallback_reason?: string, hint?: string, grow?: string}
      */
     public static function answer(?string $vendor = null): array
     {
-        $estado = self::state($vendor, CapabilityIndex::read());
-        $salida = ['ok' => true, ...$estado];
-
-        $pista = self::hintFor($estado['available']);
-        if ($pista !== null) {
-            $salida['hint'] = $pista;
-        }
-
-        return $salida;
+        return CapabilityCatalogue::answer($vendor);
     }
 
     /**
@@ -886,293 +701,12 @@ final class Capabilities
         ?string $root = null,
         ?BootWitnessInterface $witness = null,
     ): array {
-        $pedido = trim($pedido);
-        if ($pedido === '') {
-            return ['ok' => false, 'error' => 'missing `capability`: which one'];
-        }
+        $installer = new CapabilityInstaller($root ?? self::raizDeLaApp(), $vendor, $vendorAfter ?? $vendor, $index, $witness);
 
-        // The «after» is the same tree except in tests, where the before and the after of an
-        // install must be allowed to differ — because in real life they do.
-        $vendorAfter ??= $vendor;
+        $result = $installer->install(trim($pedido), $runner, $dryRun);
 
-        $estado = self::state($vendor, $index);
-
-        // ALREADY THERE IS NOT AN ERROR. Someone who asks twice is told it is done, not that it
-        // failed — a failure reads as "this cannot be had" and sends them looking for another way.
-        foreach ($estado['installed'] as $puesta) {
-            if ($puesta['package'] !== $pedido && $puesta['id'] !== $pedido) {
-                continue;
-            }
-
-            // INSTALLED IS NOT WIRED (greenhouse evidence/0993, 0995). This used to answer «already
-            // installed — nothing to do» for a package composer had landed and nobody had declared,
-            // so its operations stayed absent from the catalogue while the one command whose job is
-            // to make a capability usable reported it was done. A `composer require` followed by
-            // `capabilities:enable` ended with no `make`.
-            //
-            // So enabling what is already on disk DECLARES what is missing, through the same two
-            // idempotent writers and the same lists the fresh install uses — and says what it wrote.
-            // It never runs composer: that is the part that was already true.
-            $manifest = self::declaredBy($vendor)[$puesta['package']] ?? [];
-            if ($dryRun) {
-                $pending = self::unwired($root ?? self::raizDeLaApp(), $manifest, (string) $puesta['package']);
-
-                return $pending === []
-                    ? ['ok' => true, 'capability' => $puesta['package'], 'hint' => 'already installed and declared — nothing to do']
-                    : ['ok' => true, 'capability' => $puesta['package'], 'would_declare' => $pending,
-                        'hint' => 'installed but not declared: enabling it declares what is listed, and runs no composer'];
-            }
-
-            $root ??= self::raizDeLaApp();
-            // THE RELYING PARTY ON THIS BRANCH TOO (greenhouse evidence/1041). It was written only when
-            // identity ARRIVED, so a house whose milpa/auth landed by composer beforehand — an image baked
-            // from a lock — got its plugin named and its door left unconfigured: the invitation answered
-            // 404. Same writer as a fresh enable: it declares when nothing does and never overwrites.
-            // WHAT IT REQUIRES, installed and never declared, is wired with it (decisions/0520): `enable admin` on a
-            // house whose `milpa/auth` landed by composer opens the door the panel's invitation points at. Judged
-            // ONCE, on the live house, before the rehearsal: the scratch copy has no history to judge by.
-            $requirements = CapabilityRequirementPlanner::planRequirements($root, $vendor, (string) $puesta['package'], []);
-            [$wrote, $boot] = CapabilityRequirementPlanner::declareIfItBoots($root, static fn (string $at): array => [
-                self::registerOperations($at, CapabilityRequirementPlanner::providersFor($manifest)),
-                self::registerPlugins($at, CapabilityRequirementPlanner::pluginsFor($manifest)),
-                CapabilityRelyingParty::missing($at, $manifest) !== null ? self::declareRelyingParty($at) : null,
-                CapabilityRequirementPlanner::applyRequirements($at, $requirements['wire']),
-            ], $witness);
-            if ($boot['refused'] !== null) {
-                return ['ok' => false, 'capability' => $puesta['package'], 'error' => $boot['refused']] + $boot['said']
-                    + ['hint' => 'it is installed; declaring it would leave this house unable to boot, so nothing was declared'];
-            }
-            [$registered, $pluginsDeclared, $relyingParty, $requiredWired] = $wrote + [[], [], null, []];
-            $phpstanWired = self::registerPhpstanExtensions($root, self::phpstanExtensionsFor((string) $puesta['package'], $manifest));
-            $doorWired = $relyingParty !== null || CapabilityRelyingParty::wiresTheDoor($requiredWired);
-            if ($registered === [] && $pluginsDeclared === [] && $relyingParty === null && $requiredWired === [] && $phpstanWired === []) {
-                $done = ['ok' => true, 'capability' => $puesta['package'], 'hint' => 'already installed and declared — nothing to do'];
-
-                return $requirements['not_wired'] === [] ? $done : $done + ['not_wired' => $requirements['not_wired']];
-            }
-
-            $wired = [
-                'ok' => true,
-                'capability' => $puesta['package'],
-                'command' => '',
-                'registered' => $registered,
-                'plugins_declared' => $pluginsDeclared,
-                'hint' => isset($relyingParty['origins']) && $registered === [] && $pluginsDeclared === [] && $requiredWired === []
-                    // A HOUSE FROM BEFORE 0.201 (greenhouse decisions/0533): its door was open already, on derived origins.
-                    ? 'passkey.origins is declared now beside the rpId this house already had, with the origins its door was held to: nothing changes for anyone enrolled. List where else the house is served from there, if anywhere'
-                    : ($doorWired
-                    ? 'it was installed but not declared — the passkey door is declared now: run `' . self::cli() . 'serve` and open the first_passkey invitation a signed enable prints (`' . self::cli() . 'identity:invite --sign` mints another)'
-                    : 'it was installed but not declared — declared now; run `' . self::cli() . 'list` to see its operations'),
-            ] + $boot['said'];
-            if ($phpstanWired !== []) {
-                $wired['phpstan_extensions_wired'] = $phpstanWired;
-            }
-            if ($relyingParty !== null) {
-                $wired['relying_party'] = $relyingParty;
-            }
-            if ($requiredWired !== []) {
-                $wired['wired_with_it'] = $requiredWired;
-            }
-            if ($requirements['not_wired'] !== []) {
-                $wired['not_wired'] = $requirements['not_wired'];
-            }
-
-            return $wired;
-        }
-
-        $objetivo = null;
-        foreach ($estado['available'] as $falta) {
-            // BY PACKAGE OR BY ID: `identity` is how the capability is named everywhere else the app
-            // speaks of it; making the human translate it to `milpa/auth` was one decision too many.
-            if ($falta['package'] === $pedido || ($falta['id'] ?? null) === $pedido) {
-                $objetivo = $falta;
-            }
-        }
-
-        if ($objetivo === null) {
-            return [
-                'ok' => false,
-                'error' => "unknown capability «{$pedido}»",
-                // THE VALID ANSWERS COME WITH THE REFUSAL. Saying only "unknown" makes the caller run
-                // a second operation to learn what it should have said.
-                'available' => array_map(static fn (array $f): mixed => $f['package'], $estado['available']),
-            ];
-        }
-
-        $isDevOnly = self::isDevOnly((string) $objetivo['package'], $index);
-        $resolvedRoot = $root ?? self::raizDeLaApp();
-        $alreadyLocked = CapabilityInstallPolicy::alreadyLockedDevResponse($resolvedRoot, (string) $objetivo['package'], $isDevOnly);
-        if ($alreadyLocked !== null) {
-            return $alreadyLocked;
-        }
-
-        $comando = 'composer require ' . ($isDevOnly ? '--dev ' : '') . (string) $objetivo['package'];
-        if ($dryRun) {
-            return [
-                'ok' => true,
-                'capability' => $objetivo['package'],
-                'command' => $comando,
-                'dry_run' => true,
-                'hint' => 'nothing ran — call again without `dry_run` to install',
-            ];
-        }
-
-        $antes = array_keys(self::declaredBy($vendor));
-        $manifestSnapshot = CapabilityInstallPolicy::snapshotManifests($resolvedRoot);
-        $preserveNoDev = !$isDevOnly && CapabilityInstallPolicy::isProductionOnlyVendor($vendor ?? $resolvedRoot . '/vendor');
-        $composed = CapabilityInstallPolicy::runComposer((string) $objetivo['package'], $comando, $resolvedRoot, $preserveNoDev, $runner, $witness);
-        if ($composed['failed'] !== null) {
-            return $composed['failed'];
-        }
-        $salida = $composed['output'];
-
-        $ensanchado = self::widenFirstPartyPin((string) $objetivo['package'], $root);
-        $llego = self::unlocksOf((string) $objetivo['package'], $vendorAfter);
-        $delivered0 = self::declaredBy($vendorAfter)[(string) $objetivo['package']] ?? null;
-        if ($delivered0 === null) {
-            return CapabilityInstallPolicy::resolveUndelivered(
-                $resolvedRoot,
-                (string) $objetivo['package'],
-                $comando,
-                $isDevOnly,
-                $ensanchado,
-                $manifestSnapshot,
-                $composed['said'],
-                $salida,
-            );
-        }
-
-        // The capability's operations must be DECLARED to project — composer landed the code, but a
-        // third-party package's provider does not register itself (its ops live in the package, not in
-        // app-runtime's gated list). The capability names its providers; enable writes them.
-        // THE RUNNING LOADER LEARNS THE TREE COMPOSER JUST WROTE: the booted autoloader caches its maps (and
-        // its misses) for the life of the process, so a provider installed a moment ago would stay
-        // «class not found» for the very sequence that installed it — and its next step UNJUDGEABLE
-        // (greenhouse decisions/0226, measured on cattle). A fresh loader over the new maps, prepended.
-        CapabilityComposerManifest::teachTheRunningLoader($vendorAfter ?? self::raizDeLaApp() . '/vendor');
-        $root ??= self::raizDeLaApp();
-        $deliveredId = \is_string($delivered0['id'] ?? null) ? $delivered0['id'] : '';
-        $announced = self::pluginsDeclaredBy($delivered0);
-        $arriving = array_values(array_diff(array_keys(self::declaredBy($vendorAfter)), $antes, [(string) $objetivo['package']]));
-        $requirements = CapabilityRequirementPlanner::planRequirements($root, $vendorAfter, (string) $objetivo['package'], $arriving);
-        [$wrote, $boot] = CapabilityRequirementPlanner::declareIfItBoots($root, static function (string $at) use ($delivered0, $deliveredId, $objetivo, $antes, $vendorAfter, $requirements): array {
-            $registered = self::registerOperations($at, CapabilityRequirementPlanner::providersFor($delivered0));
-            $pluginsDeclared = self::registerPlugins($at, CapabilityRequirementPlanner::pluginsFor($delivered0));
-            $arrived = [];
-            $identityArrived = false;
-            foreach (self::declaredBy($vendorAfter) as $package => $manifest) {
-                if ($package === (string) $objetivo['package'] || \in_array($package, $antes, true)) {
-                    continue;
-                }
-                $arrived[] = [
-                    'package' => $package,
-                    'registered' => self::registerOperations($at, CapabilityRequirementPlanner::providersFor($manifest)),
-                    'plugins_declared' => self::registerPlugins($at, CapabilityRequirementPlanner::pluginsFor($manifest)),
-                ];
-                $identityArrived = $identityArrived || ($manifest['id'] ?? null) === 'identity';
-            }
-            $relyingParty = $deliveredId === 'identity' || $identityArrived ? self::declareRelyingParty($at) : null;
-            $requiredWired = CapabilityRequirementPlanner::applyRequirements($at, $requirements['wire']);
-
-            return [$registered, $pluginsDeclared, $arrived, $identityArrived, $relyingParty, $requiredWired];
-        }, $witness);
-        if ($boot['refused'] !== null) {
-            return [
-                'ok' => false,
-                'capability' => $objetivo['package'],
-                'command' => $comando,
-                'error' => $boot['refused'],
-                'installed' => true,
-                'hint' => 'composer installed it, and the house does not boot with it declared, so nothing was declared: '
-                    . 'the house boots as before. Fix the package, or remove it with `composer remove ' . $objetivo['package'] . '`.',
-            ] + $boot['said'];
-        }
-        [$registered, $pluginsDeclared, $arrived, $identityArrived, $relyingParty, $requiredWired] = $wrote + [[], [], [], false, null, []];
-        $phpstanWired = self::registerPhpstanExtensions($root, self::phpstanExtensionsFor((string) $objetivo['package'], $delivered0));
-        $doorWired = $deliveredId === 'identity' || $identityArrived || CapabilityRelyingParty::wiresTheDoor($requiredWired);
-        $okOut = [
-            'ok' => true,
-            'capability' => $objetivo['package'],
-            'command' => $comando,
-            'registered' => $registered,
-            'plugins_declared' => $pluginsDeclared,
-            // A plugin the manifest declared and the house REFUSED to wire, with why. Silence here
-            // would read as «nothing to declare» on a package that declared something wrong.
-            'plugins_refused' => $announced['refused'],
-            // WHAT IT UNLOCKED, read AFTER installing — the package could not declare anything
-            // before it was on disk, so reading `$objetivo` here would always return an empty list:
-            // a field that is always empty is the same defect this repo keeps finding, something
-            // declared that never lands.
-            // SAID, NOT DONE QUIETLY. The install changed a line in composer.json beyond what
-            // `composer require` writes, so the result names the constraint it left behind.
-            'pinned' => $ensanchado,
-            'unlocked' => $llego,
-            'hint' => $doorWired
-                // The invocation comes from the one authority here too: a hint is something a person is
-                // told to RUN, so it is held to the same rule as a `command` field.
-                // The first key is enrolled by the invitation a SIGNED enable mints on a house that recognizes
-                // nobody (greenhouse decisions/0498) — the page alone registers, it does not recognize.
-                ? 'the passkey door is declared: run `' . self::cli() . 'serve` and open the first_passkey invitation this act printed (a signed enable on a house that recognizes nobody mints it; `' . self::cli() . 'identity:invite --sign` mints another)'
-                : 'run `' . self::cli() . 'list` to see the new operations',
-        ];
-        $okOut += $boot['said'];
-        if ($composed['said'] !== []) {
-            // What the stage said about composer's own write (decisions/0527): it booted, and how it landed.
-            $okOut['composer'] = $composed['said'];
-        }
-        if ($relyingParty !== null) {
-            $okOut['relying_party'] = $relyingParty;
-        }
-        if ($arrived !== []) {
-            $okOut['arrived_with_it'] = $arrived;
-        }
-        if ($requiredWired !== []) {
-            $okOut['wired_with_it'] = $requiredWired;
-        }
-        if ($phpstanWired !== []) {
-            $okOut['phpstan_extensions_wired'] = $phpstanWired;
-        }
-        if ($requirements['not_wired'] !== []) {
-            $okOut['not_wired'] = $requirements['not_wired'];
-        }
-
-        // ── THE PROMISE IS COMPARED WITH THE DELIVERY, and any difference is RECORDED ────────────
-        //
-        // The index holds what the registry PROMISED for this package; `installed.json` holds what
-        // ARRIVED. By GOV-11 a package's declaration about itself is a claim, not a classification —
-        // so a difference does not refuse (deciding what to do about it has no evidence yet, and is
-        // deferred SAID), but it never passes in silence either: the chain-of-supply risk gets its
-        // record here, which is what makes the question answerable later.
-        $promise = \is_array($index['capabilities'][(string) $objetivo['package']] ?? null)
-            ? $index['capabilities'][(string) $objetivo['package']]
-            : null;
-        if ($promise !== null) {
-            $okOut['promised_version'] = \is_string($promise['version'] ?? null) ? $promise['version'] : '';
-
-            $contract = static fn (array $c): array => [
-                'id' => $c['id'] ?? null,
-                'provides' => \is_array($c['provides'] ?? null) ? array_values($c['provides']) : [],
-                'unlocks' => \is_array($c['unlocks'] ?? null) ? array_values($c['unlocks']) : [],
-            ];
-            [$promised, $delivered] = [$contract($promise), $contract($delivered0)];
-            if ($promised !== $delivered) {
-                $okOut['promise_mismatch'] = ['promised' => $promised, 'delivered' => $delivered];
-            }
-        }
-
-        return $okOut;
-    }
-
-    /**
-     * Lo que un paquete YA INSTALADO dice que desbloquea.
-     *
-     * @return list<mixed>
-     */
-    private static function unlocksOf(string $paquete, ?string $vendor): array
-    {
-        $cap = self::declaredBy($vendor)[$paquete] ?? null;
-
-        return \is_array($cap['unlocks'] ?? null) ? array_values($cap['unlocks']) : [];
+        return $result + CapabilityCatalogue::origin($index)
+            + CapabilityCatalogue::published($index['capabilities'][$result['capability'] ?? ''] ?? null);
     }
 
     /**

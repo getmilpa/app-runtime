@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.242.8](https://github.com/getmilpa/app-runtime/compare/v0.242.7...v0.242.8) (2026-12-19)
+
+### Features
+
+* Verify the official capability index with its pinned Ed25519 key. Custom registries require an explicit key.
+* Preserve the signed document during refresh and recheck it on every read. A failed refresh keeps the last valid snapshot and identifies any unverified fallback.
+* Report the signer, snapshot age, provenance and release evidence. HTTP refresh requires confirmation.
+
 ## [0.242.7](https://github.com/getmilpa/app-runtime/compare/v0.242.6...v0.242.7) (2026-12-18)
 
 ### Bug Fixes
