@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.242.10](https://github.com/getmilpa/app-runtime/compare/v0.242.9...v0.242.10) (2026-12-19)
+
+### Bug Fixes
+
+* Starting a multipart implementation without a workspace selector now keeps the trial open for subsequent steps. Reopen the same workspace to append, amend or finish the implementation before promotion.
+* Promotion checks staging against the recorded trial steps. A single attributed draft can still be handed off. A mixed change, an unverified draft or a PHP file with a remaining staging sibling blocks promotion.
+* Host changes check the original bytes, verify each write or removal and report incomplete restoration if recovery fails. Existing permission checks still apply.
+
 ## [0.242.9](https://github.com/getmilpa/app-runtime/compare/v0.242.8...v0.242.9) (2026-12-19)
 
 ### Bug Fixes
