@@ -5,9 +5,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
-use Milpa\Agent\SessionStore;
 use Milpa\AiGateway\{AnswerJudge, AnswerVerdict};
-use Milpa\EventStore\{Event, EventStoreInterface};
+use Milpa\EventStore\EventStoreInterface;
 
 /** Bind the pure diagnostic judgment to this session and retain the raw candidate for replay. */
 final readonly class SessionDiagnosticJudge implements AnswerJudge
@@ -21,14 +20,12 @@ final readonly class SessionDiagnosticJudge implements AnswerJudge
     /** Judge and record before the loop decides termination; storage failure cannot accept. */
     public function judge(string $candidate): AnswerVerdict
     {
-        $rows = (new SessionStore($this->events))->stream($this->session);
-        $verdict = DiagnosticJudge::derive($this->session, $rows, $candidate);
-        $this->events->append(new Event(
-            SessionStore::PREFIX . $this->session,
+        return SessionJudgment::record(
+            $this->events,
+            $this->session,
             self::EVENT,
-            ['candidate' => $candidate, 'verdict' => $verdict->toArray()],
-            $this->events->nextSeq()
-        ));
-        return $verdict;
+            $candidate,
+            fn (array $rows): AnswerVerdict => DiagnosticJudge::derive($this->session, $rows, $candidate),
+        );
     }
 }

@@ -5,9 +5,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
-use Milpa\Agent\SessionStore;
 use Milpa\AiGateway\{AnswerJudge, AnswerVerdict};
-use Milpa\EventStore\{Event, EventStoreInterface};
+use Milpa\EventStore\EventStoreInterface;
 
 /** Native factory judge; persist its candidate-bound result before termination can accept. */
 final readonly class SessionReportTaskJudge implements AnswerJudge
@@ -21,13 +20,12 @@ final readonly class SessionReportTaskJudge implements AnswerJudge
     /** Judge current model input under the prior task, never a saved answer from an earlier leg. */
     public function judge(string $candidate): AnswerVerdict
     {
-        $verdict = ReportTaskJudge::derive($this->session, (new SessionStore($this->events))->stream($this->session), $candidate, $this->afterModelSeq);
-        $this->events->append(new Event(
-            SessionStore::PREFIX . $this->session,
+        return SessionJudgment::record(
+            $this->events,
+            $this->session,
             self::EVENT,
-            ['candidate' => $candidate, 'verdict' => $verdict->toArray()],
-            $this->events->nextSeq()
-        ));
-        return $verdict;
+            $candidate,
+            fn (array $rows): AnswerVerdict => ReportTaskJudge::derive($this->session, $rows, $candidate, $this->afterModelSeq),
+        );
     }
 }

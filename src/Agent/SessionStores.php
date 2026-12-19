@@ -103,8 +103,8 @@ final class SessionStores
 
         $path = $dir . '/agent-sessions.jsonl';
         if (self::$last === null || self::$last[0] !== $path) {
-            // The agent owns the choice of fields. Older installations still provide a v1 file store.
-            $reader = class_exists(SessionFile::class) ? SessionFile::open($path) : new FileEventStore($path);
+            // Read both formats. New rows stay on v1 until every consumer understands the new format (0656).
+            $reader = class_exists(SessionFile::class) ? SessionFile::open($path, writeV2: false) : new FileEventStore($path);
             self::$last = [$path, $reader];
         }
 
