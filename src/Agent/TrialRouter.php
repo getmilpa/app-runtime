@@ -106,14 +106,12 @@ final class TrialRouter
      */
     public function confinementRefusal(Operation $operation): ?string
     {
-        if (!$this->failsClosedWithoutConfinement() || !$this->eligible($operation) || $this->workFor($operation) !== null) {
-            return null;
-        }
-
-        return sprintf(
-            'Confinement is required for mutating operation «%s», but host confinement (Bubblewrap) is unavailable; nothing ran.',
-            $operation->name,
-        );
+        return $this->failsClosedWithoutConfinement() && $this->routesToTrial($operation)
+            ? sprintf(
+                'Confinement is required for mutating operation «%s», but host confinement (Bubblewrap) is unavailable; nothing ran.',
+                $operation->name,
+            )
+            : null;
     }
 
     /**
@@ -123,16 +121,9 @@ final class TrialRouter
      */
     public function willPlan(Operation $operation, array $arguments): bool
     {
-        if (!$this->eligible($operation) || $this->workFor($operation) !== null) {
-            return false;
-        }
-        if ($this->runner->available()) {
-            return true;
-        }
-
-        return self::hasExplicitWorkspace($operation, $arguments)
-            && \is_string($arguments['workspace'] ?? null)
-            && $arguments['workspace'] !== 'new';
+        return $this->routesToTrial($operation) && ($this->runner->available()
+            || (self::hasExplicitWorkspace($operation, $arguments)
+                && \is_string($arguments['workspace'] ?? null) && $arguments['workspace'] !== 'new'));
     }
 
     /** Start a one-use observation window for this session call, clearing any stale result.
@@ -149,12 +140,9 @@ final class TrialRouter
     public function recordInputCall(string $session, string $tool, array $arguments, ?TrialInputWitness $witness): void
     {
         $call = $this->inputCalls[$session] ?? null;
-        if ($call === null || $call['tool'] !== $tool || $call['arguments'] !== $arguments) {
-            return;
+        if ($call !== null && $call['tool'] === $tool && $call['arguments'] === $arguments) {
+            $this->inputCalls[$session] = ['tool' => $tool, 'arguments' => $arguments, 'witness' => $call['recorded'] ? null : $witness, 'recorded' => true];
         }
-        // More than one execution in a window cannot attest a single call.
-        $this->inputCalls[$session]['witness'] = $call['recorded'] ? null : $witness;
-        $this->inputCalls[$session]['recorded'] = true;
     }
 
     /** Consume exactly once, including when the caller does not match the pending observation.
@@ -184,16 +172,7 @@ final class TrialRouter
      */
     public function diffForWorkspace(string $id): array
     {
-        $ws = TrialWorkspace::open($this->root, $id);
-        if ($ws === null) {
-            return [];
-        }
-        $out = [];
-        foreach ($ws->diff() as $path => $info) {
-            $out[$path] = $info['status'];
-        }
-
-        return $out;
+        return TrialCallOutcome::stepDelta([], $this->workspace($id)?->diff() ?? []);
     }
 
     /**
@@ -203,15 +182,13 @@ final class TrialRouter
      */
     public function subjectAttestationFor(string $id): ?SubjectAttestation
     {
-        $ws = TrialWorkspace::open($this->root, $id);
+        $ws = $this->workspace($id);
         $subject = $ws?->attestedSubject();
-        if ($ws === null || $subject === null) {
-            return null;
-        }
 
         // The SAME digest sandbox:promote records on TrialPromoted, so the ceiling_composed receipt
         // and the promotion fact correlate by content, never by name.
-        return new SubjectAttestation($subject, 'trial-workspace', 'diff:' . hash('sha256', (string) json_encode($ws->diff(), \JSON_UNESCAPED_SLASHES)));
+        return $subject === null ? null
+            : new SubjectAttestation($subject, 'trial-workspace', 'diff:' . hash('sha256', (string) json_encode($ws->diff(), \JSON_UNESCAPED_SLASHES)));
     }
 
     /**
@@ -221,12 +198,10 @@ final class TrialRouter
      */
     public function attestationFor(Operation $operation, array $arguments): ?SubjectAttestation
     {
-        if ($operation->name !== 'sandbox:promote') {
-            return null;
-        }
         $workspace = $arguments['workspace'] ?? null;
 
-        return \is_string($workspace) && $workspace !== '' ? $this->subjectAttestationFor($workspace) : null;
+        return $operation->name === 'sandbox:promote' && \is_string($workspace) && $workspace !== ''
+            ? $this->subjectAttestationFor($workspace) : null;
     }
 
     /** The runner this router plans against — the executor runs the trial through it. */
@@ -260,25 +235,21 @@ final class TrialRouter
     /** Whether this operation may be rehearsed in a trial at all — see the class docblock. */
     public function eligible(Operation $operation): bool
     {
-        if (! $operation->mutating || $operation->requiresConfirmation || in_array($operation->name, self::HOUSE_OPERATIONS, true)) {
-            return false;
-        }
-        if ($operation->effectCeiling()->externality !== Externality::None && !($this->confinedTesting && $operation->name === 'test')) {
-            return false;
-        }
-        foreach (self::HOUSE_PREFIXES as $prefix) {
-            if (str_starts_with($operation->name, $prefix)) {
-                return false;
-            }
-        }
+        return $operation->mutating && !$operation->requiresConfirmation
+            && !in_array($operation->name, self::HOUSE_OPERATIONS, true)
+            && ($operation->effectCeiling()->externality === Externality::None || ($this->confinedTesting && $operation->name === 'test'))
+            && array_filter(self::HOUSE_PREFIXES, static fn (string $prefix): bool => str_starts_with($operation->name, $prefix)) === [];
+    }
 
-        return true;
+    private function routesToTrial(Operation $operation): bool
+    {
+        return $this->eligible($operation) && $this->workFor($operation) === null;
     }
 
     /** Whether this operation may accept an optional `workspace` parameter to compose inside one open trial. */
     public function isComposable(Operation $operation): bool
     {
-        return \in_array($operation->name, self::COMPOSABLE, true) && $this->eligible($operation) && $this->workFor($operation) === null;
+        return \in_array($operation->name, self::COMPOSABLE, true) && $this->routesToTrial($operation);
     }
 
     /**
@@ -288,9 +259,19 @@ final class TrialRouter
      */
     public static function hasExplicitWorkspace(Operation $operation, array $arguments): bool
     {
-        return \in_array($operation->name, self::COMPOSABLE, true)
-            && \array_key_exists('workspace', $arguments)
-            && $arguments['workspace'] !== null;
+        return \in_array($operation->name, self::COMPOSABLE, true) && isset($arguments['workspace']);
+    }
+
+    /**
+     * A fresh multipart start selects a new workspace without modifying
+     * the arguments that consent, receipts and confinement all digest.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    public static function composes(Operation $operation, array $arguments): bool
+    {
+        return self::hasExplicitWorkspace($operation, $arguments)
+            || ($operation->name === 'implement' && ($arguments['mode'] ?? null) === 'start');
     }
 
     /**
@@ -333,8 +314,7 @@ final class TrialRouter
      */
     public static function boundPlugin(TrialWorkspace $workspace): ?string
     {
-        $raw = @file_get_contents($workspace->baseDirectory() . '/authoring.json');
-        $record = \is_string($raw) ? json_decode($raw, true) : null;
+        $record = json_decode($workspace->hostFile('authoring.json')->read() ?? '', true);
         $plugin = \is_array($record) ? ($record['plugin'] ?? null) : null;
 
         return \is_string($plugin) && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) === 1 ? $plugin : null;
@@ -349,41 +329,33 @@ final class TrialRouter
      */
     public function workspaceError(Operation $operation, array $arguments, ?string $targetPlugin = null): ?string
     {
-        if (! self::hasExplicitWorkspace($operation, $arguments) || ! $this->isComposable($operation)) {
-            return null;
-        }
-        $raw = $arguments['workspace'];
-        if (! \is_string($raw) || trim($raw) === '') {
-            return 'Invalid workspace: pass "new" to open a composable trial or an open workspace id (w...). Nothing ran.';
-        }
-        if ($raw === 'new') {
-            return $this->runner->available()
-                ? null
-                : 'Composable trials require an available confined trial runner. Nothing ran.';
-        }
-        if (preg_match(self::WORKSPACE_PATTERN, $raw) !== 1) {
-            return "Invalid workspace «{$raw}»: pass \"new\" or an open workspace id (w...). Nothing ran.";
-        }
-        if (! $this->runner->available()) {
-            return 'Composable trials require an available confined trial runner. Nothing ran.';
-        }
-        $workspace = TrialWorkspace::open($this->root, $raw);
-        if ($workspace === null) {
-            $promoted = TrialWorkspace::promotedPaths($this->root, $raw);
+        $raw = array_key_exists('workspace', $arguments) ? $arguments['workspace'] : 'new';
 
-            return $promoted !== null
+        return match (true) {
+            !self::composes($operation, $arguments) || !$this->isComposable($operation) => null,
+            !\is_string($raw) || trim($raw) === '' => 'Invalid workspace: pass "new" to open a composable trial or an open workspace id (w...). Nothing ran.',
+            $raw !== 'new' && preg_match(self::WORKSPACE_PATTERN, $raw) !== 1 => "Invalid workspace «{$raw}»: pass \"new\" or an open workspace id (w...). Nothing ran.",
+            !$this->runner->available() => 'Composable trials require an available confined trial runner. Nothing ran.',
+            $raw === 'new' => null,
+            default => $this->continuationError($raw, $targetPlugin),
+        };
+    }
+
+    private function continuationError(string $raw, ?string $targetPlugin): ?string
+    {
+        $workspace = $this->workspace($raw);
+        if ($workspace === null) {
+            return TrialWorkspace::promotedPaths($this->root, $raw) !== null
                 ? "Trial workspace «{$raw}» was already promoted and closed; pass workspace=\"new\" to start a fresh composable trial. Nothing ran."
                 : "Trial workspace «{$raw}» does not exist or was discarded; pass workspace=\"new\" to start a fresh composable trial. Nothing ran.";
         }
-        if (! $workspace->hasCurrentInputs()) {
+        if (!$workspace->hasCurrentInputs()) {
             return "Trial workspace «{$raw}» is stale because the host changed since it was created; discard it or pass workspace=\"new\" to start a fresh trial. Nothing ran.";
         }
         $bound = self::boundPlugin($workspace);
-        if ($bound !== null && $targetPlugin !== null && $bound !== $targetPlugin) {
-            return "Trial workspace «{$raw}» is bound to plugin «{$bound}» and cannot be reused for plugin «{$targetPlugin}»; pass workspace=\"new\" for a separate plugin. Nothing ran.";
-        }
 
-        return null;
+        return $bound !== null && $targetPlugin !== null && $bound !== $targetPlugin
+            ? "Trial workspace «{$raw}» is bound to plugin «{$bound}» and cannot be reused for plugin «{$targetPlugin}»; pass workspace=\"new\" for a separate plugin. Nothing ran." : null;
     }
 
     /**
@@ -394,35 +366,27 @@ final class TrialRouter
      */
     public function planFor(Operation $operation, array $arguments): ?TrialPlan
     {
-        if (! $this->eligible($operation) || $this->workFor($operation) !== null) {
+        if (!$this->routesToTrial($operation)) {
             return null;
         }
 
-        if (self::hasExplicitWorkspace($operation, $arguments)) {
+        if (self::composes($operation, $arguments)) {
             if ($this->workspaceError($operation, $arguments, self::targetPlugin($operation, $arguments)) !== null) {
                 return null;
             }
-            $requested = $arguments['workspace'];
+            $requested = $arguments['workspace'] ?? 'new';
             if (\is_string($requested) && $requested !== 'new') {
-                $workspace = TrialWorkspace::open($this->root, $requested);
-                if ($workspace === null) {
-                    return null;
-                }
-                $digest = $this->digest($arguments);
+                $workspace = $this->workspace($requested);
 
-                return new TrialPlan(
-                    $workspace,
-                    new TrialConfinement(
-                        workspaceId: $workspace->id,
-                        argumentsDigest: $digest,
-                        bounds: TrialWorkspace::BOUNDS,
-                        because: sprintf('a %s continues inside open trial %s before it may touch the house', $operation->name, $workspace->id),
-                    ),
-                );
+                return $workspace === null ? null : self::plan($operation, $workspace, self::digest($arguments), true);
             }
         }
 
-        $digest = $this->digest($arguments);
+        return $this->freshPlan($operation, self::digest($arguments));
+    }
+
+    private function freshPlan(Operation $operation, string $digest): ?TrialPlan
+    {
         $key = $operation->name . '#' . $digest;
         if (\array_key_exists($key, $this->plans)) {
             $cached = $this->plans[$key];
@@ -443,22 +407,33 @@ final class TrialRouter
 
         // The digest identifies the arguments; each materialization has its own receipt identity.
         // Reusing the digest as a directory would erase a previous promotion's retained pre-image.
-        $id = 'w' . bin2hex(random_bytes(8));
-        $workspace = TrialWorkspace::materialize($this->root, $id, $this->runnerPath);
+        $workspace = TrialWorkspace::materialize($this->root, 'w' . bin2hex(random_bytes(8)), $this->runnerPath);
         // Bound the disk on every fresh trial — the newest KEEP undecided survive, the oldest go.
         TrialWorkspace::capUndecided($this->root, self::KEEP);
-        $confinement = new TrialConfinement(
-            workspaceId: $id,
-            argumentsDigest: $digest,
-            bounds: TrialWorkspace::BOUNDS,
-            because: sprintf('a %s runs in a disposable copy before it may touch the house', $operation->name),
-        );
 
-        return $this->plans[$key] = new TrialPlan($workspace, $confinement);
+        return $this->plans[$key] = self::plan($operation, $workspace, $digest, false);
     }
 
-    /** @param array<string, mixed> $arguments */
-    private function digest(array $arguments): string
+    private static function plan(Operation $operation, TrialWorkspace $workspace, string $digest, bool $continued): TrialPlan
+    {
+        return new TrialPlan($workspace, new TrialConfinement(
+            workspaceId: $workspace->id,
+            argumentsDigest: $digest,
+            bounds: TrialWorkspace::BOUNDS,
+            because: $continued
+                ? sprintf('a %s continues inside open trial %s before it may touch the house', $operation->name, $workspace->id)
+                : sprintf('a %s runs in a disposable copy before it may touch the house', $operation->name),
+        ));
+    }
+
+    /**
+     * Bind a host witness to the same canonical argument digest as a trial plan.
+     *
+     * @param array<string, mixed> $arguments
+     *
+     * @internal
+     */
+    public static function digest(array $arguments): string
     {
         $canonical = static function (mixed $value) use (&$canonical): mixed {
             if (! \is_array($value)) {

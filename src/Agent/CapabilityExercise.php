@@ -300,21 +300,7 @@ final class CapabilityExercise
      */
     public static function declaredAt(array $stream, string $capability, int $seq): array
     {
-        foreach ($stream as $event) {
-            if ($event->seq !== $seq || $event->type !== SessionEvent::ToolCalled->value) {
-                continue;
-            }
-            $result = json_decode(\is_string($event->payload['result'] ?? null) ? $event->payload['result'] : '', true);
-            foreach (\is_array($result) && \is_array($result['capabilities'] ?? null) ? $result['capabilities'] : [] as $entry) {
-                if (\is_array($entry) && ($entry['subject'] ?? null) === $capability) {
-                    $names = array_column(array_filter(\is_array($entry['operations'] ?? null) ? $entry['operations'] : [], 'is_array'), 'name');
-
-                    return array_values(array_filter($names, static fn (mixed $name): bool => \is_string($name) && $name !== ''));
-                }
-            }
-        }
-
-        return [];
+        return self::namesAt($stream, $capability, $seq, false);
     }
 
     /**
@@ -326,26 +312,51 @@ final class CapabilityExercise
      */
     public static function mutatingAt(array $stream, string $capability, int $seq): array
     {
+        return self::namesAt($stream, $capability, $seq, true);
+    }
+
+    /**
+     * Only the first matching declaration at the requested sequence can vouch for a name.
+     *
+     * @param list<Event> $stream
+     *
+     * @return list<string>
+     */
+    private static function namesAt(array $stream, string $capability, int $seq, bool $mutatingOnly): array
+    {
         foreach ($stream as $event) {
             if ($event->seq !== $seq || $event->type !== SessionEvent::ToolCalled->value) {
                 continue;
             }
-            $result = json_decode(\is_string($event->payload['result'] ?? null) ? $event->payload['result'] : '', true);
-            foreach (\is_array($result) && \is_array($result['capabilities'] ?? null) ? $result['capabilities'] : [] as $entry) {
-                if (\is_array($entry) && ($entry['subject'] ?? null) === $capability) {
-                    $mutating = [];
-                    foreach (\is_array($entry['operations'] ?? null) ? $entry['operations'] : [] as $op) {
-                        if (\is_array($op) && ($op['mutating'] ?? null) === true && \is_string($op['name'] ?? null) && $op['name'] !== '') {
-                            $mutating[] = $op['name'];
-                        }
-                    }
-
-                    return $mutating;
+            $raw = $event->payload['result'] ?? null;
+            foreach (self::rows(\is_string($raw) ? json_decode($raw, true) : null, 'capabilities') as $entry) {
+                if (($entry['subject'] ?? null) === $capability) {
+                    return self::operationNames(self::rows($entry, 'operations'), $mutatingOnly);
                 }
             }
         }
 
         return [];
+    }
+
+    /** @return list<array<array-key, mixed>> */
+    private static function rows(mixed $record, string $field): array
+    {
+        $rows = \is_array($record) ? ($record[$field] ?? null) : null;
+
+        return \is_array($rows) ? array_values(array_filter($rows, 'is_array')) : [];
+    }
+
+    /**
+     * @param list<array<array-key, mixed>> $operations
+     *
+     * @return list<string>
+     */
+    private static function operationNames(array $operations, bool $mutatingOnly): array
+    {
+        $selected = $mutatingOnly ? array_filter($operations, static fn (array $op): bool => ($op['mutating'] ?? null) === true) : $operations;
+
+        return array_values(array_filter(array_column($selected, 'name'), static fn (mixed $name): bool => \is_string($name) && $name !== ''));
     }
 
     /**
@@ -355,25 +366,14 @@ final class CapabilityExercise
      */
     public static function whyAllMutatingRefused(array $receipt): string
     {
-        $refusals = array_values(array_filter(\is_array($receipt['refusals'] ?? null) ? $receipt['refusals'] : [], 'is_array'));
-        $named = [];
-        foreach (\array_slice($refusals, 0, self::NAMED) as $one) {
-            $named[] = sprintf(
-                '«%s»: %s',
-                \is_string($one['operation'] ?? null) ? $one['operation'] : '?',
-                self::line(\is_string($one['line'] ?? null) ? $one['line'] : 'refused'),
-            );
-        }
-        if (\count($refusals) > self::NAMED) {
-            $named[] = 'and ' . (\count($refusals) - self::NAMED) . ' more';
-        }
+        $refusals = self::rows($receipt, 'refusals');
 
         return sprintf(
             'the house ran «%s» on an empty store before closing on it (seq %d) and all %d mutating operations refused on both passes (%s) — at least one mutating operation must create a record on an empty store instead of requiring pre-seeded rows: fix it with implement',
-            \is_string($receipt['subject'] ?? null) ? $receipt['subject'] : '?',
+            self::label($receipt['subject'] ?? null),
             \is_int($receipt['observation'] ?? null) ? $receipt['observation'] : 0,
             \count($refusals),
-            implode('; ', $named),
+            self::describe($refusals, false),
         );
     }
 
@@ -482,30 +482,40 @@ final class CapabilityExercise
      */
     public static function whyNotWhole(array $receipt): string
     {
-        $thrown = array_values(array_filter(\is_array($receipt['thrown'] ?? null) ? $receipt['thrown'] : [], 'is_array'));
+        $thrown = self::rows($receipt, 'thrown');
         $of = \is_int($receipt['operations'] ?? null) ? $receipt['operations'] : \count($thrown);
-        $named = [];
-        foreach (\array_slice($thrown, 0, self::NAMED) as $one) {
-            $named[] = sprintf(
-                '«%s» threw %s: %s',
-                \is_string($one['operation'] ?? null) ? $one['operation'] : '?',
-                \is_string($one['class'] ?? null) ? $one['class'] : '?',
-                self::line(\is_string($one['line'] ?? null) ? $one['line'] : ''),
-            );
-        }
-        if (\count($thrown) > self::NAMED) {
-            $named[] = 'and ' . (\count($thrown) - self::NAMED) . ' more';
-        }
 
         return sprintf(
             'the house ran «%s» in a trial before closing on it (seq %d) and %d of its %d operation%s threw: %s — an operation that throws is not whole: fix it with implement',
-            \is_string($receipt['subject'] ?? null) ? $receipt['subject'] : '?',
+            self::label($receipt['subject'] ?? null),
             \is_int($receipt['observation'] ?? null) ? $receipt['observation'] : 0,
             \count($thrown),
             $of,
             $of === 1 ? '' : 's',
-            implode('; ', $named),
+            self::describe($thrown, true),
         );
+    }
+
+    /**
+     * Render the same bounded sample for refusals and failures.
+     *
+     * @param list<array<array-key, mixed>> $rows
+     */
+    private static function describe(array $rows, bool $thrown): string
+    {
+        $names = array_map(static fn (array $row): string => sprintf(
+            $thrown ? '«%1$s» threw %2$s: %3$s' : '«%1$s»: %3$s',
+            self::label($row['operation'] ?? null),
+            self::label($row['class'] ?? null),
+            self::line(self::label($row['line'] ?? null, $thrown ? '' : 'refused')),
+        ), array_slice($rows, 0, self::NAMED));
+
+        return implode('; ', \count($rows) > self::NAMED ? [...$names, 'and ' . (\count($rows) - self::NAMED) . ' more'] : $names);
+    }
+
+    private static function label(mixed $value, string $fallback = '?'): string
+    {
+        return \is_string($value) ? $value : $fallback;
     }
 
     /**
@@ -518,7 +528,7 @@ final class CapabilityExercise
      */
     public static function whyOwed(string $subject, array $last, ?int $changedAt, ?string $couldNot): string
     {
-        $thrown = \count(array_filter(\is_array($last['thrown'] ?? null) ? $last['thrown'] : [], 'is_array'));
+        $thrown = \count(self::rows($last, 'thrown'));
         $of = \is_int($last['operations'] ?? null) ? $last['operations'] : $thrown;
 
         return sprintf('the house ran «%s» and %d of its %d operation%s threw (seq %d); ', $subject, $thrown, $of, $of === 1 ? '' : 's', \is_int($last['seq'] ?? null) ? $last['seq'] : 0)

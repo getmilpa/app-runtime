@@ -188,7 +188,7 @@ final class SessionOperations implements CommandProvider
                 scopes: ['agent:read', 'agent:answer'],
                 effects: EffectProfile::readOnly(),
                 description: 'Everything known about one session: goal, plan, todos, permissions and how it ended',
-                handler: fn (array $input): array => $this->mostrar($input),
+                handler: fn (array $input): array => $this->projected($input, $this->mostrar(...)),
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
@@ -220,7 +220,7 @@ final class SessionOperations implements CommandProvider
                     subject: Subject::Data,
                 ),
                 description: 'Change how far a session may go without asking',
-                handler: fn (array $input, ?InvocationContext $ctx = null): array => $this->cambiarModo($input, $ctx),
+                handler: fn (array $input, ?InvocationContext $ctx = null): array => $this->target($input, $this->cambiarModo(...), $ctx),
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
@@ -270,7 +270,7 @@ final class SessionOperations implements CommandProvider
                     subject: Subject::Data,
                 ),
                 description: 'The human\'s standing intent for a session — set it, clear it, or read it. The gate judges targets against it; in auto mode it bounds what runs without asking. It never pre-consents a signature or a third-party egress.',
-                handler: fn (array $input, ?InvocationContext $ctx = null): array => $this->changeGoal($input, $ctx),
+                handler: fn (array $input, ?InvocationContext $ctx = null): array => $this->target($input, $this->changeGoal(...), $ctx),
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
@@ -319,7 +319,7 @@ final class SessionOperations implements CommandProvider
                 scopes: ['agent:read', 'agent:answer'],
                 effects: EffectProfile::readOnly(),
                 description: 'What happened in a session, translated for a surface to paint: cards, plan and closing',
-                handler: fn (array $input): array => $this->linea($input),
+                handler: fn (array $input): array => $this->projected($input, $this->linea(...)),
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
@@ -360,7 +360,7 @@ final class SessionOperations implements CommandProvider
                 name: 'agent:observe',
                 effects: EffectProfile::readOnly(),
                 description: 'What the agent was given and what it did with it, from the same source — including what this view cannot say',
-                handler: fn (array $input): array => $this->observar($input),
+                handler: fn (array $input): array => $this->target($input, $this->observar(...)),
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
@@ -386,7 +386,7 @@ final class SessionOperations implements CommandProvider
                 scopes: ['agent:read', 'agent:answer'],
                 effects: EffectProfile::readOnly(),
                 description: 'Read complete JSON pages of one recorded tool argument, including a rejected proposal. The cursor binds the call and content, not the growing journal. A recorded argument is not evidence that its code was accepted or applied.',
-                handler: fn (array $input, ?InvocationContext $context = null, ?ToolContext $authority = null): array => $this->argumentPage($input, $authority),
+                handler: fn (array $input, ?InvocationContext $context = null, ?ToolContext $authority = null): array => $this->page($input, $authority, result: false),
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
@@ -407,7 +407,7 @@ final class SessionOperations implements CommandProvider
                 scopes: ['agent:read', 'agent:answer'],
                 effects: EffectProfile::readOnly(),
                 description: 'Read complete JSON pages of one recorded tool result by session and sequence, including a failed call. This reads stored bytes without invoking the producer. call_ok and storage_complete describe the record; reading it does not prove execution, acceptance or approval.',
-                handler: fn (array $input, ?InvocationContext $context = null, ?ToolContext $authority = null): array => $this->resultPage($input, $authority),
+                handler: fn (array $input, ?InvocationContext $context = null, ?ToolContext $authority = null): array => $this->page($input, $authority, result: true),
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
@@ -438,7 +438,7 @@ final class SessionOperations implements CommandProvider
                 // EL CONTEXTO VIAJA POR EL MISMO CAMINO QUE LA INVOCACIÓN, no por el contenedor.
                 // Un handler que lo lee del ambiente puede olvidarse de leerlo y seguir funcionando,
                 // y el contenedor puede conservar el actor de la petición anterior.
-                handler: fn (array $input, ?InvocationContext $ctx = null): array => $this->contestar($input, $ctx),
+                handler: fn (array $input, ?InvocationContext $ctx = null): array => $this->decision($input, $ctx, answer: true),
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
@@ -505,7 +505,7 @@ final class SessionOperations implements CommandProvider
                 scopes: ['agent:read', 'agent:answer'],
                 effects: EffectProfile::readOnly(),
                 description: 'The work of one session as four columns, derived from its stream',
-                handler: fn (array $input): array => $this->tablero($input),
+                handler: fn (array $input): array => $this->projected($input, $this->tablero(...)),
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
@@ -537,7 +537,7 @@ final class SessionOperations implements CommandProvider
                     subject: Subject::Data,
                 ),
                 description: 'Discard a session: it stops waiting and nothing can resume it',
-                handler: fn (array $input, ?InvocationContext $ctx = null): array => $this->descartar($input, $ctx),
+                handler: fn (array $input, ?InvocationContext $ctx = null): array => $this->decision($input, $ctx, answer: false),
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
@@ -1058,10 +1058,8 @@ final class SessionOperations implements CommandProvider
      */
     private function invitar(array $input, ?InvocationContext $context): array
     {
-        $granted = $this->container->has(GrantedAuthorization::class)
-            ? $this->container->get(GrantedAuthorization::class)
-            : null;
-        if (! $granted instanceof GrantedAuthorization || $granted->authorization->operation !== 'identity:invite') {
+        $granted = $this->signature();
+        if ($granted === null || $granted->authorization->operation !== 'identity:invite') {
             return ['ok' => false, 'error' => 'an invitation is answered for by whoever signs it; re-run with --sign'];
         }
         // The signed arguments ARE the invitation: a signature over other scopes does not cover these.
@@ -1072,24 +1070,14 @@ final class SessionOperations implements CommandProvider
             return ['ok' => false, 'error' => 'an invitation\'s secret is shown only at the terminal that signed it'];
         }
 
-        $kernel = $this->container->has(\Milpa\Runtime\Kernel::class)
-            ? $this->container->get(\Milpa\Runtime\Kernel::class)
-            : null;
-        if (! $kernel instanceof \Milpa\Runtime\Kernel) {
+        $kernel = $this->kernel();
+        if ($kernel === null) {
             return ['ok' => false, 'error' => 'this app has no root to keep an invitation in'];
         }
 
-        $scopes = null;
-        if (\is_array($input['scopes'] ?? null)) {
-            $scopes = [];
-            foreach ($input['scopes'] as $scope) {
-                if (\is_string($scope) && trim($scope) !== '') {
-                    $scopes[] = trim($scope);
-                }
-            }
-            if ($scopes === []) {
-                return ['ok' => false, 'error' => '`scopes` was given empty — an invitation that grants nothing admits nobody'];
-            }
+        $scopes = \is_array($input['scopes'] ?? null) ? self::scopes($input['scopes']) : null;
+        if ($scopes === []) {
+            return ['ok' => false, 'error' => '`scopes` was given empty — an invitation that grants nothing admits nobody'];
         }
 
         try {
@@ -1109,25 +1097,20 @@ final class SessionOperations implements CommandProvider
      */
     private function sentar(array $input, ?ToolContext $authority): array
     {
-        $label = \is_string($input['label'] ?? null) ? trim($input['label']) : '';
+        $label = self::text($input, 'label');
         if ($label === '') {
             return ['ok' => false, 'error' => '`label` is required — the seat needs a name the person reading the panel recognizes'];
         }
-        $call = ['label' => $label];
-        $fingerprint = \is_string($input['fingerprint'] ?? null) ? trim($input['fingerprint']) : '';
-        if ($fingerprint !== '') {
-            $call['fingerprint'] = $fingerprint;
-        }
+        $fingerprint = self::text($input, 'fingerprint');
+        $call = ['label' => $label] + ($fingerprint === '' ? [] : ['fingerprint' => $fingerprint]);
 
         $voucher = $this->decider('identity:seat', $call, ResidentSeat::INTENT_SESSION, $input['assertion'] ?? null, $authority, 'minting');
         if (\is_array($voucher)) {
             return $voucher;
         }
 
-        $kernel = $this->container->has(\Milpa\Runtime\Kernel::class)
-            ? $this->container->get(\Milpa\Runtime\Kernel::class)
-            : null;
-        if (! $kernel instanceof \Milpa\Runtime\Kernel) {
+        $kernel = $this->kernel();
+        if ($kernel === null) {
             return ['ok' => false, 'error' => 'this app has no root to keep an invitation in'];
         }
         // One seat per name (greenhouse decisions/0536) — judged after WHO asks, so a caller the house does not
@@ -1154,24 +1137,22 @@ final class SessionOperations implements CommandProvider
      */
     private function aceptar(array $input): array
     {
-        $invite = \is_string($input['invite'] ?? null) ? trim($input['invite']) : '';
+        $invite = self::text($input, 'invite');
         if ($invite === '') {
             return ['ok' => false, 'error' => '`invite` is required — it is in the command identity:seat printed'];
         }
-        $granted = $this->container->has(GrantedAuthorization::class)
-            ? $this->container->get(GrantedAuthorization::class)
-            : null;
-        if (! $granted instanceof GrantedAuthorization) {
-            return ['ok' => false, 'error' => 'the key that takes the seat is the key that signs; re-run with --sign'];
-        }
-        if ($granted->authorization->operation !== 'identity:accept' || ($granted->authorization->arguments['invite'] ?? null) !== $invite) {
-            return ['ok' => false, 'error' => 'the granted signature does not cover accepting THIS invitation — nothing was seated'];
+        $granted = $this->signed(
+            'identity:accept',
+            ['invite' => $invite],
+            'the key that takes the seat is the key that signs; re-run with --sign',
+            'the granted signature does not cover accepting THIS invitation — nothing was seated',
+        );
+        if (\is_array($granted)) {
+            return $granted;
         }
 
-        $kernel = $this->container->has(\Milpa\Runtime\Kernel::class)
-            ? $this->container->get(\Milpa\Runtime\Kernel::class)
-            : null;
-        if (! $kernel instanceof \Milpa\Runtime\Kernel) {
+        $kernel = $this->kernel();
+        if ($kernel === null) {
             return ['ok' => false, 'error' => 'this app has no root to seat a key in'];
         }
 
@@ -1206,26 +1187,11 @@ final class SessionOperations implements CommandProvider
      * gesto perdería la distinción que vuelve auditable esto: mover una tarjeta no puede consentir un
      * `plugins.disable`.
      *
-     * @param array<string, mixed> $input
-     *
      * @return array{ok: bool, session?: string, columns?: array<string, list<array<string, mixed>>>, pending_question?: string, pending_question_id?: string, pending_promotion?: true, error?: string}
      */
-    private function tablero(array $input): array
+    private function tablero(Session $session, SessionStore $almacen, string $id): array
     {
-        [$almacen, $id, $error] = $this->target($input);
-        if ($error !== null || $almacen === null) {
-            return $error ?? ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
-        }
-
-        $session = $almacen->load($id);
-        if ($session === null) {
-            return ['ok' => false, 'error' => "no existe la sesión «{$id}»"];
-        }
-
-        $columnas = [];
-        foreach (TodoStatus::cases() as $estado) {
-            $columnas[$estado->value] = [];
-        }
+        $columnas = array_fill_keys(array_column(TodoStatus::cases(), 'value'), []);
 
         // ONLY THE PLAN GENERATION IN FORCE.
         //
@@ -1252,22 +1218,15 @@ final class SessionOperations implements CommandProvider
         // a restatement from a distinct task is the text, and the risk of merging on it was measured
         // rather than assumed: of sixteen groups sharing a text, ZERO had more than one card ever
         // worked. The agent never treated them as two.
-        $newest = [];
+        // Which ones were superseded, read from the fold itself: each card names the one it replaced.
+        $newest = $replaced = [];
         foreach ($session->todos as $t) {
             $newest[self::normalised($t->text)] = $t->id;
-        }
-
-        // Which ones were superseded, read from the fold itself: each card names the one it replaced.
-        $replaced = [];
-        foreach ($session->todos as $t) {
             if ($t->replaces !== null) {
                 $replaced[$t->replaces] = true;
             }
         }
         foreach ($session->todos as $todo) {
-            if ($generation > 0 && $todo->planVersion > 0 && $todo->planVersion !== $generation) {
-                continue;
-            }
             // AND WHAT SOMEBODY DECLARED REPLACED STOPS BEING SHOWN.
             //
             // Comparing plan generations could not do this: the stamp records when a card was last
@@ -1278,9 +1237,6 @@ final class SessionOperations implements CommandProvider
             // Whether two cards speak about the same task is not something the system can derive
             // without guessing what the agent meant. So it gets declared, and the declaration is
             // EXECUTED here rather than trusted as prose: `must` governs 0/8 in this house.
-            if (isset($replaced[$todo->id])) {
-                continue;
-            }
             // AND A CARD RESTATED BY A LATER PLAN GENERATION STEPS ASIDE FOR IT.
             //
             // Re-planning REFORMULATES: of 68 card births measured on real sessions, 51 repeated a
@@ -1300,7 +1256,9 @@ final class SessionOperations implements CommandProvider
             // stream. Closing it would need to know it is done, which nobody here knows — measured,
             // 17% to 33% of a generation's tasks never reappear in the next one, and treating that
             // silence as completion would throw away up to a third of the work.
-            if (($newest[self::normalised($todo->text)] ?? $todo->id) !== $todo->id) {
+            if (($generation > 0 && $todo->planVersion > 0 && $todo->planVersion !== $generation)
+                || isset($replaced[$todo->id])
+                || ($newest[self::normalised($todo->text)] ?? $todo->id) !== $todo->id) {
                 continue;
             }
 
@@ -1326,13 +1284,8 @@ final class SessionOperations implements CommandProvider
             // answer time. The stream already holds both facts — a card in progress, a question
             // open — and the fold composes them. `held_by` says WHY the card sits here, so a
             // surface can tell the derived hold from a block the agent declared.
-            $destino = $todo->status->value;
-            if ($session->question !== null && $todo->status === TodoStatus::InProgress) {
-                $destino = TodoStatus::Blocked->value;
-                $fila['held_by'] = 'question';
-            }
-
-            $columnas[$destino][] = $fila;
+            $held = $session->question !== null && $todo->status === TodoStatus::InProgress;
+            $columnas[$held ? TodoStatus::Blocked->value : $todo->status->value][] = $held ? $fila + ['held_by' => 'question'] : $fila;
         }
 
         // THE WORK ITSELF, not only what the agent narrated (greenhouse evidence/0284–0286). The board
@@ -1351,13 +1304,12 @@ final class SessionOperations implements CommandProvider
             // The card's own status, derived by boardCards from stream order (greenhouse evidence/0287):
             // `doing` is the open cycle the agent is still in, `done` is a cycle the response closed.
             // A session that ended holds nothing open, so even a `doing` card lands in done.
-            $enCurso = ($card['to'] ?? 'done') === 'doing' && $viva;
-            if ($enCurso) {
-                $destino = $session->question !== null ? TodoStatus::Blocked->value : TodoStatus::InProgress->value;
-            } else {
-                $destino = TodoStatus::Done->value;
-            }
-            $columnas[$destino][] = [
+            $status = match (true) {
+                !$viva || ($card['to'] ?? 'done') !== 'doing' => TodoStatus::Done,
+                $session->question !== null => TodoStatus::Blocked,
+                default => TodoStatus::InProgress,
+            };
+            $columnas[$status->value][] = [
                 'id' => \is_string($card['id'] ?? null) ? $card['id'] : '',
                 'text' => \is_string($card['text'] ?? null) ? $card['text'] : '',
                 'version' => 1,
@@ -1367,23 +1319,25 @@ final class SessionOperations implements CommandProvider
             ];
         }
 
-        $salida = ['ok' => true, 'session' => $id, 'columns' => $columnas];
-
         // LA PREGUNTA ABIERTA VA EN EL TABLERO, porque es trabajo detenido esperando a un humano — y
         // un tablero que no la muestra deja al agente parado sin que nadie lo vea.
-        if ($session->question !== null) {
-            $salida['pending_question'] = $session->question->question;
-            // Which question the board shows, so an answer from it names it (greenhouse decisions/0633).
-            $salida['pending_question_id'] = $session->question->id;
-            // A PROMOTION IS ANSWERED WHERE ITS CODE IS READ (greenhouse decisions/0628): the board shows no code,
-            // so it says so instead of offering the answer — the terminal and the Desktop's request show it.
-            $fact = json_decode((string) $session->question->why, true);
-            if (\is_array($fact) && (\is_array($fact['lands'] ?? null) || ($fact['operation'] ?? null) === 'sandbox:promote')) {
-                $salida['pending_promotion'] = true;
-            }
-        }
+        return ['ok' => true, 'session' => $id, 'columns' => $columnas] + self::pendingQuestion($session->question);
+    }
 
-        return $salida;
+    /** @return array{pending_question?: string, pending_question_id?: string, pending_promotion?: true} */
+    private static function pendingQuestion(?\Milpa\Agent\PendingQuestion $question): array
+    {
+        if ($question === null) {
+            return [];
+        }
+        // Which question the board shows, so an answer from it names it (greenhouse decisions/0633).
+        // A PROMOTION IS ANSWERED WHERE ITS CODE IS READ (greenhouse decisions/0628): the board shows no code,
+        // so it says so instead of offering the answer — the terminal and the Desktop's request show it.
+        $fact = json_decode((string) $question->why, true);
+
+        return ['pending_question' => $question->question, 'pending_question_id' => $question->id]
+            + (\is_array($fact) && (\is_array($fact['lands'] ?? null) || ($fact['operation'] ?? null) === 'sandbox:promote')
+                ? ['pending_promotion' => true] : []);
     }
 
     /**
@@ -1409,39 +1363,20 @@ final class SessionOperations implements CommandProvider
      *
      * @return array{ok: bool, session?: string, error?: string, hint?: string}
      */
-    private function descartar(array $input, ?InvocationContext $ctx = null): array
+    private function descartar(SessionStore $almacen, string $id, array $input, ?InvocationContext $ctx): array
     {
-        if ($ctx !== null && $ctx->channel !== 'cli' && !$ctx->isAttributable()) {
-            return [
-                'ok' => false,
-                'error' => sprintf(
-                    'descartar por «%s» exige un actor verificado, y esta invocación no lo trae',
-                    $ctx->channel,
-                ),
-                'hint' => 'autentica la petición: cerrar una sesión sin principal no es auditable',
-            ];
-        }
-
-        [$almacen, $id, $error] = $this->target($input);
-        if ($error !== null || $almacen === null) {
-            return $error ?? ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
-        }
 
         // EL MOTIVO ES OBLIGATORIO. Una sesión que se cierra sin decir por qué deja a quien lea el
         // stream mañana con un final y ninguna causa — y el caso que esto atiende es justamente una
         // pregunta que nadie contestó: sin el motivo, se ve idéntico a un trabajo terminado.
-        $porque = \is_string($input['because'] ?? null) ? trim($input['because']) : '';
+        $porque = self::text($input, 'because');
         if ($porque === '') {
             return ['ok' => false, 'error' => 'falta `because`: por qué se descarta, y queda en el stream'];
         }
 
-        $session = $almacen->load($id);
-        if ($session === null) {
-            return ['ok' => false, 'error' => "no existe la sesión «{$id}»"];
-        }
-        $outsider = $this->outsiderRefusal($almacen, $id, $ctx, 'discarded');
-        if ($outsider !== null) {
-            return $outsider;
+        $session = $this->editable($almacen, $id, $ctx, 'discarded');
+        if (\is_array($session)) {
+            return $session;
         }
 
         $almacen->end($id, $porque);
@@ -1454,29 +1389,15 @@ final class SessionOperations implements CommandProvider
      *
      * @return array<string, mixed>
      */
-    private function argumentPage(array $input, ?ToolContext $authority): array
+    private function page(array $input, ?ToolContext $authority, bool $result): array
     {
         $sessions = $this->sessions();
         if ($sessions === null) {
-            return ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
+            return self::NO_STORE;
         }
+        $reader = $result ? new SessionResultPage($sessions, $this->runningLeg($input, $authority)) : new SessionArgumentPage($sessions);
 
-        return (new SessionArgumentPage($sessions))->read($input, $authority?->resultBudget);
-    }
-
-    /**
-     * @param array<string, mixed> $input
-     *
-     * @return array<string, mixed>
-     */
-    private function resultPage(array $input, ?ToolContext $authority): array
-    {
-        $sessions = $this->sessions();
-        if ($sessions === null) {
-            return ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
-        }
-
-        return (new SessionResultPage($sessions, $this->runningLeg($input, $authority)))->read($input, $authority?->resultBudget);
+        return $reader->read($input, $authority?->resultBudget);
     }
 
     /**
@@ -1490,9 +1411,9 @@ final class SessionOperations implements CommandProvider
      */
     private function runningLeg(array $input, ?ToolContext $authority): ?LegWindow
     {
-        $session = \is_string($input['session'] ?? null) ? trim($input['session']) : '';
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if ($authority?->resultBudget === null || $session === '' || !$kernel instanceof Kernel
+        $session = self::text($input, 'session');
+        $kernel = $this->kernel();
+        if ($authority?->resultBudget === null || $session === '' || $kernel === null
             || !RunLease::held($kernel->root(), $session)) {
             return null;
         }
@@ -1504,27 +1425,16 @@ final class SessionOperations implements CommandProvider
     /**
      * La proyección de máquina de la observación: los mismos hechos, sin una palabra más.
      *
-     * @param array<string, mixed> $input
-     *
      * @return array<string, mixed>
      */
-    private function observar(array $input): array
+    private function observar(SessionStore $almacen, string $id): array
     {
-        [$almacen, $id, $error] = $this->target($input);
-        if ($error !== null || $almacen === null) {
-            return $error ?? ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
-        }
-
         $observacion = $almacen->observation($id);
 
         // UNA SESIÓN QUE NO EXISTE NO SE ENSEÑA VACÍA. Ceros por todos lados y «no existe» mandan a
         // lugares opuestos —a revisar la app, o a revisar el identificador— y son indistinguibles si
         // los dos se pintan igual.
-        if (!$observacion->exists) {
-            return ['ok' => false, 'error' => "no existe la sesión «{$id}»"];
-        }
-
-        return ['ok' => true, 'result' => $observacion->toArray()];
+        return $observacion->exists ? ['ok' => true, 'result' => $observacion->toArray()] : self::missing($id);
     }
 
     /**
@@ -1539,17 +1449,8 @@ final class SessionOperations implements CommandProvider
      *
      * @return array{ok: bool, session?: string, since?: int, events?: list<array<string, mixed>>, error?: string, hint?: string}
      */
-    private function linea(array $input): array
+    private function linea(Session $session, SessionStore $almacen, string $id, array $input): array
     {
-        [$almacen, $id, $error] = $this->target($input);
-        if ($error !== null || $almacen === null) {
-            return $error ?? ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
-        }
-
-        if ($almacen->load($id) === null) {
-            return ['ok' => false, 'error' => "no existe la sesión «{$id}»"];
-        }
-
         $desde = \is_int($input['since'] ?? null) && $input['since'] > 0 ? $input['since'] : 0;
         $hechos = $almacen->timeline($id, $desde);
 
@@ -1557,12 +1458,9 @@ final class SessionOperations implements CommandProvider
         // sin tener que mirar dentro de la lista ni llevar la cuenta por su lado. Un cliente que
         // calcula su propio cursor es un cliente que puede calcularlo mal y perderse hechos en
         // silencio.
-        $ultima = $desde;
-        foreach ($hechos as $hecho) {
-            $ultima = max($ultima, \is_int($hecho['at'] ?? null) ? $hecho['at'] : $ultima);
-        }
+        $times = array_filter(array_column($hechos, 'at'), 'is_int');
 
-        return ['ok' => true, 'session' => $id, 'since' => $ultima, 'events' => $hechos];
+        return ['ok' => true, 'session' => $id, 'since' => max([$desde, ...$times]), 'events' => $hechos];
     }
 
     /**
@@ -1574,15 +1472,8 @@ final class SessionOperations implements CommandProvider
      */
     private function trabajoSinExplicar(Session $session): int
     {
-        $peor = 0;
-        foreach ($session->todos as $todo) {
-            if ($todo->status === TodoStatus::Done) {
-                continue;
-            }
-            $peor = max($peor, $session->mutations - $todo->mutationsAt);
-        }
-
-        return max(0, $peor);
+        return array_reduce($session->todos, static fn (int $worst, Todo $todo): int => $todo->status === TodoStatus::Done
+            ? $worst : max($worst, $session->mutations - $todo->mutationsAt), 0);
     }
 
     /**
@@ -1603,8 +1494,7 @@ final class SessionOperations implements CommandProvider
         // decisions/0550): the agent's `continue` is refused while it holds the session.
         $pausada = $sesion?->pausedSequence;
         if ($pausada !== null) {
-            $kernel = $this->container->has(\Milpa\Runtime\Kernel::class) ? $this->container->get(\Milpa\Runtime\Kernel::class) : null;
-            $root = $kernel instanceof \Milpa\Runtime\Kernel ? $kernel->root() : (getcwd() ?: '.');
+            $root = $this->kernel()?->root() ?? (getcwd() ?: '.');
 
             return 'the sequence resumes where it paused: `' . RecipeOperations::resumeLine($root, $id, $pausada->sequenceId) . '`';
         }
@@ -1635,24 +1525,18 @@ final class SessionOperations implements CommandProvider
      * sea el que aprueba.
      */
     /**
-     * The refusal owed to a caller who does not answer for this session — or null when they may decide it
-     * (greenhouse decisions/0495, 0497; the judgment lives in {@see \Milpa\AppRuntime\Agent\SessionLine}).
+     * Load only after validating the command. Only the session's own line can change it
+     * (greenhouse decisions/0495, 0497), including reading or writing a standing goal.
      *
-     * @return array{ok: false, error: string, hint: string}|null
+     * @return Session|array{ok: false, error: string, hint?: string}
      */
-    private function outsiderRefusal(SessionStore $sessions, string $id, ?InvocationContext $ctx, string $act): ?array
+    private function editable(SessionStore $sessions, string $id, ?InvocationContext $ctx, string $act): Session|array
     {
-        $kernel = $this->container->has(\Milpa\Runtime\Kernel::class)
-            ? $this->container->get(\Milpa\Runtime\Kernel::class)
-            : null;
+        $session = $sessions->load($id);
 
-        return \Milpa\AppRuntime\Agent\SessionLine::refusal(
-            $sessions,
-            $id,
-            $ctx,
-            $act,
-            $kernel instanceof \Milpa\Runtime\Kernel ? $kernel->root() : null,
-        );
+        return $session === null
+            ? ($act === 'changed' ? ['ok' => false, 'error' => "unknown session '{$id}'"] : self::missing($id))
+            : (\Milpa\AppRuntime\Agent\SessionLine::refusal($sessions, $id, $ctx, $act, $this->kernel()?->root()) ?? $session);
     }
 
     private function quienContesta(?InvocationContext $ctx = null): Principal
@@ -1682,9 +1566,7 @@ final class SessionOperations implements CommandProvider
     private function usuarioDelSistema(): ?string
     {
         $usuario = getenv('USER');
-        if (!\is_string($usuario) || $usuario === '') {
-            $usuario = getenv('USERNAME');
-        }
+        $usuario = \is_string($usuario) && $usuario !== '' ? $usuario : getenv('USERNAME');
 
         return \is_string($usuario) && $usuario !== '' ? $usuario : null;
     }
@@ -1696,7 +1578,7 @@ final class SessionOperations implements CommandProvider
     {
         $almacen = $this->sessions();
         if ($almacen === null) {
-            return ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
+            return self::NO_STORE;
         }
 
         $filas = [];
@@ -1728,22 +1610,10 @@ final class SessionOperations implements CommandProvider
     }
 
     /**
-     * @param array<string, mixed> $input
-     *
      * @return array<string, mixed>
      */
-    private function mostrar(array $input): array
+    private function mostrar(Session $session): array
     {
-        [$almacen, $id, $error] = $this->target($input);
-        if ($error !== null || $almacen === null) {
-            return $error ?? ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
-        }
-
-        $session = $almacen->load($id);
-        if ($session === null) {
-            return ['ok' => false, 'error' => "no existe la sesión «{$id}»"];
-        }
-
         return [
             'ok' => true,
             'session' => $session->id,
@@ -1800,35 +1670,12 @@ final class SessionOperations implements CommandProvider
      *
      * @return array<string, mixed>
      */
-    private function contestar(array $input, ?InvocationContext $ctx = null): array
+    private function contestar(SessionStore $almacen, string $id, array $input, ?InvocationContext $ctx): array
     {
-        // ATRIBUCIÓN EXIGIDA, Y SIN DEGRADAR. En un canal que promete identidad —web, MCP— contestar
-        // sin actor verificable escribiría un permiso a nombre del proceso técnico, y ese registro se
-        // lee como auditoría sin serlo. La respuesta correcta es negarse.
-        //
-        // La terminal es el caso honesto y sigue permitida: ahí no hay actor y el registro lo dice —
-        // `cli:usuario@máquina`, sin verificar. Lo que no puede pasar es que un canal CON identidad
-        // la pierda al escribirla.
-        if ($ctx !== null && $ctx->channel !== 'cli' && !$ctx->isAttributable()) {
-            return [
-                'ok' => false,
-                'error' => sprintf(
-                    'contestar por «%s» exige un actor verificado, y esta invocación no lo trae',
-                    $ctx->channel,
-                ),
-                'hint' => 'autentica la petición: un permiso sin principal no es auditable',
-            ];
-        }
-
-        [$almacen, $id, $error] = $this->target($input);
-        if ($error !== null || $almacen === null) {
-            return $error ?? ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
-        }
-
-        $respuesta = \is_string($input['answer'] ?? null) ? trim($input['answer']) : '';
-        $contra = \is_string($input['counter'] ?? null) ? trim($input['counter']) : '';
+        $respuesta = self::text($input, 'answer');
+        $contra = self::text($input, 'counter');
         $sobre = \is_array($input['envelope'] ?? null) ? $input['envelope'] : null;
-        $dados = ($respuesta !== '' ? 1 : 0) + ($contra !== '' ? 1 : 0) + ($sobre !== null ? 1 : 0);
+        $dados = (int) ($respuesta !== '') + (int) ($contra !== '') + (int) ($sobre !== null);
         if ($dados === 0) {
             return ['ok' => false, 'error' => 'falta `answer`, `counter` o `envelope`: qué contestas, qué contraofertas, o qué aprietas'];
         }
@@ -1836,13 +1683,9 @@ final class SessionOperations implements CommandProvider
             return ['ok' => false, 'error' => '`answer`, `counter` y `envelope` son excluyentes: o autorizas/niegas, o contraofertas el valor, o aprietas el sobre'];
         }
 
-        $session = $almacen->load($id);
-        if ($session === null) {
-            return ['ok' => false, 'error' => "no existe la sesión «{$id}»"];
-        }
-        $outsider = $this->outsiderRefusal($almacen, $id, $ctx, 'answered');
-        if ($outsider !== null) {
-            return $outsider;
+        $session = $this->editable($almacen, $id, $ctx, 'answered');
+        if (\is_array($session)) {
+            return $session;
         }
 
         if ($session->question === null) {
@@ -1861,7 +1704,7 @@ final class SessionOperations implements CommandProvider
         // screen can be showing an older one: a board left open, a request whose «answered» never arrived. So an answer
         // may name the question it was given, and an answer to a question that names its bytes — a promotion, whose yes
         // lands agent-written code and whose no discards the trial — must name those bytes. Nothing is written otherwise.
-        $seen = \is_string($input['question'] ?? null) ? trim($input['question']) : '';
+        $seen = self::text($input, 'question');
         if ($seen !== '' && $seen !== $pregunta->id) {
             return [
                 'ok' => false,
@@ -1870,7 +1713,7 @@ final class SessionOperations implements CommandProvider
         }
         $bytes = $this->digestOfTheQuestion($pregunta);
         if ($bytes !== null) {
-            $named = \is_string($input['digest'] ?? null) ? trim($input['digest']) : '';
+            $named = self::text($input, 'digest');
             if ($named !== $bytes) {
                 return [
                     'ok' => false,
@@ -1894,14 +1737,14 @@ final class SessionOperations implements CommandProvider
         // valor nunca es un permiso; la llamada re-propuesta re-pasa la compuerta desde cero, así que
         // un `200` y un `2_000_000` reciben el MISMO escrutinio fresco. Es lo que hace que una
         // contraoferta no pueda subir autoridad: no tiene poder de otorgar.
+        $almacen->answer(
+            $id,
+            $pregunta->id,
+            $contra !== '' ? '⟲ contraoferta: ' . $contra : $respuesta,
+            $this->quienContesta($ctx),
+            $ctx->executor ?? $this->procesoLocal(),
+        );
         if ($contra !== '') {
-            $almacen->answer(
-                $id,
-                $pregunta->id,
-                '⟲ contraoferta: ' . $contra,
-                $this->quienContesta($ctx),
-                $ctx instanceof InvocationContext && $ctx->executor !== null ? $ctx->executor : $this->procesoLocal(),
-            );
             $almacen->recordTurn(
                 $id,
                 'user',
@@ -1918,15 +1761,6 @@ final class SessionOperations implements CommandProvider
                 'hint' => $this->comoSeRetoma($id, $almacen),
             ];
         }
-
-        $almacen->answer(
-            $id,
-            $pregunta->id,
-            $respuesta,
-            $this->quienContesta($ctx),
-            $ctx instanceof InvocationContext && $ctx->executor !== null ? $ctx->executor : $this->procesoLocal(),
-        );
-
         // Un «sí» a una pregunta de PERMISO otorga esa operación para el resto de la sesión. El
         // permiso se deriva del id de la pregunta y no de lo que alguien teclee: así no se puede
         // autorizar algo que la sesión nunca pidió.
@@ -2007,12 +1841,10 @@ final class SessionOperations implements CommandProvider
             throw new \LogicException('el sobre resultó más ancho que el techo declarado; nada se otorga');
         }
 
-        $apretadas = [];
-        foreach (['mutation', 'externality', 'reversibility', 'authority', 'subject'] as $hacha) {
-            if ($sobreEfectivo->{$hacha}->weight() < $base->{$hacha}->weight()) {
-                $apretadas[] = $hacha;
-            }
-        }
+        $apretadas = array_values(array_filter(
+            ['mutation', 'externality', 'reversibility', 'authority', 'subject'],
+            static fn (string $axis): bool => $sobreEfectivo->{$axis}->weight() < $base->{$axis}->weight(),
+        ));
         if ($apretadas === []) {
             return [
                 'ok' => false,
@@ -2044,7 +1876,7 @@ final class SessionOperations implements CommandProvider
             $pregunta->id,
             \Milpa\AppRuntime\Agent\AffirmativeAnswer::YES,
             $quien,
-            $ctx instanceof InvocationContext && $ctx->executor !== null ? $ctx->executor : $this->procesoLocal(),
+            $ctx->executor ?? $this->procesoLocal(),
         );
         // A promotion's yes is admitted by its digest alone (L-D, as in answer()); no row grants the operation.
         if (! $this->namesItsBytes($pregunta)) {
@@ -2074,13 +1906,8 @@ final class SessionOperations implements CommandProvider
      *
      * @return array<string, mixed>
      */
-    private function cambiarModo(array $input, ?InvocationContext $ctx = null): array
+    private function cambiarModo(SessionStore $almacen, string $id, array $input, ?InvocationContext $ctx): array
     {
-        [$almacen, $id, $error] = $this->target($input);
-        if ($error !== null || $almacen === null) {
-            return $error ?? ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
-        }
-
         $modo = AutonomyMode::tryFrom(\is_string($input['mode'] ?? null) ? $input['mode'] : '');
         if ($modo === null) {
             return [
@@ -2090,16 +1917,10 @@ final class SessionOperations implements CommandProvider
             ];
         }
 
-        $session = $almacen->load($id);
-        if ($session === null) {
-            return ['ok' => false, 'error' => "unknown session '{$id}'"];
+        $session = $this->editable($almacen, $id, $ctx, 'changed');
+        if (\is_array($session)) {
+            return $session;
         }
-        // Raising a session's autonomy is deciding on it (greenhouse decisions/0497): the seat's line, or nobody.
-        $outsider = $this->outsiderRefusal($almacen, $id, $ctx, 'changed');
-        if ($outsider !== null) {
-            return $outsider;
-        }
-
         $antes = $session->mode;
         $almacen->setMode($id, $modo);
 
@@ -2129,13 +1950,8 @@ final class SessionOperations implements CommandProvider
      *
      * @return array{ok: bool, session?: string, goal?: string, changed?: bool, error?: string}
      */
-    private function changeGoal(array $input, ?InvocationContext $ctx = null): array
+    private function changeGoal(SessionStore $almacen, string $id, array $input, ?InvocationContext $ctx): array
     {
-        [$almacen, $id, $error] = $this->target($input);
-        if ($error !== null || $almacen === null) {
-            return $error ?? ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
-        }
-
         $clear = ($input['clear'] ?? false) === true;
         $goal = \is_string($input['goal'] ?? null) ? trim($input['goal']) : null;
         if ($clear && $goal !== null) {
@@ -2145,15 +1961,11 @@ final class SessionOperations implements CommandProvider
             return ['ok' => false, 'error' => 'an empty `goal` clears nothing: pass `clear: true` to clear it'];
         }
 
-        $session = $almacen->load($id);
-        if ($session === null) {
-            return ['ok' => false, 'error' => "unknown session '{$id}'"];
-        }
         // The standing goal steers what runs in auto (decisions/0202): reading or writing it is the seat's line's
         // to do (greenhouse decisions/0497), never any holder of `agent:run`.
-        $outsider = $this->outsiderRefusal($almacen, $id, $ctx, 'changed');
-        if ($outsider !== null) {
-            return $outsider;
+        $session = $this->editable($almacen, $id, $ctx, 'changed');
+        if (\is_array($session)) {
+            return $session;
         }
 
         $next = $clear ? '' : $goal;
@@ -2195,14 +2007,19 @@ final class SessionOperations implements CommandProvider
 
     private function whatTheYesCovers(\Milpa\Agent\PendingQuestion $question, string $operation): string
     {
-        $fact = json_decode((string) $question->why, true);
-        $digest = \is_array($fact) ? ($fact['digest'] ?? null) : null;
-        $ws = \is_array($fact) && \is_array($fact['arguments'] ?? null) ? ($fact['arguments']['workspace'] ?? null) : null;
-        if (! \is_string($digest) || ! \is_string($ws)) {
-            return $operation;
-        }
+        $digest = $this->digestOfTheQuestion($question);
+        $ws = self::questionWorkspace($question);
 
-        return "{$operation} of trial «{$ws}», exactly {$digest} (only these changes; a changed trial is asked again)";
+        return $digest !== null && $ws !== null
+            ? "{$operation} of trial «{$ws}», exactly {$digest} (only these changes; a changed trial is asked again)" : $operation;
+    }
+
+    private static function questionWorkspace(\Milpa\Agent\PendingQuestion $question): ?string
+    {
+        $fact = json_decode((string) $question->why, true);
+        $workspace = $fact['arguments']['workspace'] ?? null;
+
+        return \is_string($workspace) ? $workspace : null;
     }
 
     /**
@@ -2214,20 +2031,9 @@ final class SessionOperations implements CommandProvider
      */
     private function descartarEnsayoDe(\Milpa\Agent\PendingQuestion $pregunta, SessionStore $almacen, string $sessionId): void
     {
-        $hecho = json_decode((string) $pregunta->why, true);
-        $ws = \is_array($hecho) && \is_array($hecho['arguments'] ?? null)
-            ? ($hecho['arguments']['workspace'] ?? null)
-            : null;
-        if (! \is_string($ws) || $ws === '') {
-            return;
-        }
-        $kernel = $this->container->has(\Milpa\Runtime\Kernel::class)
-            ? $this->container->get(\Milpa\Runtime\Kernel::class)
-            : null;
-        if (! $kernel instanceof \Milpa\Runtime\Kernel) {
-            return;
-        }
-        $trial = \Milpa\AppRuntime\Agent\TrialWorkspace::open($kernel->root(), $ws);
+        $ws = self::questionWorkspace($pregunta);
+        $kernel = $ws === null || $ws === '' ? null : $this->kernel();
+        $trial = $kernel === null ? null : \Milpa\AppRuntime\Agent\TrialWorkspace::open($kernel->root(), $ws);
         if ($trial === null) {
             return;
         }
@@ -2240,26 +2046,126 @@ final class SessionOperations implements CommandProvider
         return \Milpa\AppRuntime\Agent\AffirmativeAnswer::is($respuesta);
     }
 
+    /** @var array{ok: false, error: string} */
+    private const NO_STORE = ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
+
+    /** @return array{ok: false, error: string} */
+    private static function missing(string $id): array
+    {
+        return ['ok' => false, 'error' => "no existe la sesión «{$id}»"];
+    }
+
+    /** @param array<string, mixed> $input */
+    private static function text(array $input, string $field): string
+    {
+        return \is_string($input[$field] ?? null) ? trim($input[$field]) : '';
+    }
+
+    private function signature(): ?GrantedAuthorization
+    {
+        $granted = $this->container->has(GrantedAuthorization::class) ? $this->container->get(GrantedAuthorization::class) : null;
+
+        return $granted instanceof GrantedAuthorization ? $granted : null;
+    }
+
     /**
+     * Verify the operation and every claim it binds, with the original strict value comparisons.
+     * Operations that also admit passkey proofs use decider() and bind the entire call.
+     *
+     * @param array<string, string> $claims
+     *
+     * @return GrantedAuthorization|array{ok: false, error: string}
+     */
+    private function signed(string $operation, array $claims, string $missing, string $mismatch): GrantedAuthorization|array
+    {
+        $grant = $this->signature();
+        if ($grant === null || $grant->authorization->operation !== $operation) {
+            return ['ok' => false, 'error' => $grant === null ? $missing : $mismatch];
+        }
+        foreach ($claims as $key => $value) {
+            if (($grant->authorization->arguments[$key] ?? null) !== $value) {
+                return ['ok' => false, 'error' => $mismatch];
+            }
+        }
+
+        return $grant;
+    }
+
+    /** @return list<string> */
+    private static function scopes(mixed $raw): array
+    {
+        $strings = \is_array($raw) ? array_filter($raw, 'is_string') : [];
+
+        return array_values(array_filter(array_map('trim', $strings), static fn (string $scope): bool => $scope !== ''));
+    }
+
+    private function kernel(): ?Kernel
+    {
+        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
+
+        return $kernel instanceof Kernel ? $kernel : null;
+    }
+
+    /**
+     * Require attribution before looking up a session on channels that promise it.
+     *
      * @param array<string, mixed> $input
      *
-     * @return array{0: SessionStore|null, 1: string, 2: array<string, mixed>|null} el almacén es
-     *                                                                              `null` sólo cuando
-     *                                                                              hay error
+     * @return array<string, mixed>
      */
-    private function target(array $input): array
+    private function decision(array $input, ?InvocationContext $ctx, bool $answer): array
     {
-        $almacen = $this->sessions();
-        if ($almacen === null) {
-            return [null, '', ['ok' => false, 'error' => 'this app has nowhere to store sessions']];
-        }
+        // ATRIBUCIÓN EXIGIDA, Y SIN DEGRADAR. En un canal que promete identidad —web, MCP— contestar
+        // sin actor verificable escribiría un permiso a nombre del proceso técnico, y ese registro se
+        // lee como auditoría sin serlo. La respuesta correcta es negarse.
+        //
+        // La terminal es el caso honesto y sigue permitida: ahí no hay actor y el registro lo dice —
+        // `cli:usuario@máquina`, sin verificar. Lo que no puede pasar es que un canal CON identidad
+        // la pierda al escribirla.
+        return $ctx !== null && $ctx->channel !== 'cli' && !$ctx->isAttributable()
+            ? [
+                'ok' => false,
+                'error' => sprintf('%s por «%s» exige un actor verificado, y esta invocación no lo trae', $answer ? 'contestar' : 'descartar', $ctx->channel),
+                'hint' => $answer ? 'autentica la petición: un permiso sin principal no es auditable' : 'autentica la petición: cerrar una sesión sin principal no es auditable',
+            ]
+            : $this->target($input, $answer ? $this->contestar(...) : $this->descartar(...), $ctx);
+    }
 
-        $id = \is_string($input['session'] ?? null) ? trim($input['session']) : '';
-        if ($id === '') {
-            return [null, '', ['ok' => false, 'error' => 'falta `session`: cuál']];
-        }
+    /**
+     * Project only the reads that need the full session. Observation has its own cheap lookup.
+     *
+     * @param array<string, mixed>                                                                $input
+     * @param \Closure(Session, SessionStore, string, array<string, mixed>): array<string, mixed> $reader
+     *
+     * @return array<string, mixed>
+     */
+    private function projected(array $input, \Closure $reader): array
+    {
+        return $this->target($input, static function (SessionStore $store, string $id) use ($reader, $input): array {
+            $session = $store->load($id);
 
-        return [$almacen, $id, null];
+            return $session === null ? self::missing($id) : $reader($session, $store, $id, $input);
+        });
+    }
+
+    /**
+     * Resolve the store and name once. Mutations validate their input before loading the projection.
+     *
+     * @param array<string, mixed>                                                                           $input
+     * @param \Closure(SessionStore, string, array<string, mixed>, ?InvocationContext): array<string, mixed> $handle
+     *
+     * @return array<string, mixed>
+     */
+    private function target(array $input, \Closure $handle, ?InvocationContext $ctx = null): array
+    {
+        $store = $this->sessions();
+        $id = self::text($input, 'session');
+
+        return match (true) {
+            $store === null => self::NO_STORE,
+            $id === '' => ['ok' => false, 'error' => 'falta `session`: cuál'],
+            default => $handle($store, $id, $input, $ctx),
+        };
     }
 
     /**
@@ -2298,35 +2204,25 @@ final class SessionOperations implements CommandProvider
      */
     private function adueniar(array $input): array
     {
-        $session = \is_string($input['session'] ?? null) ? trim($input['session']) : '';
+        $session = self::text($input, 'session');
         if ($session === '') {
             return ['ok' => false, 'error' => 'which session? `session` is required — agent:sessions lists them'];
         }
 
-        $concedida = $this->container->has(GrantedAuthorization::class)
-            ? $this->container->get(GrantedAuthorization::class)
-            : null;
-        if (! $concedida instanceof GrantedAuthorization) {
-            return [
-                'ok' => false,
-                'error' => 'owning a session requires the signature that names its owner; re-run with --sign — '
-                    . 'the signed payload IS the assertion this operation stores',
-            ];
-        }
-
-        if (
-            $concedida->authorization->operation !== 'session:own'
-            || ($concedida->authorization->arguments['session'] ?? null) !== $session
-        ) {
-            return [
-                'ok' => false,
-                'error' => 'the granted signature does not cover owning THIS session — nothing was stored',
-            ];
+        $concedida = $this->signed(
+            'session:own',
+            ['session' => $session],
+            'owning a session requires the signature that names its owner; re-run with --sign — '
+                . 'the signed payload IS the assertion this operation stores',
+            'the granted signature does not cover owning THIS session — nothing was stored',
+        );
+        if (\is_array($concedida)) {
+            return $concedida;
         }
 
         $sesiones = $this->sessions();
         if ($sesiones === null) {
-            return ['ok' => false, 'error' => 'this app has nowhere to store sessions'];
+            return self::NO_STORE;
         }
 
         $sesiones->assertOwnership($session, [
@@ -2364,44 +2260,28 @@ final class SessionOperations implements CommandProvider
      */
     private function enrolar(array $input): array
     {
-        $fingerprint = \is_string($input['fingerprint'] ?? null) ? trim($input['fingerprint']) : '';
+        $fingerprint = self::text($input, 'fingerprint');
         if ($fingerprint === '') {
             return ['ok' => false, 'error' => 'which key? `fingerprint` is required — it must be one the out-of-band root already declared'];
         }
 
-        $scopes = [];
-        foreach (\is_array($input['scopes'] ?? null) ? $input['scopes'] : [] as $scope) {
-            if (\is_string($scope) && trim($scope) !== '') {
-                $scopes[] = trim($scope);
-            }
-        }
+        $scopes = self::scopes($input['scopes'] ?? null);
         if ($scopes === []) {
             return ['ok' => false, 'error' => '`scopes` is required — a recognition with no scopes grants nothing and hides that it grants nothing'];
         }
 
-        $granted = $this->container->has(GrantedAuthorization::class)
-            ? $this->container->get(GrantedAuthorization::class)
-            : null;
-        if (! $granted instanceof GrantedAuthorization) {
-            return [
-                'ok' => false,
-                'error' => 'enrolling an identity requires the signature that names WHO is recognizing it; re-run with --sign',
-            ];
-        }
-        if (
-            $granted->authorization->operation !== 'identity:enroll'
-            || ($granted->authorization->arguments['fingerprint'] ?? null) !== $fingerprint
-        ) {
-            return [
-                'ok' => false,
-                'error' => 'the granted signature does not cover enrolling THIS fingerprint — nothing was recognized',
-            ];
+        $granted = $this->signed(
+            'identity:enroll',
+            ['fingerprint' => $fingerprint],
+            'enrolling an identity requires the signature that names WHO is recognizing it; re-run with --sign',
+            'the granted signature does not cover enrolling THIS fingerprint — nothing was recognized',
+        );
+        if (\is_array($granted)) {
+            return $granted;
         }
 
-        $kernel = $this->container->has(\Milpa\Runtime\Kernel::class)
-            ? $this->container->get(\Milpa\Runtime\Kernel::class)
-            : null;
-        if (! $kernel instanceof \Milpa\Runtime\Kernel) {
+        $kernel = $this->kernel();
+        if ($kernel === null) {
             return ['ok' => false, 'error' => 'this app has no root to read its out-of-band signer declaration from'];
         }
         $root = $kernel->root();
@@ -2421,23 +2301,17 @@ final class SessionOperations implements CommandProvider
             return ['ok' => false, 'error' => 'nothing was recognized: ' . $e->getMessage()];
         }
 
-        $out = [
+        // A list somebody typed saw no capability's contract: what persons had admitted to this key is dropped with
+        // the state it belonged to, and the act says how much (greenhouse decisions/0590, rule 13).
+        return [
             'ok' => true,
             'fingerprint' => $enrolled->fingerprint,
             'scopes' => $enrolled->scopes,
             'authorized_by' => $enrolled->authorizedBy,
             'history_entries' => $report['history_entries'],
-        ];
-        if ($report['previously_revoked_by'] !== null) {
-            $out['previously_revoked_by'] = $report['previously_revoked_by'];
-        }
-        // A list somebody typed saw no capability's contract: what persons had admitted to this key is dropped with
-        // the state it belonged to, and the act says how much (greenhouse decisions/0590, rule 13).
-        if (($report['admissions_dropped'] ?? 0) > 0) {
-            $out['admissions_dropped'] = $report['admissions_dropped'];
-        }
-
-        return $out;
+        ]
+            + ($report['previously_revoked_by'] === null ? [] : ['previously_revoked_by' => $report['previously_revoked_by']])
+            + (($report['admissions_dropped'] ?? 0) > 0 ? ['admissions_dropped' => $report['admissions_dropped']] : []);
     }
 
     /**
@@ -2458,7 +2332,7 @@ final class SessionOperations implements CommandProvider
      */
     private function conceder(array $input, ?ToolContext $authority): array
     {
-        $session = \is_string($input['session'] ?? null) ? trim($input['session']) : '';
+        $session = self::text($input, 'session');
         $seq = $input['seq'] ?? null;
         if ($session === '' || !\is_int($seq)) {
             return ['ok' => false, 'error' => 'which refusal? `session` and an integer `seq` are required'];
@@ -2481,11 +2355,9 @@ final class SessionOperations implements CommandProvider
             return $decider;
         }
 
-        $kernel = $this->container->has(\Milpa\Runtime\Kernel::class)
-            ? $this->container->get(\Milpa\Runtime\Kernel::class)
-            : null;
+        $kernel = $this->kernel();
         $store = $this->sessions();
-        if (!$kernel instanceof \Milpa\Runtime\Kernel || !$store instanceof SessionStore) {
+        if ($kernel === null || !$store instanceof SessionStore) {
             return ['ok' => false, 'error' => 'this app has no ledger or session store to judge a grant against'];
         }
         $root = $kernel->root();
@@ -2544,8 +2416,7 @@ final class SessionOperations implements CommandProvider
         }
 
         $ledger = new FileEnrollmentStore($root . '/storage/identity/enrollments.json');
-        $scopes = $ledger->scopesFor($refusal['seat']) ?? [];
-        $scopes[] = $refusal['permission'];
+        $scopes = [...($ledger->scopesFor($refusal['seat']) ?? []), $refusal['permission']];
         try {
             $enrolled = (new IdentityEnrollment(IdentityInvitations::rootFor($root)))
                 ->enroll($refusal['seat'], array_values(array_unique($scopes)), $decider);
@@ -2565,16 +2436,18 @@ final class SessionOperations implements CommandProvider
         // AND WHICH CALL THE GRANT WAS GIVEN FOR, as a fact (greenhouse decisions/0577): the seat's next leg opens
         // with that recorded call instead of asking the model to retype it. The sentence below tells the model; this
         // tells the house, which never reads a grant out of words.
-        $log = (new AgentOperations($this->container))->sessionLog();
-        foreach ($log === null ? [] : $store->stream($session) as $recorded) {
-            if ($recorded->seq === $refusal['seq']) {
-                // AND, OVER EXISTING WORK, WHAT IT OPENED (greenhouse decisions/0602): the plugin, the
-                // seat, and how many times that seat's permit had been closed — all the intent contract reads later.
-                \Milpa\AppRuntime\Agent\GrantedCall::granted($log, $session, $recorded, $refusal['permission'], $enrolled->authorizedBy, $refusal['consent'] === 'informed' && \is_string($refusal['plugin'])
-                    ? \Milpa\AppRuntime\Agent\OpenedWorks::fact($ledger, $refusal['seat'], $refusal['plugin'])
-                    : []);
-            }
-        }
+        // AND, OVER EXISTING WORK, WHAT IT OPENED (greenhouse decisions/0602): the plugin, the
+        // seat, and how many times that seat's permit had been closed — all the intent contract reads later.
+        $this->recordGrant(
+            $store,
+            $session,
+            $refusal['seq'],
+            $refusal['permission'],
+            $enrolled->authorizedBy,
+            static fn (): array => $refusal['consent'] === 'informed' && \is_string($refusal['plugin'])
+                ? \Milpa\AppRuntime\Agent\OpenedWorks::fact($ledger, $refusal['seat'], $refusal['plugin'])
+                : [],
+        );
         $store->recordTurn($session, 'user', self::grantNotice($refusal, $enrolled->authorizedBy));
 
         return [
@@ -2604,8 +2477,8 @@ final class SessionOperations implements CommandProvider
      */
     private function admitirSinNegativa(array $input, ?ToolContext $authority): array
     {
-        $seat = \is_string($input['seat'] ?? null) ? trim($input['seat']) : '';
-        $admits = \is_string($input['admits'] ?? null) ? trim($input['admits']) : '';
+        $seat = self::text($input, 'seat');
+        $admits = self::text($input, 'admits');
         if ($seat === '' || $admits === '') {
             return ['ok' => false, 'error' => 'which seat, and the digest of which contract? `seat` and `admits` are required — `identity:seats` shows both; nothing was admitted'];
         }
@@ -2613,22 +2486,15 @@ final class SessionOperations implements CommandProvider
         if (\is_array($decider)) {
             return $decider;
         }
-        $kernel = $this->container->has(\Milpa\Runtime\Kernel::class)
-            ? $this->container->get(\Milpa\Runtime\Kernel::class)
-            : null;
-        if (!$kernel instanceof \Milpa\Runtime\Kernel) {
+        $kernel = $this->kernel();
+        if ($kernel === null) {
             return ['ok' => false, 'error' => 'this app has no ledger to admit anything in; nothing was admitted'];
         }
         $ledger = new FileEnrollmentStore($kernel->root() . '/storage/identity/enrollments.json');
         try {
-            $scopes = \Milpa\AppRuntime\Identity\IdentityKey::isFingerprint($seat) ? $ledger->scopesFor($seat) : null;
-            if ($scopes === null) {
-                return ['ok' => false, 'error' => \sprintf('«%s» is no seat of this house — a live key its ledger enrolled; nothing was admitted', $seat)];
-            }
-            $own = \Milpa\AppRuntime\Identity\EnrollmentLine::keyOf($decider);
-            $itself = $own !== null && \Milpa\AppRuntime\Identity\IdentityKey::normalize($own) === \Milpa\AppRuntime\Identity\IdentityKey::normalize($seat);
-            if ($itself || !(new \Milpa\AppRuntime\Identity\EnrollmentLine($ledger))->answersFor($decider, $seat)) {
-                return ['ok' => false, 'error' => 'you do not answer for that seat — only the line that enrolled it admits to it, and a seat does not admit itself; nothing was admitted'];
+            $denied = self::seatRefusal($ledger, $seat, $decider, 'admitted');
+            if ($denied !== null) {
+                return ['ok' => false, 'error' => $denied];
             }
             $admissions = new \Milpa\AppRuntime\Agent\CapabilityAdmissions($ledger, \Milpa\AppRuntime\Agent\BuiltCapabilities::of($kernel));
             $group = $admissions->groupByDigest($admits);
@@ -2655,9 +2521,7 @@ final class SessionOperations implements CommandProvider
                 return ['ok' => false, 'error' => 'the seat has no live recognition to admit anything to; nothing was admitted'];
             }
             // Read again, after the write: the ledger is another fact now, whatever was read of it above.
-            /** @var list<string>|null $after */
-            $after = $ledger->scopesFor($seat);
-            $scopes = $after ?? [];
+            $scopes = $ledger->scopesFor($seat) ?? [];
         } catch (\RuntimeException $e) {
             return ['ok' => false, 'error' => 'nothing was admitted: ' . $e->getMessage()];
         }
@@ -2690,9 +2554,9 @@ final class SessionOperations implements CommandProvider
      */
     private function retirar(array $input, ?ToolContext $authority): array
     {
-        $seat = \is_string($input['seat'] ?? null) ? trim($input['seat']) : '';
-        $capability = \is_string($input['capability'] ?? null) ? trim($input['capability']) : '';
-        $scope = \is_string($input['scope'] ?? null) ? trim($input['scope']) : '';
+        $seat = self::text($input, 'seat');
+        $capability = self::text($input, 'capability');
+        $scope = self::text($input, 'scope');
         if ($seat === '' || $capability === '' || $scope === '') {
             return ['ok' => false, 'error' => 'which admission? `seat`, `capability` and `scope` are required — `identity:seats` lists what each seat holds; nothing was withdrawn'];
         }
@@ -2700,10 +2564,8 @@ final class SessionOperations implements CommandProvider
         if (\is_array($decider)) {
             return $decider;
         }
-        $kernel = $this->container->has(\Milpa\Runtime\Kernel::class)
-            ? $this->container->get(\Milpa\Runtime\Kernel::class)
-            : null;
-        if (!$kernel instanceof \Milpa\Runtime\Kernel) {
+        $kernel = $this->kernel();
+        if ($kernel === null) {
             return ['ok' => false, 'error' => 'this app has no ledger to withdraw anything from; nothing was withdrawn'];
         }
         $ledger = new FileEnrollmentStore($kernel->root() . '/storage/identity/enrollments.json');
@@ -2711,13 +2573,9 @@ final class SessionOperations implements CommandProvider
         $spelled = '(no scope) ';
         $key = str_starts_with($scope, $spelled) ? \Milpa\AppRuntime\Agent\BuiltVerb::ITSELF . substr($scope, \strlen($spelled)) : $scope;
         try {
-            if (!\Milpa\AppRuntime\Identity\IdentityKey::isFingerprint($seat) || $ledger->scopesFor($seat) === null) {
-                return ['ok' => false, 'error' => \sprintf('«%s» is no seat of this house — a live key its ledger enrolled; nothing was withdrawn', $seat)];
-            }
-            $own = \Milpa\AppRuntime\Identity\EnrollmentLine::keyOf($decider);
-            $itself = $own !== null && \Milpa\AppRuntime\Identity\IdentityKey::normalize($own) === \Milpa\AppRuntime\Identity\IdentityKey::normalize($seat);
-            if ($itself || !(new \Milpa\AppRuntime\Identity\EnrollmentLine($ledger))->answersFor($decider, $seat)) {
-                return ['ok' => false, 'error' => 'you do not answer for that seat — only the line that enrolled it decides what it holds, and a seat does not decide it for itself; nothing was withdrawn'];
+            $denied = self::seatRefusal($ledger, $seat, $decider, 'withdrawn');
+            if ($denied !== null) {
+                return ['ok' => false, 'error' => $denied];
             }
             $taken = $ledger->withdraw($seat, $capability, $key, $decider);
         } catch (\RuntimeException $e) {
@@ -2746,10 +2604,8 @@ final class SessionOperations implements CommandProvider
      */
     private function asientos(?ToolContext $authority): array
     {
-        $kernel = $this->container->has(\Milpa\Runtime\Kernel::class)
-            ? $this->container->get(\Milpa\Runtime\Kernel::class)
-            : null;
-        if (!$kernel instanceof \Milpa\Runtime\Kernel) {
+        $kernel = $this->kernel();
+        if ($kernel === null) {
             return ['ok' => false, 'error' => 'this app has no kernel, so it has no ledger of seats to read'];
         }
         $operator = $authority === null || $authority->hasScope('*');
@@ -2832,12 +2688,14 @@ final class SessionOperations implements CommandProvider
         // (decisions/0577) — with what was admitted. That fact resumes the call (decisions/0600): the verb of a
         // built capability does not land by itself, it runs confined to the state it declares, so the seat's next
         // leg opens with it and the model is not asked to make it again.
-        $log = (new AgentOperations($this->container))->sessionLog();
-        foreach ($log === null ? [] : $store->stream($session) as $recorded) {
-            if ($recorded->seq === $refusal['seq']) {
-                \Milpa\AppRuntime\Agent\GrantedCall::granted($log, $session, $recorded, $permission, $decider, ['capability' => $capability, 'contract' => $contract]);
-            }
-        }
+        $this->recordGrant(
+            $store,
+            $session,
+            $refusal['seq'],
+            $permission,
+            $decider,
+            static fn (): array => ['capability' => $capability, 'contract' => $contract],
+        );
         $store->recordTurn($session, 'user', \sprintf(
             \Milpa\AppRuntime\Agent\SeatFrontier::NOTICE_PREFIX . '%s admitted «%s» of the capability «%s» for this seat: its verbs %s, with the contract each has now. Your call #%d (%s) was refused for lacking that; that same call can run now.%s A verb of «%s» that is added or whose contract changes is not admitted until a person admits it.',
             \Milpa\AppRuntime\Agent\WhoDecided::said($decider),
@@ -2866,6 +2724,35 @@ final class SessionOperations implements CommandProvider
             'session_told' => true,
             'closed' => $closed,
         ];
+    }
+
+    /** @param 'admitted'|'withdrawn' $action */
+    private static function seatRefusal(FileEnrollmentStore $ledger, string $seat, string $decider, string $action): ?string
+    {
+        if (!\Milpa\AppRuntime\Identity\IdentityKey::isFingerprint($seat) || $ledger->scopesFor($seat) === null) {
+            return sprintf('«%s» is no seat of this house — a live key its ledger enrolled; nothing was %s', $seat, $action);
+        }
+        $own = \Milpa\AppRuntime\Identity\EnrollmentLine::keyOf($decider);
+        $itself = $own !== null && \Milpa\AppRuntime\Identity\IdentityKey::normalize($own) === \Milpa\AppRuntime\Identity\IdentityKey::normalize($seat);
+
+        return match (true) {
+            !$itself && (new \Milpa\AppRuntime\Identity\EnrollmentLine($ledger))->answersFor($decider, $seat) => null,
+            $action === 'admitted' => 'you do not answer for that seat — only the line that enrolled it admits to it, and a seat does not admit itself; nothing was admitted',
+            default => 'you do not answer for that seat — only the line that enrolled it decides what it holds, and a seat does not decide it for itself; nothing was withdrawn',
+        };
+    }
+
+    /** @param \Closure(): array<string, string|int> $facts */
+    private function recordGrant(SessionStore $store, string $session, int $seq, string $permission, string $by, \Closure $facts): void
+    {
+        $log = (new AgentOperations($this->container))->sessionLog();
+        if ($log !== null) {
+            foreach ($store->stream($session) as $call) {
+                if ($call->seq === $seq) {
+                    \Milpa\AppRuntime\Agent\GrantedCall::granted($log, $session, $call, $permission, $by, $facts());
+                }
+            }
+        }
     }
 
     /**
@@ -2906,20 +2793,16 @@ final class SessionOperations implements CommandProvider
             'withdrawn' => 'nothing was withdrawn',
             default => 'nothing was minted',
         };
-        $granted = $this->container->has(GrantedAuthorization::class)
-            ? $this->container->get(GrantedAuthorization::class)
-            : null;
-        if ($granted instanceof GrantedAuthorization) {
+        $granted = $this->signature();
+        if ($granted !== null) {
             $signed = $granted->authorization->arguments;
             unset($signed['assertion']);
-            if ($granted->authorization->operation !== $operation || $signed != $call) {
-                return ['ok' => false, 'error' => \sprintf('the granted signature does not cover %s — %s', $operation === 'identity:grant' ? 'granting THIS refusal' : 'THIS ' . $operation, $nothing)];
-            }
-
-            return 'key:' . $granted->signer->fingerprint;
+            return $granted->authorization->operation === $operation && $signed == $call
+                ? 'key:' . $granted->signer->fingerprint
+                : ['ok' => false, 'error' => \sprintf('the granted signature does not cover %s — %s', $operation === 'identity:grant' ? 'granting THIS refusal' : 'THIS ' . $operation, $nothing)];
         }
 
-        $principal = $authority === null ? '' : $authority->principal;
+        $principal = $authority->principal ?? '';
         if ($authority?->channel !== 'web' || !str_starts_with($principal, 'passkey:')) {
             return ['ok' => false, 'error' => $operation === 'identity:grant'
                 ? 'granting a scope requires the signature that names WHO decides; re-run with --sign, or approve it with your passkey in the panel'
@@ -2958,28 +2841,23 @@ final class SessionOperations implements CommandProvider
      */
     private function revocar(array $input): array
     {
-        $fingerprint = \is_string($input['fingerprint'] ?? null) ? trim($input['fingerprint']) : '';
+        $fingerprint = self::text($input, 'fingerprint');
         if ($fingerprint === '') {
             return ['ok' => false, 'error' => 'which key? `fingerprint` is required — it must be one the house currently recognizes'];
         }
 
-        $granted = $this->container->has(GrantedAuthorization::class)
-            ? $this->container->get(GrantedAuthorization::class)
-            : null;
-        if (! $granted instanceof GrantedAuthorization) {
-            return ['ok' => false, 'error' => 'revoking a key requires the signature that names WHO revokes it; re-run with --sign'];
-        }
-        if (
-            $granted->authorization->operation !== 'identity:revoke'
-            || ($granted->authorization->arguments['fingerprint'] ?? null) !== $fingerprint
-        ) {
-            return ['ok' => false, 'error' => 'the granted signature does not cover revoking THIS fingerprint — nothing was revoked'];
+        $granted = $this->signed(
+            'identity:revoke',
+            ['fingerprint' => $fingerprint],
+            'revoking a key requires the signature that names WHO revokes it; re-run with --sign',
+            'the granted signature does not cover revoking THIS fingerprint — nothing was revoked',
+        );
+        if (\is_array($granted)) {
+            return $granted;
         }
 
-        $kernel = $this->container->has(\Milpa\Runtime\Kernel::class)
-            ? $this->container->get(\Milpa\Runtime\Kernel::class)
-            : null;
-        if (! $kernel instanceof \Milpa\Runtime\Kernel) {
+        $kernel = $this->kernel();
+        if ($kernel === null) {
             return ['ok' => false, 'error' => 'this app has nowhere to record the revocation'];
         }
 
@@ -2990,11 +2868,9 @@ final class SessionOperations implements CommandProvider
         } catch (\RuntimeException $e) {
             return ['ok' => false, 'error' => 'nothing was revoked: ' . $e->getMessage()];
         }
-        if (!$revoked) {
-            return ['ok' => false, 'error' => 'the house did not recognize ' . $fingerprint . ' (never enrolled, or already revoked) — nothing changed'];
-        }
-
-        return ['ok' => true, 'fingerprint' => $fingerprint, 'revoked_by' => $revokedBy];
+        return $revoked
+            ? ['ok' => true, 'fingerprint' => $fingerprint, 'revoked_by' => $revokedBy]
+            : ['ok' => false, 'error' => 'the house did not recognize ' . $fingerprint . ' (never enrolled, or already revoked) — nothing changed'];
     }
 
     /**
@@ -3012,30 +2888,23 @@ final class SessionOperations implements CommandProvider
      */
     private function bootstrapear(array $input): array
     {
-        $scopes = [];
-        foreach (\is_array($input['scopes'] ?? null) ? $input['scopes'] : [] as $scope) {
-            if (\is_string($scope) && trim($scope) !== '') {
-                $scopes[] = trim($scope);
-            }
-        }
+        $scopes = self::scopes($input['scopes'] ?? null);
         if ($scopes === []) {
             return ['ok' => false, 'error' => '`scopes` is required — a root that may do nothing is not a root'];
         }
 
-        $granted = $this->container->has(GrantedAuthorization::class)
-            ? $this->container->get(GrantedAuthorization::class)
-            : null;
-        if (! $granted instanceof GrantedAuthorization) {
-            return ['ok' => false, 'error' => 'bootstrapping a root requires the signature that becomes it; re-run with --sign'];
-        }
-        if ($granted->authorization->operation !== 'identity:bootstrap') {
-            return ['ok' => false, 'error' => 'the granted signature does not cover bootstrapping — nothing was minted'];
+        $granted = $this->signed(
+            'identity:bootstrap',
+            [],
+            'bootstrapping a root requires the signature that becomes it; re-run with --sign',
+            'the granted signature does not cover bootstrapping — nothing was minted',
+        );
+        if (\is_array($granted)) {
+            return $granted;
         }
 
-        $kernel = $this->container->has(\Milpa\Runtime\Kernel::class)
-            ? $this->container->get(\Milpa\Runtime\Kernel::class)
-            : null;
-        if (! $kernel instanceof \Milpa\Runtime\Kernel) {
+        $kernel = $this->kernel();
+        if ($kernel === null) {
             return ['ok' => false, 'error' => 'this app has no root to write its first recognition to'];
         }
         $root = $kernel->root();
@@ -3063,10 +2932,6 @@ final class SessionOperations implements CommandProvider
 
     private function sessions(): ?SessionStore
     {
-        if (!class_exists(SessionStore::class)) {
-            return null;
-        }
-
-        return (new AgentOperations($this->container))->sessionStore();
+        return class_exists(SessionStore::class) ? (new AgentOperations($this->container))->sessionStore() : null;
     }
 }

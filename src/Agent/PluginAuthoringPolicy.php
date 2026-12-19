@@ -978,7 +978,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      * @param (\Closure(T): mixed)|null $answered how to read the act's own answer out of what the run gave back, when
      *                                            the run is not the act itself; an act that gave none did not return
      *
-     * @return T
+     * @return T|array<array-key, mixed> An array result may include a standing-book warning.
      *
      * @throws NotAbsorbed when the grant does not stand any more, or the line could not be written: nothing ran
      */
@@ -1002,19 +1002,21 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             }
             throw new NotAbsorbed($absorbed?->refusal() ?? "No standing grant names this call of «{$operation->name}» any more: the one it was judged under is gone. Nothing ran.");
         }
-        $result = null;
-        $returned = false;
         try {
             $result = $run();
-            $returned = true;
+        } catch (\Throwable $failure) {
+            $standing->absorbed($absorbed, $operation, null, false);
+            throw $failure;
+        }
+        try {
             // A SEAT THAT IS LENT AN ACT IS TOLD WHEN THE BOOK IS FILLING (decided by Rod, 2026-10-13: D18) — in what
             // the act answered, when that is a list of things said: it is the seat that can tell a person in time.
             $filling = \is_array($result) && !isset($result['standing_book']) ? StandingLedger::forRoot($this->root)->nearlyFull() : null;
 
             return $filling === null ? $result : $result + ['standing_book' => $filling];
         } finally {
-            $said = $returned && $answered !== null ? $answered($result) : $result;
-            $standing->absorbed($absorbed, $operation, $said, $returned && ($answered === null || $said !== null));
+            $said = $answered !== null ? $answered($result) : $result;
+            $standing->absorbed($absorbed, $operation, $said, $answered === null || $said !== null);
         }
     }
 
@@ -1070,6 +1072,9 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         }
         if ($run->report !== []) {
             $data['to_apply'] = ['operation' => 'sandbox:promote', 'arguments' => ['workspace' => $plan->workspace->id]];
+            if (TrialRouter::composes($operation, $input) && TrialCallOutcome::isMultipartStage($operation, $input, $run, $data['changed'])) {
+                $data += TrialCallOutcome::openPart($plan->workspace->id, $run->output['staging'] ?? null);
+            }
         }
         return $data;
     }
@@ -1085,25 +1090,18 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         if (!is_string($id) || !preg_match('/^[A-Za-z0-9_-]+$/D', $id)) {
             throw new \RuntimeException('A workspace must name one trial directory.');
         }
-        $base = $this->root . '/var/trials/' . $id;
-        if ($name === 'sandbox_promote') {
-            // ALREADY PROMOTED IS AN ANSWER, AND THE DOOR LETS IT BE GIVEN (greenhouse decisions/0586). A trial the
-            // house applied has collapsed; asking for its promotion again is answered by the handler, which writes
-            // nothing — to whoever holds the write set those same paths ask for, exactly as undoing it would.
-            $already = TrialWorkspace::open($this->root, $id) === null ? TrialWorkspace::promotedPaths($this->root, $id) : null;
-            if ($already !== null) {
-                $this->authorizePaths($context, $already, $base . '/pre');
-                return;
-            }
-            $workspace = $this->workspace($arguments);
+        $workspace = TrialWorkspace::open($this->root, $id);
+        if ($name === 'sandbox_promote' && $workspace !== null) {
             $this->authorizePaths($context, array_keys($workspace->diff()), $workspace->copy);
             return;
         }
-        $record = json_decode((string) @file_get_contents($base . '/promoted.json'), true);
-        if (!is_array($record) || $record === []) {
-            throw new \RuntimeException('No recorded promotion to undo.');
+        // A repeated promotion and its inverse require the same write set (0586).
+        // Both consult only a confined host receipt, never a link in the trial directory.
+        $paths = TrialWorkspace::promotedPaths($this->root, $id);
+        if ($paths === null) {
+            throw new \RuntimeException($name === 'sandbox_promote' ? "No trial '{$id}' to inspect." : 'No recorded promotion to undo.');
         }
-        $this->authorizePaths($context, array_keys($record), $base . '/pre');
+        $this->authorizePaths($context, $paths, $this->root . '/var/trials/' . $id . '/pre');
     }
 
     /**

@@ -40,8 +40,8 @@ use Milpa\ToolRuntime\ToolResult;
  */
 final class TrialAwareRegistry extends ForwardingToolRegistry
 {
-    /** A staged multipart part whose native trial result still needs its explicit promotion. */
-    private ?string $pendingMultipartPromotion = null;
+    /** The pending multipart handoff is reconstructed for each invocation. */
+    private readonly MultipartTrialContinuation $multipart;
 
     /** What runs a work call confined in the house, when this house does ({@see runsWorkInTheHouse()}). */
     private ?ConfinedWork $confinedWork = null;
@@ -211,10 +211,7 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
      */
     private function admittedCall(string $operation, array $args): ?string
     {
-        if ($this->applied === null) {
-            return null;
-        }
-        $key = AppliedTrials::key($operation, $args);
+        $key = $this->applied === null ? null : AppliedTrials::key($operation, $args);
 
         return $key !== null && \in_array($key, $this->admittedAtStart, true) && $this->applied->admits($key) ? $key : null;
     }
@@ -233,7 +230,7 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         private readonly ?PluginAuthoringPolicy $judge = null,
     ) {
         parent::__construct($inner);
-        $this->pendingMultipartPromotion = $this->recordedMultipartPromotion();
+        $this->multipart = new MultipartTrialContinuation($router, $sessions, $sessionId);
     }
 
     /**
@@ -255,15 +252,11 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
             return $this->dispatchWork($name, $work, $args, $operation, $ctx);
         }
 
-        $confinementRefusal = $this->router->confinementRefusal($operation);
-        if ($confinementRefusal !== null) {
-            return ToolResult::error($confinementRefusal);
-        }
-
-        // Fail closed when a composable call supplies an invalid, closed, stale, or cross-plugin workspace.
-        $workspaceError = $this->router->workspaceError($operation, $args, TrialRouter::targetPlugin($operation, $args));
-        if ($workspaceError !== null) {
-            return ToolResult::error($workspaceError);
+        // Validate a composable selector only after the confinement gate.
+        $error = $this->router->confinementRefusal($operation)
+            ?? $this->router->workspaceError($operation, $args, TrialRouter::targetPlugin($operation, $args));
+        if ($error !== null) {
+            return ToolResult::error($error);
         }
 
         $planned = $this->router->willPlan($operation, $args);
@@ -288,27 +281,21 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
      */
     private function dispatchWork(string $name, WorkPlan $work, array $args, Operation $operation, ?ToolContext $ctx): ToolResult
     {
-        if ($work->refused !== null) {
-            return ToolResult::error($work->refused);
-        }
-        if (!$work->confined) {
-            if ($this->router->failsClosedWithoutConfinement()) {
-                return ToolResult::error(sprintf(
-                    'Confinement is required for mutating operation «%s», but host confinement (Bubblewrap) is unavailable; nothing ran.',
-                    $operation->name,
-                ));
-            }
-
-            return $this->inner->call($name, $args, $ctx);
-        }
-
-        return $this->dispatchPreChecked(
-            $name,
-            $args,
-            $operation,
-            $ctx,
-            fn (array $validated, ToolContext $resolvedCtx): ToolResult => $this->workInTheHouse($name, $work, $validated, $operation, $resolvedCtx),
-        );
+        return match (true) {
+            $work->refused !== null => ToolResult::error($work->refused),
+            $work->confined => $this->dispatchPreChecked(
+                $name,
+                $args,
+                $operation,
+                $ctx,
+                fn (array $validated, ToolContext $resolvedCtx): ToolResult => $this->workInTheHouse($name, $work, $validated, $operation, $resolvedCtx),
+            ),
+            $this->router->failsClosedWithoutConfinement() => ToolResult::error(sprintf(
+                'Confinement is required for mutating operation «%s», but host confinement (Bubblewrap) is unavailable; nothing ran.',
+                $operation->name,
+            )),
+            default => $this->inner->call($name, $args, $ctx),
+        };
     }
 
     /**
@@ -328,13 +315,8 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
     ): ToolResult {
         $definition = $this->inner->getDefinition($name);
         $dispatchArgs = TrialCallOutcome::validationArgs($definition, $this->router->isComposable($operation), $args);
-        $invoke = static function (ToolDefinition $tool, array $validated, ToolContext $resolvedCtx) use ($args, $executor): ToolResult {
-            if (\array_key_exists('workspace', $args) && !\array_key_exists('workspace', $validated)) {
-                $validated['workspace'] = $args['workspace'];
-            }
-
-            return $executor($validated, $resolvedCtx);
-        };
+        $invoke = static fn (ToolDefinition $tool, array $validated, ToolContext $resolvedCtx): ToolResult =>
+            $executor($validated + array_intersect_key($args, ['workspace' => true]), $resolvedCtx);
 
         return $rehearsal !== null && $definition !== null
             ? $rehearsal->dispatch($definition, $args, $dispatchArgs, $ctx ?? ToolContext::cli(), $invoke)
@@ -373,12 +355,13 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         $workspace = $workspaceId !== null ? $this->router->workspace($workspaceId) : null;
         $paths = $workspace === null ? [] : array_keys($workspace->diff());
         $before = $this->hostSnapshot($workspace, $paths);
+        if ($this->sessions !== null && $this->sessionId !== null) {
+            $ctx = TrialPromotionSession::attach($ctx ?? ToolContext::cli(), $this->sessions, $this->sessionId);
+        }
         $result = $this->inner->call($name, $args, $ctx);
         $after = $this->hostSnapshot($workspace, $paths);
         $this->recordEffect($name, $args, FileEffectObserver::compare($before, $after, 'applied'));
-        if ($result->success && ($result->data['ok'] ?? null) === true && $workspaceId === $this->pendingMultipartPromotion) {
-            $this->pendingMultipartPromotion = null;
-        }
+        $this->multipart->completed($workspaceId, $result->success && ($result->data['ok'] ?? null) === true);
 
         return $result;
     }
@@ -405,14 +388,12 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
             return $prepared;
         }
         $plan = $this->router->planFor($operation, $args);
-        if ($plan === null) {
-            // A gate or hook may have invalidated the copy since willPlan(). The host was never the target.
-            return ToolResult::error($prepared !== null
+
+        // A gate or hook may have invalidated the copy since willPlan(). The host was never the target.
+        return $plan !== null ? $this->runConfinedTrial($name, $operation, $plan, $args, $prepared, $ctx)
+            : ToolResult::error($prepared !== null
                 ? 'Recorded repair requires an available confined trial.'
                 : 'The confined trial is no longer available. Nothing ran.');
-        }
-
-        return $this->runConfinedTrial($name, $operation, $plan, $args, $prepared, $ctx);
     }
 
     /**
@@ -574,7 +555,10 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         TrialRun $run,
         array $meta,
     ): ToolResult {
-        $explicitWorkspace = TrialRouter::hasExplicitWorkspace($operation, $args);
+        $composing = TrialRouter::composes($operation, $args);
+        if ($operation->name === 'implement' && $composing) {
+            $this->multipart->completed($plan->workspace->id, true);
+        }
         $workspaceChanged = array_map(static fn (array $info): string => $info['status'], $run->report);
         $changed = TrialCallOutcome::stepDelta($diffBefore, $run->report);
         $ws = $plan->workspace->id;
@@ -594,12 +578,16 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
             return ToolResult::success($data, 'ran inside open trial workspace; pending changes remain unpromoted', $meta);
         }
         $isMultipartStage = TrialCallOutcome::isMultipartStage($operation, $args, $run, $changed);
-        if ($isMultipartStage && !$explicitWorkspace) {
-            $this->pendingMultipartPromotion = $ws;
+        if ($isMultipartStage && $composing) {
+            $data = TrialCallOutcome::openPart($ws, $run->output['staging'] ?? null) + $data;
+            return ToolResult::success($data, 'continue implement in the same workspace or call sandbox:discard', $meta);
         }
-        $data['note'] = TrialCallOutcome::changeNote($ws, $explicitWorkspace, $isMultipartStage, $run->output['staging'] ?? null);
+        if ($isMultipartStage) {
+            $this->multipart->stage($ws);
+        }
+        $data['note'] = TrialCallOutcome::changeNote($ws, $composing, $isMultipartStage, $run->output['staging'] ?? null);
 
-        return $this->completeChangedTrial($operation, $ws, $args, $executionName, $executionInput, $explicitWorkspace, $data, $run, $meta);
+        return $this->completeChangedTrial($operation, $ws, $args, $executionName, $executionInput, $composing, $data, $run, $meta);
     }
 
     /**
@@ -614,12 +602,12 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         array $args,
         string $executionName,
         array $executionInput,
-        bool $explicitWorkspace,
+        bool $composing,
         array $data,
         TrialRun $run,
         array $meta,
     ): ToolResult {
-        $contract = !$explicitWorkspace && AppliedTrials::verified($data) ? $this->admittedCall($operation->name, $args) : null;
+        $contract = !$composing && AppliedTrials::verified($data) ? $this->admittedCall($operation->name, $args) : null;
         if ($contract !== null) {
             $data['applies'] = $data['to_apply'];
             unset($data['to_apply'], $data['to_discard']);
@@ -628,7 +616,7 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
 
             return ToolResult::success($data, 'ran in a trial and verified — the house applies it next', $meta);
         }
-        $partial = $explicitWorkspace ? null : TrialCallOutcome::partialTrialNote($executionName, $executionInput, $run->output, $run->report);
+        $partial = $composing ? null : TrialCallOutcome::partialTrialNote($executionName, $executionInput, $run->output, $run->report);
         if ($partial !== null) {
             $data['note'] = $partial . ' ' . $data['note'];
         }
@@ -652,91 +640,18 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
                 continue;
             }
             if ($this->router->isComposable($operation)) {
-                $schema = $tools[$i]['inputSchema'];
-                $properties = $schema['properties'] ?? [];
-                if ($properties instanceof \stdClass) {
-                    $properties = (array) $properties;
-                }
-                if (\is_array($properties) && ! isset($properties['workspace'])) {
-                    $properties['workspace'] = [
-                        'type' => 'string',
-                        'description' => 'Optional trial workspace id. Pass "new" to start a composable trial without immediate auto-promotion, or pass the returned workspace id (w...) to keep authoring, registering, and testing inside the same trial copy before one sandbox:promote.',
-                    ];
-                    $schema['properties'] = $properties;
-                    $tools[$i]['inputSchema'] = $schema;
-                }
+                $tools[$i]['inputSchema'] = MultipartTrialContinuation::selector($tools[$i]['inputSchema']);
             }
             // THE CATALOGUE SAYS IT WHERE THE HOUSE WILL HONOUR IT (greenhouse decisions/0586): one sentence on the
             // operations a person admitted, as the list stood when the leg began. No parameter, and nothing in a house
             // where nobody admitted anything.
-            if ($this->admittedAtStart !== []) {
-                $says = AppliedTrials::says($operation->name, $this->admittedAtStart);
-                if ($says !== null && $this->router->eligible($operation)) {
-                    $tools[$i]['description'] = rtrim((string) $tools[$i]['description']) . ' ' . $says;
-                }
-            }
-        }
-        if ($this->pendingMultipartPromotion !== null) {
-            $workspace = $this->router->workspace($this->pendingMultipartPromotion);
-            if ($workspace === null || $workspace->stale() !== []) {
-                $this->pendingMultipartPromotion = null;
-            }
-        }
-        if ($this->pendingMultipartPromotion === null) {
-            return $tools;
-        }
-        $promotion = array_values(array_filter($tools, static fn (array $tool): bool => $tool['name'] === 'sandbox_promote'));
-        return count($promotion) === 1 ? $promotion : $tools;
-    }
-
-    /**
-     * Recover the last unconsumed multipart promotion from the durable session ledger.
-     *
-     * A model may create an accepted part on its final step. The next `agent` invocation builds a
-     * new registry, so the in-memory pointer above cannot be the source of truth across that
-     * boundary. `session.tool_called` already records both the exact trial receipt and every later
-     * promote/discard result; folding those facts restores only a still-actionable workspace.
-     */
-    private function recordedMultipartPromotion(): ?string
-    {
-        if ($this->sessions === null || $this->sessionId === null) {
-            return null;
-        }
-
-        $pending = null;
-        foreach ($this->sessions->stream($this->sessionId) as $event) {
-            if ($event->type !== 'session.tool_called' || ($event->payload['ok'] ?? null) !== true
-                || ($event->payload['awaitingConfirmation'] ?? false) === true
-                || !is_string($event->payload['result'] ?? null)) {
-                continue;
-            }
-            $result = json_decode($event->payload['result'], true);
-            if (!is_array($result)) {
-                continue;
-            }
-            $tool = $event->payload['tool'] ?? null;
-            $arguments = is_array($event->payload['arguments'] ?? null) ? $event->payload['arguments'] : [];
-            $hasExplicitWorkspace = is_string($arguments['workspace'] ?? null) && trim($arguments['workspace']) !== '';
-            if (!$hasExplicitWorkspace
-                && $tool === 'implement' && in_array($arguments['mode'] ?? null, ['start', 'append', 'amend', 'reset'], true)
-                && ($result['ran_in_trial'] ?? null) === true && ($result['applied'] ?? null) === false
-                && ($result['to_apply']['operation'] ?? null) === 'sandbox:promote'
-                && is_string($result['to_apply']['arguments']['workspace'] ?? null)
-                && is_string($result['output']['file'] ?? null)
-                && ($result['output']['staging'] ?? null) === $result['output']['file'] . '.milpa-part'
-                && is_string($result['output']['partial'] ?? null) && trim($result['output']['partial']) !== '') {
-                $pending = $result['to_apply']['arguments']['workspace'];
-                continue;
-            }
-            if (in_array($tool, ['sandbox_promote', 'sandbox_discard'], true)
-                && ($arguments['workspace'] ?? null) === $pending && ($result['ok'] ?? null) === true) {
-                $pending = null;
+            $says = $this->admittedAtStart === [] ? null : AppliedTrials::says($operation->name, $this->admittedAtStart);
+            if ($says !== null && $this->router->eligible($operation)) {
+                $tools[$i]['description'] = rtrim((string) $tools[$i]['description']) . ' ' . $says;
             }
         }
 
-        $workspace = $pending === null ? null : $this->router->workspace($pending);
-
-        return $workspace !== null && $workspace->stale() === [] ? $pending : null;
+        return $this->multipart->offer($tools);
     }
 
     /** The observer writes facts; tool output never supplies this trusted channel.

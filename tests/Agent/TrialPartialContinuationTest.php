@@ -83,7 +83,7 @@ SH
         self::assertTrue($result->data['ran_in_trial']);
         self::assertFalse($result->data['applied']);
         $note = $result->data['note'];
-        self::assertSame($expected, str_starts_with($note, 'The accepted part exists only in this trial.'));
+        self::assertSame($expected && $case !== 'start', str_starts_with($note, 'The accepted part exists only in this trial.'));
         self::assertSame('<?php // Live source', file_get_contents($this->root . '/' . $file));
         self::assertSame($before, is_file($this->root . '/' . $staging) ? file_get_contents($this->root . '/' . $staging) : null);
         if ($case !== 'no-change') {
@@ -95,10 +95,18 @@ SH
         if ($expected) {
             self::assertSame(['ok' => true, 'file' => $file, 'staging' => $staging,
                 'sha256' => hash('sha256', "<?php // Partial renderer\n"), 'partial' => 'Producer says append next'], $result->data['output']);
-            self::assertStringContainsString('Before another reset, append, amend or finish', $note);
-            self::assertStringContainsString('check that its domain result succeeded', $note);
-            self::assertStringContainsString('unchanged and unverified', $note);
-            self::assertStringContainsString('producer-verified candidates', $note);
+            if ($case === 'start') {
+                self::assertTrue($result->data['composable']);
+                self::assertStringContainsString('mode=append', $note);
+                self::assertStringContainsString('mode=finish', $note);
+                self::assertStringContainsString('sandbox:discard', $note);
+                self::assertArrayNotHasKey('applies', $result->data);
+            } else {
+                self::assertStringContainsString('Before another reset, append, amend or finish', $note);
+                self::assertStringContainsString('check that its domain result succeeded', $note);
+                self::assertStringContainsString('unchanged and unverified', $note);
+                self::assertStringContainsString('producer-verified candidates', $note);
+            }
             self::assertArrayNotHasKey('verified', $result->data['output']);
             self::assertArrayNotHasKey('authorization', $result->data);
             self::assertSame($result->data['output']['sha256'], $result->meta['trial']['report'][$staging]['sha256']);

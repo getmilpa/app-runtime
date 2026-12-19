@@ -87,7 +87,8 @@ final class CandidateReceiptLocator
         };
     }
 
-    private static function sameArguments(Event $producer, Event $trial): bool
+    /** Match the complete argument list to the digest recorded by the host. */
+    public static function sameArguments(Event $producer, Event $trial): bool
     {
         $arguments = $producer->payload['arguments'] ?? null;
         return is_array($arguments) && EffectObservation::argumentsDigest($arguments) === ($trial->payload['arguments_digest'] ?? null);

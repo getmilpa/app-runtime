@@ -92,13 +92,27 @@ final class APromotionThatDoesNotBootDoesNotLandTest extends TestCase
     /** POSITIVE CONTROL of the window — the 0506 order: the broken file IS written, then put back. That write is what a request could see. */
     public function testThe0506OrderWritesTheBrokenFileAndPutsItBack(): void
     {
-        $inode = fileinode($this->root . '/src/Plugins/Blog/Blog.php');
+        $path = $this->root . '/src/Plugins/Blog/Blog.php';
+        // Keep the original inode allocated until the check. A rollback can otherwise reuse its number.
+        $original = fopen($path, 'rb');
+        self::assertIsResource($original);
+        try {
+            $before = fstat($original);
+            self::assertIsArray($before);
+            $bytes = stream_get_contents($original);
+            self::assertIsString($bytes);
 
-        $receipt = $this->promote('w1', ['src/Plugins/Blog/BlogSeeder.php' => self::SEEDER, 'src/Plugins/Blog/Blog.php' => $this->seederPlugin(false)], probeBeforeWriting: false);
+            $receipt = $this->promote('w1', ['src/Plugins/Blog/BlogSeeder.php' => self::SEEDER, 'src/Plugins/Blog/Blog.php' => $this->seederPlugin(false)], probeBeforeWriting: false);
 
-        self::assertFalse($receipt['ok']);
-        self::assertSame(['src/Plugins/Blog/Blog.php', 'src/Plugins/Blog/BlogSeeder.php'], $receipt['rolled_back']);
-        self::assertNotSame($inode, fileinode($this->root . '/src/Plugins/Blog/Blog.php'), 'the live file was replaced (and replaced back)');
+            self::assertFalse($receipt['ok']);
+            self::assertSame(['src/Plugins/Blog/Blog.php', 'src/Plugins/Blog/BlogSeeder.php'], $receipt['rolled_back']);
+            clearstatcache(true, $path);
+            self::assertNotSame($before['ino'], fileinode($path), 'the live file was replaced (and replaced back)');
+            self::assertSame($bytes, file_get_contents($path));
+            self::assertFileDoesNotExist($this->root . '/src/Plugins/Blog/BlogSeeder.php');
+        } finally {
+            fclose($original);
+        }
         self::assertNull((new BootProbe())->whyNot($this->root));
     }
 

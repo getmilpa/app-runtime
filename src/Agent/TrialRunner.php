@@ -321,30 +321,18 @@ final class TrialRunner
         if (! is_dir($scratch) || is_link($scratch)) {
             throw new \RuntimeException('Work needs a scratch directory of its own.');
         }
-        array_push($command, '--bind', $scratch, $scratch); // TMPDIR/MILPA_TRIAL set by environmentFloor()
-        $command = [...$command, ...$this->maskArgs($house), ...self::mark($scratch),
-            ...ConfinedPhpExtensions::mounts($this->php, $scratch, $house)];
-        array_push(
-            $command,
-            '--',
-            $this->php,
-            '-d',
-            'sys_temp_dir=' . $scratch,
-            $runner,
-            $house,
-            $operation,
-            json_encode($input, \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES) ?: '{}'
-        );
-        [$exit, $stdout, $stderr] = $this->exec(implode(' ', array_map(ShellArgument::quote(...), $command)));
-        if ($exit === 124 || $exit === 137) {
-            $stderr = trim($stderr . "\ntimeout: the call exceeded {$this->timeoutSeconds}s and was killed");
-        }
+        $cmd = $this->command([
+            ...$command, '--bind', $scratch, $scratch,
+            ...$this->maskArgs($house), ...self::mark($scratch),
+            ...ConfinedPhpExtensions::mounts($this->php, $scratch, $house),
+        ], $scratch, [$runner, $house, $operation, json_encode($input, \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES) ?: '{}']);
+        [$exit, $stdout, $stderr] = $this->exec($cmd);
 
         return new TrialRun(
             exit: $exit,
             output: $this->lastJson($stdout),
             stdout: $stdout,
-            stderr: $stderr,
+            stderr: $this->diagnostic($exit, $stderr, 'call'),
             bounds: ['fs' => 'ro-root+rw-declared-state+rw-scratch', 'net' => 'unshared', 'pid' => 'unshared'],
             report: [],
         );
@@ -365,42 +353,51 @@ final class TrialRunner
         $house = (string) realpath($workspace->root);
         $command = ['timeout', '-k', '2', (string) $this->timeoutSeconds, ...$this->fromNothing(),
             ...$this->namespaces() ?? self::NAMESPACES, ...self::environmentFloor($temporary, $temporary), ...self::ROOT_MOUNTS,
-            ...TrialWriteBoundary::trialBinds($workspace, $writePaths)];
-        $command = [...$command, ...$this->maskArgs($house), ...self::mark($temporary),
-            ...ConfinedPhpExtensions::mounts($this->php, $temporary, $house)];
-        array_push(
-            $command,
-            // TMPDIR/MILPA_TRIAL set by environmentFloor()
-            '--',
-            $this->php,
-            '-d',
-            'sys_temp_dir=' . $temporary,
-            $workspace->runnerPath(),
-            $operation,
-            $json
-        );
-        $cmd = implode(' ', array_map(ShellArgument::quote(...), $command));
+            ...TrialWriteBoundary::trialBinds($workspace, $writePaths),
+            ...$this->maskArgs($house), ...self::mark($temporary),
+            ...ConfinedPhpExtensions::mounts($this->php, $temporary, $house),
+        ];
+        $cmd = $this->command($command, $temporary, [$workspace->runnerPath(), $operation, $json]);
 
         $attempt = new TrialInputAttempt(bin2hex(random_bytes(16)), $workspace->root, $workspace->copy, $operation, $input);
+        $staging = TrialStagingAttribution::begin($workspace, $attempt, $writePaths);
         [$exit, $stdout, $stderr, $witness] = $this->executeTrial($cmd, $attempt);
-        // `timeout` exits 124 when it had to kill; say so, because a trial that ran out of time and
-        // one that failed are different findings.
-        if ($exit === 124 || $exit === 137) {
-            $stderr = trim($stderr . "\ntimeout: the trial exceeded {$this->timeoutSeconds}s and was killed");
-        }
 
-        return new TrialRun(
+        $run = new TrialRun(
             exit: $exit,
             output: $this->lastJson($stdout),
             stdout: $stdout,
-            stderr: $stderr,
-            bounds: $writePaths === null ? $this->bounds() : [
-                'fs' => 'ro-root+rw-plugin-source+rw-plugin-tests+rw-trial-var+tmpfs-phpunit-cache',
-                'net' => 'unshared', 'pid' => 'unshared',
-            ],
+            stderr: $this->diagnostic($exit, $stderr, 'trial'),
+            bounds: $writePaths === null ? $this->bounds() : TrialWriteBoundary::PLUGIN_BOUNDS,
             report: $workspace->diff(),
             inputWitness: $witness,
         );
+        $staging?->complete($run);
+
+        return $run;
+    }
+
+    /**
+     * Keep the writable binds before the masks in both forms of confinement.
+     * TMPDIR and MILPA_TRIAL come from environmentFloor().
+     *
+     * @param list<string> $mounts
+     * @param list<string> $arguments
+     */
+    private function command(array $mounts, string $scratch, array $arguments): string
+    {
+        return implode(' ', array_map(ShellArgument::quote(...), [
+            ...$mounts,
+            '--', $this->php, '-d', 'sys_temp_dir=' . $scratch, ...$arguments,
+        ]));
+    }
+
+    private function diagnostic(int $exit, string $stderr, string $kind): string
+    {
+        // `timeout` exits 124 when it had to kill; say so, because a trial that ran out of time and
+        // one that failed are different findings.
+        return $exit === 124 || $exit === 137
+            ? trim($stderr . "\ntimeout: the {$kind} exceeded {$this->timeoutSeconds}s and was killed") : $stderr;
     }
 
     /** Create the private scratch before building any mounts for the trial. */
@@ -538,16 +535,13 @@ final class TrialRunner
     public function maskArgs(string $root): array
     {
         $args = [];
-        foreach (SecretFiles::existingUnder($root) as $secret) {
-            array_push($args, '--ro-bind', '/dev/null', $secret);
-        }
         // THE BOOK OF STANDING GRANTS AND ITS HEAD ARE MASKED TOO (greenhouse decisions/0615, «Lo que la tercera
         // revisión encontró»; decided by Rod 2026-10-12). Mode 600 keeps them from other users of the machine and not
         // from the processes the house itself starts for a seat: under `--ro-bind / /` a rehearsal and a run of work
         // read every signed grant, every call a seat made and every argument it carried. The house reads its book in
         // its own process, before and after the confined one; nothing confined has a reason to.
-        foreach (StandingLedger::existingUnder($root) as $book) {
-            array_push($args, '--ro-bind', '/dev/null', $book);
+        foreach ([...SecretFiles::existingUnder($root), ...StandingLedger::existingUnder($root)] as $file) {
+            array_push($args, '--ro-bind', '/dev/null', $file);
         }
         // THE KEYRING THE HOUSE SIGNS WITH IS NOT A FILE OF THE HOUSE, AND IT IS MASKED TOO (greenhouse evidence/1178,
         // decided by Rod 2026-10-09). Under `--ro-bind / /` the keyring gpg reads and the agent's sockets are reachable
@@ -586,11 +580,7 @@ final class TrialRunner
         // metal. In a default container `/proc` is masked and bwrap cannot mount a fresh one; forcing it failed the
         // whole confinement and no trial booted in the `:dev` image. There it is skipped and the container's own pid
         // namespace already hides the host's processes, so B5's end holds without the flag ({@see procMountable()}).
-        if ($this->procMountable()) {
-            array_push($args, '--proc', '/proc');
-        }
-
-        return $args;
+        return $this->procMountable() ? [...$args, '--proc', '/proc'] : $args;
     }
 
     /**
@@ -605,29 +595,23 @@ final class TrialRunner
     {
         $uid = function_exists('posix_getuid') ? posix_getuid() : (int) (getenv('UID') ?: 0);
         $runtime = (string) (getenv('XDG_RUNTIME_DIR') ?: '/run/user/' . $uid);
-        $paths = [
-            '/var/run/docker.sock', '/run/docker.sock',
-            '/run/podman/podman.sock', $runtime . '/podman/podman.sock', '/run/containerd/containerd.sock',
-            '/run/dbus/system_bus_socket', $runtime . '/bus', $runtime . '/systemd/private',
-            $runtime . '/pipewire-0', $runtime . '/pulse/native',
-        ];
         // THE SSH-AGENT (greenhouse CH, H-1): a socket whose connect signs with the user's private SSH keys (git
         // push, server login) — the exact class B3 closes. Read the LAUNCHER's SSH_AUTH_SOCK from the PARENT's
         // environment HERE, while the args are built, because `--clearenv` will have cleared it from the child; add
         // the well-known gnome-keyring defaults an attacker can hard-code even without the variable.
         $ssh = getenv('SSH_AUTH_SOCK');
-        if (is_string($ssh) && $ssh !== '') {
-            $paths[] = $ssh;
-        }
-        $paths[] = $runtime . '/gcr/ssh';
-        $paths[] = $runtime . '/keyring/ssh';
-        // DISPLAY/COMPOSITOR by glob (L-1): the instance number varies — cover every `wayland-N` and X display `XN`,
-        // not only `:0`.
-        foreach ([...(glob($runtime . '/wayland-*') ?: []), ...(glob('/tmp/.X11-unix/X*') ?: [])] as $display) {
-            $paths[] = $display;
-        }
 
-        return $paths;
+        return [
+            '/var/run/docker.sock', '/run/docker.sock',
+            '/run/podman/podman.sock', $runtime . '/podman/podman.sock', '/run/containerd/containerd.sock',
+            '/run/dbus/system_bus_socket', $runtime . '/bus', $runtime . '/systemd/private',
+            $runtime . '/pipewire-0', $runtime . '/pulse/native',
+            ...(is_string($ssh) && $ssh !== '' ? [$ssh] : []),
+            $runtime . '/gcr/ssh', $runtime . '/keyring/ssh',
+            // DISPLAY/COMPOSITOR by glob (L-1): the instance number varies — cover every `wayland-N` and X display `XN`,
+            // not only `:0`.
+            ...(glob($runtime . '/wayland-*') ?: []), ...(glob('/tmp/.X11-unix/X*') ?: []),
+        ];
     }
 
     /**
@@ -710,30 +694,17 @@ final class TrialRunner
      */
     private static function keyringDirectories(): array
     {
-        $candidates = [];
         $gnupg = getenv('GNUPGHOME');
-        if (\is_string($gnupg) && $gnupg !== '') {
-            $candidates[] = $gnupg;
-        }
         $home = getenv('HOME');
-        if (\is_string($home) && $home !== '') {
-            $candidates[] = rtrim($home, '/') . '/.gnupg';
-        }
-        foreach ([getenv('XDG_RUNTIME_DIR'), '/run/user/' . (string) getmyuid()] as $run) {
-            if (\is_string($run) && $run !== '') {
-                $candidates[] = rtrim($run, '/') . '/gnupg';
-            }
-        }
-        $candidates[] = self::PCSCD_SOCKET_DIR;
+        $runtime = getenv('XDG_RUNTIME_DIR');
+        $candidates = [
+            ...(\is_string($gnupg) && $gnupg !== '' ? [$gnupg] : []),
+            ...(\is_string($home) && $home !== '' ? [rtrim($home, '/') . '/.gnupg'] : []),
+            ...(\is_string($runtime) && $runtime !== '' ? [rtrim($runtime, '/') . '/gnupg'] : []),
+            '/run/user/' . getmyuid() . '/gnupg',
+            self::PCSCD_SOCKET_DIR,
+        ];
 
-        $directories = [];
-        foreach ($candidates as $candidate) {
-            $real = realpath($candidate);
-            if ($real !== false && is_dir($real) && !\in_array($real, $directories, true)) {
-                $directories[] = $real;
-            }
-        }
-
-        return $directories;
+        return array_values(array_unique(array_filter(array_map('realpath', $candidates), static fn ($real): bool => $real !== false && is_dir($real))));
     }
 }

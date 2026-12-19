@@ -127,22 +127,12 @@ final class HouseBootWitness implements BootWitnessInterface
         if ($why === null && $judged !== null) {
             return ['refused' => $judged, 'said' => ['unwritten' => $paths, 'judged' => $judged] + $room];
         }
-        if ($why !== null) {
-            $now = $this->probe->whyNot($this->root);
-            if (!$recovery || $now === null) {
-                return [
-                    'refused' => 'The house does not boot with this change: ' . rtrim($why, '.') . '. Nothing was written; the house '
-                        . ($now === null ? 'boots as it is.' : 'does not boot as it is either: ' . $now . '.'),
-                    'said' => ['unwritten' => $paths, 'house_boots' => $now === null, 'reason' => $why],
-                ];
-            }
+        $refusal = $this->refuseBrokenCandidate($paths, $why, $recovery);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
-        $before = [];
-        foreach ($paths as $path) {
-            $file = $this->root . '/' . $path;
-            $before[$path] = is_file($file) ? (string) file_get_contents($file) : null;
-        }
+        $before = $commit instanceof VerifiedHouseChange ? [] : $this->snapshot($paths);
         $commit();
         CompiledCode::forget($this->root, $paths);
 
@@ -153,25 +143,58 @@ final class HouseBootWitness implements BootWitnessInterface
         if ($recovery && $why !== null) {
             return ['refused' => null, 'said' => ['house_boots' => false, 'still_broken' => $after]];
         }
-        foreach ($before as $path => $bytes) {
-            $file = $this->root . '/' . $path;
-            if ($bytes === null) {
-                @unlink($file);
-            } else {
-                if (!is_dir(\dirname($file))) {
-                    mkdir(\dirname($file), 0o777, true);
-                }
-                // WRITE-THEN-RENAME, as the promotion's own reversa did (0506): the house never sees a half-written file.
-                file_put_contents($file . '.witness-tmp', $bytes);
-                rename($file . '.witness-tmp', $file);
-            }
+        $restored = $commit instanceof VerifiedHouseChange
+            ? $commit->rollback()
+            : VerifiedHouseChange::restore($this->root, $before, $writes);
+        if (!$restored) {
+            return [
+                'refused' => 'The house did not boot after this change and restoration is incomplete.',
+                'said' => ['restoration_incomplete' => true, 'reason' => $after],
+            ];
         }
-        CompiledCode::forget($this->root, $paths);
 
         return [
             'refused' => 'The house did not boot after this change was written: ' . rtrim($after, '.') . '. It was put back to what it held.',
             'said' => ['rolled_back' => $paths, 'house_boots' => $this->probe->whyNot($this->root) === null, 'reason' => $after],
         ];
+    }
+
+    /**
+     * Recovery can land a failing candidate only in a house that was already broken.
+     *
+     * @param list<string>         $paths
+     * @param array<string, mixed> $room
+     *
+     * @return array{refused: string, said: array<string, mixed>}|null
+     */
+    private function refuseBrokenCandidate(array $paths, ?string $why, bool $recovery, array $room = []): ?array
+    {
+        if ($why === null) {
+            return null;
+        }
+        $now = $this->probe->whyNot($this->root);
+
+        return $recovery && $now !== null ? null : [
+            'refused' => 'The house does not boot with this change: ' . rtrim($why, '.') . '. Nothing was written; the house '
+                . ($now === null ? 'boots as it is.' : 'does not boot as it is either: ' . $now . '.'),
+            'said' => ['unwritten' => $paths, 'house_boots' => $now === null, 'reason' => $why] + $room,
+        ];
+    }
+
+    /**
+     * @param list<string> $paths
+     *
+     * @return array<string, string|null>
+     */
+    private function snapshot(array $paths): array
+    {
+        $before = [];
+        foreach ($paths as $path) {
+            $file = $this->root . '/' . $path;
+            $before[$path] = is_file($file) ? (string) file_get_contents($file) : null;
+        }
+
+        return $before;
     }
 
     /**
@@ -301,23 +324,12 @@ final class HouseBootWitness implements BootWitnessInterface
                     + ($check['confined'] ? [] : ['unconfined_accepted' => $this->unconfinedAccepted] + $recorded)
                     + $room;
             }
-            if ($why !== null) {
-                $now = $this->probe->whyNot($this->root);
-                if (!$recovery || $now === null) {
-                    return [
-                        'refused' => 'The house does not boot with this change: ' . rtrim($why, '.') . '. Nothing was written; the house '
-                            . ($now === null ? 'boots as it is.' : 'does not boot as it is either: ' . $now . '.'),
-                        'said' => ['unwritten' => $paths, 'house_boots' => $now === null, 'reason' => $why] + $room,
-                        'code' => $code,
-                        'output' => $out,
-                    ];
-                }
+            $refusal = $this->refuseBrokenCandidate($paths, $why, $recovery, $room);
+            if ($refusal !== null) {
+                return $refusal + ['code' => $code, 'output' => $out];
             }
 
-            $before = [];
-            foreach ($files as $file) {
-                $before[$file] = is_file($this->root . '/' . $file) ? (string) file_get_contents($this->root . '/' . $file) : null;
-            }
+            $before = $this->snapshot($files);
             $landedBy = $this->swapIn($stage, $files, $urls);
             if ($landedBy === null) {
                 [$code, $out] = $run($command, $this->root);
