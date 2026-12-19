@@ -226,19 +226,7 @@ final class DeliveryScope
      */
     private static function validateProducer(array $events, string $workspace, string $path, mixed $c, int $expectedSeq, int $declaredSeq): void
     {
-        $run = $call = null;
-        foreach ($events as $event) {
-            if ($event->type === 'session.trial_run_recorded' && ($event->payload['workspace'] ?? null) === $workspace) {
-                $run = $event;
-            }
-            if ($event->type === 'session.tool_called' && in_array($event->payload['tool'] ?? '', ['edit', 'implement'], true)) {
-                $raw = $event->payload['result'] ?? null;
-                $result = is_string($raw) ? json_decode($raw, true) : null;
-                if (is_array($result) && ($result['workspace'] ?? null) === $workspace) {
-                    $call = $event;
-                }
-            }
-        }
+        [$run, $call] = CandidateReceiptLocator::latest($events, $workspace) ?? [null, null];
         if ($run === null || $call === null || !is_array($c)
             || ($c['trialRunSeq'] ?? null) !== $run->seq || ($c['toolCallSeq'] ?? null) !== $call->seq
             || !($expectedSeq < $run->seq && $run->seq < $call->seq && $call->seq < $declaredSeq)

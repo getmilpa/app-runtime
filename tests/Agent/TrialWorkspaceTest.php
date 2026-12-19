@@ -394,10 +394,9 @@ final class TrialWorkspaceTest extends TestCase
      * .php anywhere, a code directory, an unknown extension, an empty diff — attests nothing, and the
      * declared ceiling (Executable) holds.
      *
-     * @dataProvider diffs
-     *
      * @param array<string, string> $edits path => content written into the COPY
      */
+    #[DataProvider('diffs')]
     public function testItAttestsConfigurationOnlyForAnAllowlistedDiff(array $edits, ?Subject $expected, string $why): void
     {
         $root = $this->root();

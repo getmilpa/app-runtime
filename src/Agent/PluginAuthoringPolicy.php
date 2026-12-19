@@ -739,7 +739,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         }
         $paths = ['src/Plugins/' . $plugin, 'tests/Plugins/' . $plugin];
         foreach ($paths as $path) {
-            $this->regularPath($this->root, $path);
+            CandidateTreeInspector::regularPath($this->root, $path);
         }
         return $paths;
     }
@@ -768,7 +768,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             if (is_string($explicitPlugin) && trim($explicitPlugin) !== '' && trim($explicitPlugin) !== $match[1]) {
                 throw new \RuntimeException('Scoped test path and plugin disagree.');
             }
-            $this->regularPath($this->root, $path);
+            CandidateTreeInspector::regularPath($this->root, $path);
 
             return [$match[1], $path];
         }
@@ -797,7 +797,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         }
 
         $resolved = 'tests/Plugins/' . $plugin;
-        $this->regularPath($this->root, $resolved);
+        CandidateTreeInspector::regularPath($this->root, $resolved);
 
         return [$plugin, $resolved];
     }
@@ -1114,8 +1114,8 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     public function authorizePaths(ToolContext $context, array $paths, string $source): void
     {
         foreach ($paths as $path) {
-            $this->regularPath($this->root, $path);
-            $this->regularPath($source, $path);
+            CandidateTreeInspector::regularPath($this->root, $path);
+            CandidateTreeInspector::regularPath($source, $path);
             if ($context->hasScope('*')) {
                 continue;
             }
@@ -1279,23 +1279,5 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     public function pluginExists(string $plugin): bool
     {
         return preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) === 1 && is_dir($this->root . '/src/Plugins/' . $plugin);
-    }
-
-    /** Refuse traversal, aliases and links in either the source or destination tree. */
-    private function regularPath(string $base, string $relative): void
-    {
-        if ($relative === '' || str_starts_with($relative, '/') || str_contains($relative, '\\') || str_contains($relative, "\0")) {
-            throw new \RuntimeException('An authoring path must be relative to the house.');
-        }
-        $path = $base;
-        foreach (explode('/', $relative) as $segment) {
-            if ($segment === '' || $segment === '.' || $segment === '..') {
-                throw new \RuntimeException('An authoring path must not contain traversal or empty segments.');
-            }
-            $path .= '/' . $segment;
-            if (is_link($path)) {
-                throw new \RuntimeException("Authoring refuses a symbolic link at '{$relative}'.");
-            }
-        }
     }
 }

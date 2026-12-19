@@ -18,6 +18,7 @@ use Milpa\Command\CommandProvider;
 use Milpa\Command\Operation;
 use Milpa\Console\Consent;
 use Milpa\Container\DIContainer;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -91,9 +92,8 @@ final class ConsentDemandsIdentityTest extends TestCase
 
     /**
      * @param class-string<CommandProvider> $provider
-     *
-     * @dataProvider providers
      */
+    #[DataProvider('providers')]
     public function testEveryOperationThatDemandsConsentAlsoDemandsIdentity(string $provider): void
     {
         $built = $this->build($provider);
@@ -101,6 +101,7 @@ final class ConsentDemandsIdentityTest extends TestCase
             self::markTestSkipped($provider . ' needs collaborators no app hands a bare provider');
         }
 
+        $unprotected = [];
         foreach ($built->operations() as $op) {
             if (!$op instanceof Operation) {
                 continue;
@@ -123,17 +124,15 @@ final class ConsentDemandsIdentityTest extends TestCase
                 // unguarded, which is the whole point of declaring one.
                 continue;
             }
-            self::assertArrayHasKey(
-                $op->name,
-                self::JUDGES_ITSELF,
-                \sprintf(
-                    '«%s» demands consent, declares no scope or permission, and is not on the list of operations '
-                    . 'whose handler refuses on its own: on a permission-aware surface its signature requirement '
-                    . 'becomes a confirm token the caller is handed',
-                    $op->name,
-                ),
-            );
+            if (!array_key_exists($op->name, self::JUDGES_ITSELF)) {
+                $unprotected[] = $op->name;
+            }
         }
+        self::assertSame(
+            [],
+            $unprotected,
+            'Consent without a scope, permission or self-judging handler would expose a confirm token to the caller.',
+        );
     }
 
     /** The guard against a vacuous battery: this package really does declare consent-demanding operations. */
