@@ -153,15 +153,8 @@ final class TrialWorkspace
     public static function ids(string $root): array
     {
         $dir = $root . '/var/trials';
-        if (! is_dir($dir)) {
-            return [];
-        }
-        $ids = [];
-        foreach (scandir($dir) ?: [] as $entry) {
-            if ($entry !== '.' && $entry !== '..' && is_dir($dir . '/' . $entry . '/copy')) {
-                $ids[] = $entry;
-            }
-        }
+        $ids = is_dir($dir) ? array_filter(scandir($dir) ?: [], static fn (string $entry): bool =>
+            $entry !== '.' && $entry !== '..' && is_dir($dir . '/' . $entry . '/copy')) : [];
         sort($ids);
 
         return $ids;
@@ -187,22 +180,13 @@ final class TrialWorkspace
     {
         $baseline = $this->manifest();
         $out = [];
-        foreach (self::relFiles($this->copy) as $rel) {
-            if ($rel === self::RUNNER || str_starts_with($rel, 'var/')) {
-                continue;
-            }
-            $copyHash = self::fingerprint($this->copy, $rel);
-            if (!array_key_exists($rel, $baseline)) {
-                $out[$rel] = ['status' => 'added', 'sha256' => $copyHash ?: null];
-            } elseif ($baseline[$rel] !== $copyHash) {
-                $out[$rel] = ['status' => 'modified', 'sha256' => $copyHash ?: null];
+        foreach (self::fingerprints($this->copy) as $rel => $copyHash) {
+            if (($baseline[$rel] ?? null) !== $copyHash) {
+                $out[$rel] = ['status' => isset($baseline[$rel]) ? 'modified' : 'added', 'sha256' => $copyHash ?: null];
             }
         }
         foreach (array_keys($baseline) as $rel) {
-            if (self::pruned($rel) || $rel === '.env') {
-                continue;
-            }
-            if (! is_file($this->copy . '/' . $rel)) {
+            if (!self::pruned($rel) && $rel !== '.env' && !is_file($this->copy . '/' . $rel)) {
                 $out[$rel] = ['status' => 'deleted', 'sha256' => null];
             }
         }
@@ -219,14 +203,11 @@ final class TrialWorkspace
     public function stale(): array
     {
         $manifest = $this->manifest();
-        $stale = [];
-        foreach (array_keys($this->diff()) as $rel) {
-            $baseline = $manifest[$rel] ?? null;
-            $current = is_file($this->root . '/' . $rel) ? (hash_file('sha256', $this->root . '/' . $rel) ?: null) : null;
-            if ($baseline !== $current) {
-                $stale[] = $rel;
-            }
-        }
+        $stale = array_filter(array_keys($this->diff()), function (string $rel) use ($manifest): bool {
+            $file = $this->root . '/' . $rel;
+
+            return ($manifest[$rel] ?? null) !== (is_file($file) ? (hash_file('sha256', $file) ?: null) : null);
+        });
         sort($stale);
 
         return $stale;
@@ -273,15 +254,13 @@ final class TrialWorkspace
         if (!\is_array($decoded)) {
             throw new \RuntimeException('The trial baseline cannot be read; its changes cannot be judged.');
         }
-        $out = [];
         foreach ($decoded as $path => $hash) {
             if (!\is_string($path) || !\is_string($hash) || !preg_match('/^[a-f0-9]{64}$/D', $hash)) {
                 throw new \RuntimeException('The trial baseline is malformed; its changes cannot be judged.');
             }
-            $out[$path] = $hash;
         }
 
-        return $out;
+        return $decoded;
     }
 
     /** The trial's own directory, where a promotion keeps its pre-image: the one its copy lives in. */
@@ -321,16 +300,10 @@ final class TrialWorkspace
      */
     public static function capUndecided(string $root, int $keep): void
     {
-        $undecided = [];
-        foreach (self::ids($root) as $id) {
-            $undecided[$id] = @filemtime(self::baseDir($root, $id)) ?: 0;
-        }
-        if (\count($undecided) <= $keep) {
-            return;
-        }
+        $ids = self::ids($root);
+        $undecided = array_combine($ids, array_map(static fn (string $id): int => @filemtime(self::baseDir($root, $id)) ?: 0, $ids));
         asort($undecided); // oldest first
-        $evict = \array_slice(array_keys($undecided), 0, \count($undecided) - $keep);
-        foreach ($evict as $id) {
+        foreach (\array_slice(array_keys($undecided), 0, max(0, \count($undecided) - $keep)) as $id) {
             self::rmrf(self::baseDir($root, $id));
         }
     }
@@ -539,23 +512,23 @@ final class TrialWorkspace
     private static function hasRsync(): bool
     {
         // `command -v` is a shell builtin; the shell's own stderr is a pipe, never `/dev/null` (evidence/1060).
-        [$code] = ChildProcess::lines(['sh', '-c', 'command -v rsync']);
-
-        return $code === 0;
+        return ChildProcess::lines(['sh', '-c', 'command -v rsync'])[0] === 0;
     }
 
     /** @return array<string, string> */
     private static function hashTree(string $dir): array
     {
-        $out = [];
-        foreach (self::relFiles($dir) as $rel) {
-            if ($rel === self::RUNNER || str_starts_with($rel, 'var/')) {
-                continue;
-            }
-            $out[$rel] = self::fingerprint($dir, $rel) ?? '';
-        }
+        return iterator_to_array(self::fingerprints($dir));
+    }
 
-        return $out;
+    /** @return \Generator<string, string> */
+    private static function fingerprints(string $dir): \Generator
+    {
+        foreach (self::relFiles($dir) as $rel) {
+            if ($rel !== self::RUNNER && !str_starts_with($rel, 'var/')) {
+                yield $rel => self::fingerprint($dir, $rel) ?? '';
+            }
+        }
     }
 
     /**
@@ -569,11 +542,8 @@ final class TrialWorkspace
     private static function fingerprint(string $dir, string $rel): ?string
     {
         $path = $dir . '/' . $rel;
-        if (is_link($path)) {
-            return hash('sha256', self::LINK_DOMAIN . (string) readlink($path));
-        }
 
-        return hash_file('sha256', $path) ?: null;
+        return is_link($path) ? hash('sha256', self::LINK_DOMAIN . (string) readlink($path)) : (hash_file('sha256', $path) ?: null);
     }
 
     /**
@@ -631,35 +601,16 @@ final class TrialWorkspace
      */
     public function attestedSubject(): ?Subject
     {
-        $diff = $this->diff();
-        if ($diff === []) {
-            return null;
-        }
-        foreach (array_keys($diff) as $rel) {
-            if (! self::isConfigurationPath($rel)) {
-                return null;
-            }
-        }
+        $paths = array_keys($this->diff());
 
-        return Subject::Configuration;
+        return $paths !== [] && array_filter($paths, self::isConfigurationPath(...)) === $paths ? Subject::Configuration : null;
     }
 
     /** Allowlisted location AND allowlisted extension — both, or the ceiling holds. */
     private static function isConfigurationPath(string $rel): bool
     {
-        $inDir = false;
-        foreach (self::CONFIGURATION_DIRS as $dir) {
-            if (str_starts_with($rel, $dir)) {
-                $inDir = true;
-                break;
-            }
-        }
-        if (! $inDir) {
-            return false;
-        }
-        $ext = strtolower(pathinfo($rel, \PATHINFO_EXTENSION));
-
-        return $ext !== '' && \in_array($ext, self::CONFIGURATION_EXTENSIONS, true);
+        return array_filter(self::CONFIGURATION_DIRS, static fn (string $dir): bool => str_starts_with($rel, $dir)) !== []
+            && \in_array(strtolower(pathinfo($rel, \PATHINFO_EXTENSION)), self::CONFIGURATION_EXTENSIONS, true);
     }
 
     /** @return list<string> */

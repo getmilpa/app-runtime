@@ -43,6 +43,7 @@ final class SessionTextPager
 
         return $selected[0];
     }
+
     /**
      * Resolves an effective result budget from optional `max_chars` input and transport budget.
      *
@@ -80,7 +81,7 @@ final class SessionTextPager
             return 0;
         }
         $cursor = self::decodeCursor($input['cursor'], $identity, $required);
-        if ($cursor === null) {
+        if ($cursor === null || !\is_int($cursor['offset'] ?? null)) {
             return "invalid {$label} cursor";
         }
         $offset = $cursor['offset'];
@@ -175,7 +176,7 @@ final class SessionTextPager
     private static function decodeCursor(mixed $token, array $identity, array $required): ?array
     {
         $cursor = self::decodeBase64Json($token);
-        if ($cursor === null || \count($cursor) !== \count($identity) + 1 || !\is_int($cursor['offset'] ?? null)) {
+        if ($cursor === null || \count($cursor) !== \count($identity) + 1) {
             return null;
         }
 

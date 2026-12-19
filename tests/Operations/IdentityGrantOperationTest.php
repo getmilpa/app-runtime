@@ -300,6 +300,24 @@ final class IdentityGrantOperationTest extends TestCase
         self::assertStringContainsString('did not approve', (string) $r['error']);
     }
 
+    public function testAWebCallWithoutAPrincipalCannotDecideOrRecordAGrant(): void
+    {
+        [$c, $root, $seq] = $this->house();
+        $store = $c->get(SessionStore::class);
+        self::assertInstanceOf(SessionStore::class, $store);
+        $events = $store->stream(self::SESSION);
+        $ledger = $root . '/storage/identity/enrollments.json';
+        $before = file_get_contents($ledger);
+        self::assertIsString($before);
+
+        $answer = $this->call($c, ['session' => self::SESSION, 'seq' => $seq], new ToolContext(null, 'web', ['identity:enroll']));
+
+        self::assertFalse($answer['ok']);
+        self::assertStringContainsString('requires the signature', (string) $answer['error']);
+        self::assertSame($before, file_get_contents($ledger));
+        self::assertSame($events, $store->stream(self::SESSION));
+    }
+
     public function testThePasskeyTheHumansKeyEnrolledGrantsWithATouchBoundToThisCall(): void
     {
         [$c, $root, $seq] = $this->house();

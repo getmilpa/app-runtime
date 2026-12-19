@@ -141,24 +141,8 @@ final class HouseRouteObserver
      */
     public static function routesOf(Kernel $kernel, string $root, array $dirs): array
     {
-        $root = rtrim((string) (realpath($root) ?: $root), '/') . '/';
-        $booted = $kernel->bootedPluginNames();
         $rows = [];
-        foreach ($kernel->plugins() as $plugin) {
-            if (!$plugin instanceof RouteProviderInterface) {
-                continue;
-            }
-            $class = new \ReflectionClass($plugin);
-            $attributes = $class->getAttributes(PluginMetadata::class);
-            if ($attributes === [] || !\in_array($attributes[0]->newInstance()->name, $booted, true)) {
-                continue;
-            }
-            $file = (string) (realpath((string) $class->getFileName()) ?: '');
-            if (!str_starts_with($file, $root)
-                || preg_match('~^src/Plugins/([A-Za-z_][A-Za-z0-9_]*)/~', substr($file, \strlen($root)), $match) !== 1
-                || ($dirs !== ['*'] && !\in_array($match[1], $dirs, true))) {
-                continue;
-            }
+        foreach (self::providers($kernel, $root, $dirs, RouteProviderInterface::class) as [$plugin, $class]) {
             foreach ($plugin->routes() as $route) {
                 if (!\in_array(HttpMethod::GET, $route->methods, true) || str_contains($route->path, '{')) {
                     continue;
@@ -218,27 +202,11 @@ final class HouseRouteObserver
      */
     public static function capabilitiesOf(Kernel $kernel, string $root, array $dirs): array
     {
-        $root = rtrim((string) (realpath($root) ?: $root), '/') . '/';
-        $booted = $kernel->bootedPluginNames();
         $rows = [];
-        foreach ($kernel->plugins() as $plugin) {
-            if (!$plugin instanceof CommandProvider) {
-                continue;
-            }
-            $class = new \ReflectionClass($plugin);
-            $attributes = $class->getAttributes(PluginMetadata::class);
-            if ($attributes === [] || !\in_array($attributes[0]->newInstance()->name, $booted, true)) {
-                continue;
-            }
-            $file = (string) (realpath((string) $class->getFileName()) ?: '');
-            if (!str_starts_with($file, $root)
-                || preg_match('~^src/Plugins/([A-Za-z_][A-Za-z0-9_]*)/~', substr($file, \strlen($root)), $match) !== 1
-                || ($dirs !== ['*'] && !\in_array($match[1], $dirs, true))) {
-                continue;
-            }
-            $declared = self::declaredIn($root, 'src/Plugins/' . $match[1]);
+        foreach (self::providers($kernel, $root, $dirs, CommandProvider::class) as [$plugin, , $dir, $rootPath]) {
+            $declared = self::declaredIn($rootPath, 'src/Plugins/' . $dir);
             foreach ($plugin->operations() as $operation) {
-                $rows[$match[1]][$operation->name] = [
+                $rows[$dir][$operation->name] = [
                     'name' => $operation->name,
                     'file' => $declared[$operation->name] ?? null,
                     'mutating' => $operation->mutating,
@@ -255,6 +223,47 @@ final class HouseRouteObserver
         }
 
         return $capabilities;
+    }
+
+    /**
+     * The same boot and path boundary governs both kinds of promotion evidence.
+     * Select the interface first, before reflecting on a plugin or reading its metadata.
+     *
+     * @template T of object
+     *
+     * @param list<string>    $dirs
+     * @param class-string<T> $contract
+     *
+     * @return \Generator<int, array{T, \ReflectionClass<T>, string, string}>
+     */
+    private static function providers(Kernel $kernel, string $root, array $dirs, string $contract): \Generator
+    {
+        $root = rtrim((string) (realpath($root) ?: $root), '/') . '/';
+        $booted = $kernel->bootedPluginNames();
+        foreach ($kernel->plugins() as $plugin) {
+            if (!$plugin instanceof $contract) {
+                continue;
+            }
+            $class = new \ReflectionClass($plugin);
+            $attributes = $class->getAttributes(PluginMetadata::class);
+            if ($attributes === [] || !\in_array($attributes[0]->newInstance()->name, $booted, true)) {
+                continue;
+            }
+            $dir = self::touchedDirectory((string) $class->getFileName(), $root, $dirs);
+            if ($dir !== null) {
+                yield [$plugin, $class, $dir, $root];
+            }
+        }
+    }
+
+    /** @param list<string> $dirs */
+    private static function touchedDirectory(string $file, string $root, array $dirs): ?string
+    {
+        $file = (string) (realpath($file) ?: '');
+
+        return str_starts_with($file, $root)
+            && preg_match('~^src/Plugins/([A-Za-z_][A-Za-z0-9_]*)/~', substr($file, \strlen($root)), $match) === 1
+            && ($dirs === ['*'] || \in_array($match[1], $dirs, true)) ? $match[1] : null;
     }
 
     /**
