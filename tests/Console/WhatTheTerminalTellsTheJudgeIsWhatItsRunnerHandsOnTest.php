@@ -14,7 +14,11 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Console;
 
+use Milpa\AppRuntime\Console\CallAdmission;
 use Milpa\AppRuntime\Console\RunnerInput;
+use Milpa\Console\OperationPermissionPolicy;
+use Milpa\ToolRuntime\Contracts\ToolContext;
+use Milpa\ToolRuntime\Policy\AuthorizationResult;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Operation;
 use Milpa\Console\CliRunner;
@@ -35,6 +39,30 @@ use PHPUnit\Framework\TestCase;
  */
 final class WhatTheTerminalTellsTheJudgeIsWhatItsRunnerHandsOnTest extends TestCase
 {
+    public function testAFiniteCallerKeepsItsScopeAndTheHostJudgesTheExactArguments(): void
+    {
+        $container = new DIContainer();
+        $operation = new Operation(
+            'lab:read',
+            'A tenant record',
+            static fn (): array => [],
+            permission: 'record.read',
+            effects: EffectProfile::readOnly(),
+        );
+        $caller = new ToolContext('reader', 'cli', ['lab:read']);
+        $input = ['tenant' => 'south'];
+        self::assertFalse(CallAdmission::judge($container, $caller, $operation, $input)->allowed);
+        self::assertTrue(CallAdmission::judge($container, ToolContext::cli(), $operation, $input)->allowed);
+
+        $judge = $this->createMock(OperationPermissionPolicy::class);
+        $judge->expects(self::once())->method('enforce')->with($operation, $caller, $input)
+            ->willReturn(AuthorizationResult::denied('outside this tenant'));
+        $container->registerService(OperationPermissionPolicy::class, $judge);
+        $scoped = new Operation('lab:list', 'A separate scope', static fn (): array => [], scopes: ['lab:list'], effects: EffectProfile::readOnly());
+        self::assertFalse(CallAdmission::judge($container, $caller, $scoped, $input)->allowed);
+        self::assertSame('outside this tenant', CallAdmission::judge($container, $caller, $operation, $input)->reason);
+    }
+
     /** @return iterable<string, array{list<string>}> */
     public static function whatIsTyped(): iterable
     {

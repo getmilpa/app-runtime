@@ -210,6 +210,20 @@ final class EnablingWiresWhatItRequiresTest extends TestCase
     }
 
     #[Test]
+    public function a_disable_in_another_plugin_does_not_hide_a_missing_relying_party(): void
+    {
+        mkdir($this->root . '/storage', 0o775, true);
+        file_put_contents($this->root . '/storage/plugins.json', '{"plugins":[{"name":"Other","enabled":false}]}');
+        file_put_contents($this->root . '/config/app.php', "<?php\nreturn [\n    'passkey' => [],\n];\n");
+        $this->stampBirth();
+
+        $answer = Capabilities::install('admin', $this->baked, $this->composerThatMustNotRun(), root: $this->root);
+
+        self::assertSame(['milpa/auth'], array_column($answer['wired_with_it'] ?? [], 'package'));
+        self::assertSame('localhost', (require $this->root . '/config/app.php')['passkey']['rpId']);
+    }
+
+    #[Test]
     public function a_door_enabled_in_the_registry_is_not_a_disable(): void
     {
         // The control for the disable check: a record that says «on» must not read as «off».

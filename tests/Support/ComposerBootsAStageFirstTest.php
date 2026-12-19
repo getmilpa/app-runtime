@@ -685,6 +685,39 @@ final class ComposerBootsAStageFirstTest extends TestCase
         self::assertFileExists($this->root . '/vendor/lab/good/files.php');
     }
 
+    public function testADevLockWithoutVendorDeliveryKeepsTheStageVerdictAndDoesNotClaimInstallation(): void
+    {
+        [$vendor, $index] = $this->registry();
+        $index['capabilities']['lab/good']['dev'] = true;
+        $previous = getenv('COMPOSER_NO_DEV');
+        putenv('COMPOSER_NO_DEV=1');
+        try {
+            $runner = static function (string $command, string $cwd): array {
+                self::assertStringStartsWith('composer require --dev lab/good ', $command);
+                file_put_contents($cwd . '/composer.json', '{"require-dev":{"lab/good":"^1.0"}}');
+                file_put_contents($cwd . '/composer.lock', '{"packages-dev":[{"name":"lab/good","extra":{"milpa":{"capability":{"id":"good"}}}}]}');
+
+                return [0, []];
+            };
+            $answer = Capabilities::install('lab/good', $vendor, $runner, index: $index, root: $this->root, witness: $this->witness());
+
+            self::assertTrue($answer['ok']);
+            self::assertTrue($answer['composer']['house_boots']);
+            self::assertFalse($answer['installed_in_vendor']);
+            self::assertFileDoesNotExist($this->root . '/vendor/lab/good');
+        } finally {
+            putenv($previous === false ? 'COMPOSER_NO_DEV' : 'COMPOSER_NO_DEV=' . $previous);
+        }
+    }
+
+    public function testAnEmptyLockIsNotReplacedByAHashWithoutAPackageGraph(): void
+    {
+        file_put_contents($this->root . '/composer.lock', '');
+        CapabilityComposerManifest::syncComposerLockContentHash($this->root, ['config' => ['policy' => []]]);
+
+        self::assertSame('', file_get_contents($this->root . '/composer.lock'));
+    }
+
     public function testAComposerFailureDuringEnableSaysNothingLanded(): void
     {
         [$vendor, $index] = $this->registry();
