@@ -712,9 +712,7 @@ final class CapabilitiesTest extends TestCase
             ],
         ], \JSON_PRETTY_PRINT));
 
-        $widen = new \ReflectionMethod(Capabilities::class, 'widenFirstPartyPin');
-        $widen->setAccessible(true);
-        self::assertSame('>=0.3.1 <1.0', $widen->invoke(null, 'milpa/data', $root));
+        self::assertSame('>=0.3.1 <1.0', CapabilityComposerManifest::widenFirstPartyPin('milpa/data', $root));
 
         /** @var array{require: array<string, string>} $after */
         $after = json_decode((string) file_get_contents($root . '/composer.json'), true);
@@ -725,7 +723,7 @@ final class CapabilitiesTest extends TestCase
         self::assertSame('^0.4.2', $after['require']['acme/thing'], "a stranger's range is not this house's to widen");
         // A RANGE SOMEBODY CHOSE ON PURPOSE is left exactly as they chose it.
         self::assertSame('>=0.4 <1.0', $after['require']['milpa/agent']);
-        self::assertNull($widen->invoke(null, 'acme/thing', $root));
+        self::assertNull(CapabilityComposerManifest::widenFirstPartyPin('acme/thing', $root));
 
         array_map('unlink', (array) glob($root . '/*'));
         rmdir($root);
@@ -793,8 +791,7 @@ final class CapabilitiesTest extends TestCase
             'require-dev' => ['milpa/testing' => '^0.1.0'],
         ], \JSON_PRETTY_PRINT));
 
-        $widen = new \ReflectionMethod(Capabilities::class, 'widenFirstPartyPin');
-        self::assertSame('>=0.1.0 <1.0', $widen->invoke(null, 'milpa/testing', $root));
+        self::assertSame('>=0.1.0 <1.0', CapabilityComposerManifest::widenFirstPartyPin('milpa/testing', $root));
 
         /** @var array{'require-dev': array<string, string>} $after */
         $after = json_decode((string) file_get_contents($root . '/composer.json'), true);

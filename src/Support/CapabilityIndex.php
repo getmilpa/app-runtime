@@ -86,66 +86,34 @@ final class CapabilityIndex
             return self::refusal('registry_unreachable', 'the registry was unreachable — nothing derived, nothing invented');
         }
 
-        $json = json_decode($listing, true);
-        if (!\is_array($json) || !\is_array($json['packageNames'] ?? null)) {
-            // ANSWERING IS NOT BEING A REGISTRY. A host that serves its landing page on every path
-            // — milpahq.com does exactly this today — reaches here with 22 KB of HTML, and the old
-            // code read it as «the registry lists nothing». Deriving zero from that and letting the
-            // refresh stamp a fresh date on it is how a good catalogue disappears without a word.
+        $names = json_decode($listing, true)['packageNames'] ?? null;
+        if (!\is_array($names)) {
             return self::refusal('not_an_index', 'the registry answered with something that is not its listing — nothing derived, and what was there was left alone');
         }
-        $names = $json['packageNames'];
 
-        $capabilities = [];
-        $withoutContract = [];
-        $unreadable = [];
+        return self::fromListing(array_filter($names, self::packageName(...)), $fetch);
+    }
+
+    /**
+     * @param array<array-key, string>  $names
+     * @param callable(string): ?string $fetch
+     *
+     * @return array{capabilities: array<string, array<string, mixed>>, undeclared: list<string>, unreadable: list<string>, error?: string, reason?: string}
+     */
+    private static function fromListing(array $names, callable $fetch): array
+    {
+        $capabilities = $withoutContract = $unreadable = [];
         foreach ($names as $name) {
-            // Each segment starts AND ends alphanumeric — «../evil» matched the loose class and
-            // walked the p2 URL up a directory. Found by the test that existed to cover this line.
-            if (!\is_string($name)
-                || preg_match('#\A[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?/[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?\z#i', $name) !== 1) {
-                continue;
-            }
-
-            $p2 = $fetch(self::P2_BASE . $name . '.json');
-            $doc = $p2 === null ? null : json_decode($p2, true);
-            $versions = \is_array($doc) ? ($doc['packages'][$name] ?? null) : null;
-            $newest = \is_array($versions) ? self::newestStable($versions) : null;
-
-            if (!\is_array($newest)) {
-                // COULD NOT READ IT — the fetch failed, or what came back is not a p2 document. That
-                // is a different fact from «it declares no contract», and collapsing the two made a
-                // half-answering network look like a registry full of packages that announce nothing.
+            $newest = self::packageVersion($name, $fetch);
+            $row = self::normalizeEntry($newest['extra']['milpa']['capability'] ?? null, $newest['version'] ?? null);
+            if ($newest === null) {
+                // Distinguish a broken p2 response from a package that declares no contract.
                 $unreadable[] = $name;
-
-                continue;
-            }
-
-            $cap = $newest['extra']['milpa']['capability'] ?? null;
-            if (!\is_array($cap) || !\is_string($cap['id'] ?? null)) {
-                // Declares the type but not the contract: left out AND said. Silence here would read
-                // as «covered» when it is not.
+            } elseif ($row === null) {
                 $withoutContract[] = $name;
-                continue;
+            } else {
+                $capabilities[$name] = $row;
             }
-
-            $entry = [
-                'id' => $cap['id'],
-                'title' => \is_string($cap['title'] ?? null) ? $cap['title'] : '',
-                'unlocks' => \is_array($cap['unlocks'] ?? null) ? array_values($cap['unlocks']) : [],
-                'provides' => \is_array($cap['provides'] ?? null) ? array_values($cap['provides']) : [],
-                'briefing' => \is_string($cap['briefing'] ?? null) ? $cap['briefing'] : '',
-                'version' => \is_string($newest['version'] ?? null) ? $newest['version'] : '',
-            ];
-            foreach (['contracts', 'operations', 'plugins', 'operator_scopes', 'phpstan_extensions'] as $optionalArray) {
-                if (\is_array($cap[$optionalArray] ?? null) && $cap[$optionalArray] !== []) {
-                    $entry[$optionalArray] = $cap[$optionalArray];
-                }
-            }
-            if (\is_bool($cap['dev'] ?? null)) {
-                $entry['dev'] = $cap['dev'];
-            }
-            $capabilities[$name] = $entry;
         }
 
         ksort($capabilities);
@@ -233,29 +201,22 @@ final class CapabilityIndex
      */
     public static function read(?string $root = null): ?array
     {
-        $root ??= Capabilities::raizDeLaApp();
-        $file = $root . '/var/capability-index.json';
-        if (is_file($file)) {
-            $json = json_decode((string) file_get_contents($file), true);
-            if (\is_array($json)) {
-                if (($json['schema'] ?? null) === 'milpahq/index@1') {
-                    return self::fromMarketplace($json);
-                }
-                if (\is_string($json['derived_at'] ?? null)) {
-                    return $json;
-                }
-            }
-        }
+        $dir = ($root ?? Capabilities::raizDeLaApp()) . '/var/';
+        $native = self::decodeJsonFile($dir . 'capability-index.json');
 
-        $marketplace = $root . '/var/marketplace/index.json';
-        if (is_file($marketplace)) {
-            $json = json_decode((string) file_get_contents($marketplace), true);
-            if (\is_array($json) && ($json['schema'] ?? null) === 'milpahq/index@1') {
-                return self::fromMarketplace($json);
-            }
-        }
+        return match (true) {
+            ($native['schema'] ?? null) === 'milpahq/index@1' => self::fromMarketplace($native),
+            \is_string($native['derived_at'] ?? null) => $native,
+            default => self::fromMarketplace(self::decodeJsonFile($dir . 'marketplace/index.json')),
+        };
+    }
 
-        return null;
+    /** @return array<string, mixed> */
+    private static function decodeJsonFile(string $file): array
+    {
+        $value = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
+
+        return \is_array($value) ? $value : [];
     }
 
     /**
@@ -273,48 +234,96 @@ final class CapabilityIndex
         }
 
         $capabilities = [];
-        foreach ($doc['entries'] as $entry) {
-            if (!\is_array($entry) || ($entry['kind'] ?? null) !== 'capability') {
-                continue;
+        foreach (array_filter($doc['entries'], self::capabilityEntry(...)) as $entry) {
+            $row = self::marketplaceEntry($entry);
+            if ($row !== null) {
+                $capabilities[$entry['package']] = $row;
             }
-            $package = $entry['package'] ?? null;
-            $cap = $entry['capability'] ?? null;
-            if (!\is_string($package) || $package === '' || !\is_array($cap) || !\is_string($cap['id'] ?? null)) {
-                continue;
-            }
-            $versions = \is_array($entry['versions'] ?? null) ? $entry['versions'] : [];
-            $version = \is_string($versions['graduated'] ?? null)
-                ? $versions['graduated']
-                : (\is_string($versions['latest'] ?? null) ? $versions['latest'] : '');
-
-            $row = [
-                'id' => $cap['id'],
-                'title' => \is_string($cap['title'] ?? null) ? $cap['title'] : '',
-                'unlocks' => \is_array($cap['unlocks'] ?? null) ? array_values($cap['unlocks']) : [],
-                'provides' => \is_array($cap['provides'] ?? null) ? array_values($cap['provides']) : [],
-                'briefing' => \is_string($cap['briefing'] ?? null) ? $cap['briefing'] : '',
-                'version' => $version,
-            ];
-            foreach (['contracts', 'operations', 'plugins', 'operator_scopes', 'phpstan_extensions'] as $optionalArray) {
-                if (\is_array($cap[$optionalArray] ?? null) && $cap[$optionalArray] !== []) {
-                    $row[$optionalArray] = $cap[$optionalArray];
-                }
-            }
-            if (\is_bool($cap['dev'] ?? null)) {
-                $row['dev'] = $cap['dev'];
-            }
-            $capabilities[$package] = $row;
         }
 
         ksort($capabilities);
 
         return [
-            'derived_at' => \is_string($doc['generatedAt'] ?? null) ? $doc['generatedAt'] : '',
+            'derived_at' => self::text($doc['generatedAt'] ?? null),
             'source' => 'milpahq/index@1',
             'capabilities' => $capabilities,
             'undeclared' => [],
             'unreadable' => [],
         ];
+    }
+
+    private static function capabilityEntry(mixed $entry): bool
+    {
+        return \is_array($entry) && ($entry['kind'] ?? null) === 'capability'
+            && \is_string($entry['package'] ?? null) && $entry['package'] !== '';
+    }
+
+    /**
+     * @param array<string, mixed> $entry
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function marketplaceEntry(array $entry): ?array
+    {
+        $versions = $entry['versions'] ?? [];
+        $version = \is_string($versions['graduated'] ?? null) ? $versions['graduated'] : ($versions['latest'] ?? null);
+
+        return self::normalizeEntry($entry['capability'] ?? null, $version);
+    }
+
+    /**
+     * @param callable(string): ?string $fetch
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function packageVersion(string $name, callable $fetch): ?array
+    {
+        $raw = $fetch(self::P2_BASE . $name . '.json');
+        $versions = json_decode((string) $raw, true)['packages'][$name] ?? null;
+
+        return \is_array($versions) ? self::newestStable($versions) : null;
+    }
+
+    /** Both path segments must start and end in an alphanumeric character, even in a p2 URL. */
+    private static function packageName(mixed $name): bool
+    {
+        return \is_string($name) && preg_match('#\A[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?/[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?\z#i', $name) === 1;
+    }
+
+    /**
+     * A package promises the same contract through either registry. Keep the optional
+     * declarations, including an explicit false for a non-development dependency.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function normalizeEntry(mixed $cap, mixed $version): ?array
+    {
+        if (!\is_array($cap) || !\is_string($cap['id'] ?? null)) {
+            return null;
+        }
+
+        $optional = array_intersect_key($cap, array_flip(['contracts', 'operations', 'plugins', 'operator_scopes', 'phpstan_extensions']));
+
+        return [
+            'id' => $cap['id'],
+            'title' => self::text($cap['title'] ?? null),
+            'unlocks' => self::values($cap['unlocks'] ?? null),
+            'provides' => self::values($cap['provides'] ?? null),
+            'briefing' => self::text($cap['briefing'] ?? null),
+            'version' => self::text($version),
+        ] + array_filter($optional, static fn (mixed $field): bool => \is_array($field) && $field !== [])
+            + array_filter(array_intersect_key($cap, ['dev' => true]), 'is_bool');
+    }
+
+    private static function text(mixed $value): string
+    {
+        return \is_string($value) ? $value : '';
+    }
+
+    /** @return list<mixed> */
+    private static function values(mixed $value): array
+    {
+        return \is_array($value) ? array_values($value) : [];
     }
 
     /**
@@ -334,7 +343,7 @@ final class CapabilityIndex
                 continue;
             }
             $first ??= $entry;
-            $version = \is_string($entry['version'] ?? null) ? strtolower($entry['version']) : '';
+            $version = strtolower(self::text($entry['version'] ?? null));
             if ($version !== ''
                 && !str_starts_with($version, 'dev-')
                 && preg_match('/-(?:dev|alpha|beta|rc)/i', $version) !== 1) {
