@@ -18,6 +18,8 @@ use Milpa\Agent\SessionStore;
 use Milpa\AiGateway\OptionTable;
 use Milpa\AiGateway\PlanBoard;
 use Milpa\AppRuntime\Agent\LegMemory;
+use Milpa\AppRuntime\Agent\SessionStores;
+use Milpa\AppRuntime\Agent\SurfaceBroadcaster;
 use Milpa\AppRuntime\Operations\AgentOperations;
 use Milpa\Container\DIContainer;
 use Milpa\EventStore\EventStoreInterface;
@@ -78,6 +80,58 @@ final class ALegFitsInItsMemoryTest extends TestCase
 
         self::assertInstanceOf(FileEventStore::class, $leg);
         self::assertSame($leg, $again, 'the leg and the console\'s receipt — two AgentOperations — share one log');
+    }
+
+    public function testDirectPromotionsShareTheLegsReaderOnlyWithinTheirOwnHouse(): void
+    {
+        $root = $this->house();
+        $container = $this->containerOver($root);
+        $agent = new AgentOperations($container);
+        $session = $agent->sessionStore();
+        self::assertInstanceOf(SessionStore::class, $session);
+        $session->start('s', 'local');
+        $opening = $session->stream('s')[0];
+
+        $promotion = SessionStores::forPromotion($container, $root);
+        self::assertInstanceOf(SessionStore::class, $promotion);
+        self::assertSame($opening, $promotion->stream('s')[0]);
+        $promotion->setGoal('s', 'updated');
+        self::assertSame('updated', $session->load('s')?->goal);
+
+        $other = SessionStores::forPromotion($container, $this->house());
+        self::assertInstanceOf(SessionStore::class, $other);
+        self::assertNull($other->load('s'));
+        self::assertSame('updated', $agent->sessionStore()?->load('s')?->goal);
+    }
+
+    public function testTheDeclaredStoreIsKeptUnlessItsSinkNeedsABroadcastBridge(): void
+    {
+        $root = $this->house();
+        $container = $this->containerOver($root);
+        $events = new InMemoryEventStore();
+        $store = new SessionStore($events);
+        $container->registerService(SessionStore::class, $store);
+        $container->registerService(EventStoreInterface::class, $events);
+        $agent = new AgentOperations($container);
+        self::assertSame($store, $agent->sessionStore());
+        self::assertSame($events, $agent->sessionLog());
+        $store->start('s', 'injected');
+        self::assertSame('injected', SessionStores::forPromotion($container, $root)?->load('s')?->goal);
+
+        $surface = new class () implements SurfaceBroadcaster {
+            /** @var list<string> */
+            public array $topics = [];
+
+            public function broadcast(string $topic, array $data): void
+            {
+                $this->topics[] = $topic;
+            }
+        };
+        $container->registerService(SurfaceBroadcaster::class, $surface);
+        $agent->sessionStore()?->setPlan('s', 'through the bridge');
+        self::assertSame(['milpa/sessions/s'], $surface->topics);
+        self::assertSame('through the bridge', $store->load('s')?->plan);
+        self::assertFileDoesNotExist($root . '/var/agent-sessions.jsonl');
     }
 
     public function testAnotherLedgerIsAnotherLog(): void

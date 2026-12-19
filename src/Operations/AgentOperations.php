@@ -111,6 +111,7 @@ use Milpa\Agent\Todo;
 use Milpa\Agent\TodoStatus;
 use Milpa\Agent\SessionEvent;
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Agent\SessionStores;
 use Milpa\Agent\WorkSnapshot;
 use Milpa\AppRuntime\Entity\EntityContract;
 use Milpa\AppRuntime\Entity\EntityName;
@@ -145,7 +146,6 @@ use Milpa\EventStore\EventStoreInterface;
 use Milpa\AppRuntime\Agent\BroadcastingEventStore;
 use Milpa\AppRuntime\Agent\MercureBroadcaster;
 use Milpa\AppRuntime\Agent\SurfaceBroadcaster;
-use Milpa\EventStore\FileEventStore;
 use Milpa\Runtime\Kernel;
 use Milpa\AppRuntime\Agent\Skill\Skill;
 use Milpa\AppRuntime\Agent\Skill\SkillRegistry;
@@ -204,17 +204,6 @@ class AgentOperations implements CommandProvider
 
     /** Trusted host entry state; never populated from model or command arguments. */
     private ?\Milpa\AppRuntime\Agent\CallerReportTask $callerReportTask = null;
-
-    /**
-     * The session log last composed over an app's own `var/agent-sessions.jsonl`, shared by every
-     * {@see self::sessions()} of this process — the leg's seven and the console's receipt — so one leg
-     * reads its session once (greenhouse evidence/1045). One entry: another path replaces it, so a
-     * long-lived process keeps at most one log and the one stream that log last replayed; the log asks
-     * its file on every call whether it is still the one it read.
-     *
-     * @var array{0: string, 1: FileEventStore}|null
-     */
-    private static ?array $sessionLog = null;
 
     private ?RunTermination $runTermination = null;
 
@@ -5255,109 +5244,15 @@ class AgentOperations implements CommandProvider
         return $almacen === null ? null : new IntakeObserver($almacen, $sesion, $this->declaredWindow, $this->redactRoot());
     }
 
+    /** Resolve the session and its sink together, with the surface for this invocation alone. */
     protected function sessions(): ?SessionStore
     {
         if (!class_exists(SessionStore::class)) {
             return null;
         }
+        [$store, $this->sessionEvents] = SessionStores::forAgent($this->container, $this->broadcaster());
 
-        // CUANDO HAY SUPERFICIE, EL ALMACÉN LO CONSTRUIMOS NOSOTROS.
-        //
-        // `DIContainer::has()` contesta que sí tanto a lo que alguien declaró como a lo que el
-        // contenedor puede FABRICAR, y `SessionStore` es fabricable en cuanto haya un
-        // `EventStoreInterface` registrado. Preguntando primero por él, el contenedor devolvería una
-        // sesión armada por su cuenta —sin puente—, el agente seguiría escribiendo y el tablero se
-        // quedaría quieto sin que nada fallara. Lo encontró la prueba de cableado, no el diseño.
-        $superficie = $this->broadcaster();
-
-        // EL ALMACÉN DE EVENTOS SE CAPTURA AL COMPONER, y en cada rama. Es lo que permite que el
-        // veredicto de cierre apende su hecho al MISMO stream que la sesión escribe. La única rama
-        // que no puede capturarlo es la del `SessionStore` ya construido sin `EventStoreInterface`
-        // registrado: ahí el log no es alcanzable y el veredicto viaja sólo en el sobre — dicho
-        // aquí, no descubierto depurando.
-        $this->sessionEvents = null;
-
-        if ($superficie !== null && $this->container->has(EventStoreInterface::class)) {
-            $eventos = $this->container->get(EventStoreInterface::class);
-            if ($eventos instanceof EventStoreInterface) {
-                $puenteado = new BroadcastingEventStore($eventos, $superficie);
-                $this->sessionEvents = $puenteado;
-
-                return new SessionStore($puenteado);
-            }
-        }
-
-        if ($this->container->has(SessionStore::class)) {
-            $declarado = $this->container->get(SessionStore::class);
-            if ($declarado instanceof SessionStore) {
-                if ($this->container->has(EventStoreInterface::class)) {
-                    $eventos = $this->container->get(EventStoreInterface::class);
-                    if ($eventos instanceof EventStoreInterface) {
-                        $this->sessionEvents = $eventos;
-                    }
-                }
-
-                return $declarado;
-            }
-        }
-
-        if ($this->container->has(EventStoreInterface::class)) {
-            $eventos = $this->container->get(EventStoreInterface::class);
-            if ($eventos instanceof EventStoreInterface) {
-                $this->sessionEvents = $eventos;
-
-                return new SessionStore($eventos);
-            }
-        }
-
-        $kernel = $this->container->has(Kernel::class) ? $this->container->get(Kernel::class) : null;
-        if (!$kernel instanceof Kernel) {
-            return null;
-        }
-
-        $directorio = $kernel->root() . '/var';
-        if (!is_dir($directorio) && !mkdir($directorio, 0o775, true) && !is_dir($directorio)) {
-            return null;
-        }
-
-        // ONE log per process, not one per question: a leg asks for its store seven times (the outsider check, the
-        // run, the intake observer, the orchestrator, the system prompt, the ask) and the console once more for the
-        // sequence receipt, and each fresh store read the whole session again and kept its own copy — four copies
-        // of a 21 MB session alive at once was the 128 MB death of greenhouse evidence/1042. The same store
-        // remembers what it read and asks the file only for what was appended since (greenhouse evidence/1045).
-        $ruta = $directorio . '/agent-sessions.jsonl';
-        if (self::$sessionLog === null || self::$sessionLog[0] !== $ruta) {
-            self::$sessionLog = [$ruta, new FileEventStore($ruta)];
-        }
-        $archivo = $this->conPuente(self::$sessionLog[1]);
-        $this->sessionEvents = $archivo;
-
-        return new SessionStore($archivo);
-    }
-
-    /**
-     * El mismo almacén, empujando a la superficie — si hay alguien a quien empujarle.
-     *
-     * ── POR QUÉ AQUÍ Y NO EN UN «BOOT» APARTE ───────────────────────────────────────────────────
-     *
-     * Porque éste es el ÚNICO lugar donde se decide qué almacén usa una sesión. Un puente montado en
-     * otra parte tendría que adivinar cuál de los tres caminos de arriba se tomó, y el día que no
-     * coincidiera dejaría de empujar sin que nada fallara: el agente seguiría escribiendo, el tablero
-     * se quedaría quieto, y nadie tendría por qué sospechar. Es exactamente la forma del defecto que
-     * este repositorio lleva un mes cazando —lo declarado que nunca aterriza—, y aterrizarlo aquí es
-     * lo que impide que se repita.
-     *
-     * ── DOS FORMAS DE PRENDERLO, Y NINGUNA OBLIGA A INSTALAR NADA ───────────────────────────────
-     *
-     * La app puede registrar su propio {@see SurfaceBroadcaster} —cualquier transporte— o, si ya
-     * tiene un hub Mercure en el contenedor, se envuelve solo. Sin ninguno de los dos, esto devuelve
-     * el almacén intacto: una app sin tablero no paga nada, ni siquiera una dependencia.
-     */
-    private function conPuente(EventStoreInterface $eventos): EventStoreInterface
-    {
-        $superficie = $this->broadcaster();
-
-        return $superficie === null ? $eventos : new BroadcastingEventStore($eventos, $superficie);
+        return $store;
     }
 
     /**

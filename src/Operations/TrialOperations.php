@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Operations;
 
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Agent\SessionStores;
 use Milpa\AppRuntime\Agent\AppliedTrials;
 use Milpa\AppRuntime\Agent\HouseRouteObserver;
 use Milpa\AppRuntime\Agent\KeyedDeclarations;
@@ -38,8 +39,6 @@ use Milpa\Command\Effect\Reversibility;
 use Milpa\Command\Effect\Subject;
 use Milpa\Command\InvocationContext;
 use Milpa\Command\Operation;
-use Milpa\EventStore\EventStoreInterface;
-use Milpa\EventStore\FileEventStore;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Runtime\Kernel;
 use Milpa\ToolRuntime\Contracts\ToolContext;
@@ -967,7 +966,7 @@ final class TrialOperations implements CommandProvider
             return ['recorded' => false, 'record_reason' => 'no session named'];
         }
 
-        $store = $sessions ?? $this->resolveDirectSessions($root);
+        $store = $sessions ?? SessionStores::forPromotion($this->container, $root);
         if ($store === null) {
             return ['recorded' => false, 'record_reason' => 'no session store available'];
         }
@@ -984,32 +983,6 @@ final class TrialOperations implements CommandProvider
         ]);
 
         return ['recorded' => true];
-    }
-
-    /**
-     * Resolve the session store for direct promotions the same way `AgentOperations::sessions()` does,
-     * without ever registering `SessionStore` into the container (greenhouse evidence/1268, fact 4).
-     */
-    private function resolveDirectSessions(string $root): ?SessionStore
-    {
-        if (! class_exists(SessionStore::class)) {
-            return null;
-        }
-        if ($this->container->has(EventStoreInterface::class)) {
-            $events = $this->container->get(EventStoreInterface::class);
-            if ($events instanceof EventStoreInterface) {
-                return new SessionStore($events);
-            }
-        }
-        if (! class_exists(FileEventStore::class)) {
-            return null;
-        }
-        $dir = $root . '/var';
-        if (! is_dir($dir) && ! @mkdir($dir, 0o775, true) && ! is_dir($dir)) {
-            return null;
-        }
-
-        return new SessionStore(new FileEventStore($dir . '/agent-sessions.jsonl'));
     }
 
     /** Where this app lives, from its kernel — the trials directory hangs under its var/. */
