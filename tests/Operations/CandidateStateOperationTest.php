@@ -57,6 +57,39 @@ final class CandidateStateOperationTest extends TestCase
         self::assertStringContainsString('does not exist', $r['error']);
     }
 
+    public function testInvalidCoordinatesAndAcceptanceScopeNeverResolveTheStore(): void
+    {
+        $provider = new class ($this->container) extends AgentOperations {
+            public int $opens = 0;
+
+            public function sessionStore(): ?SessionStore
+            {
+                ++$this->opens;
+
+                return null;
+            }
+        };
+        $reads = [];
+        foreach ($provider->operations() as $operation) {
+            if (\in_array($operation->name, ['candidate:state', 'acceptance:evidence'], true)) {
+                $reads[$operation->name] = $operation->handler;
+            }
+        }
+        $valid = ['session' => ' s ', 'workspace' => 'w1234567890abcdef'];
+        foreach ($reads as $read) {
+            foreach ([['session' => '  '], ['session' => 1], ['workspace' => false], ['workspace' => '']] as $bad) {
+                self::assertStringContainsString('required', $read($bad + $valid)['error']);
+            }
+        }
+        foreach ([[], ['test' => true, 'screen' => []], ['test' => [], 'screen' => '']] as $scope) {
+            self::assertStringContainsString('required', $reads['acceptance:evidence']($valid + $scope)['error']);
+        }
+        self::assertSame(0, $provider->opens);
+        self::assertStringContainsString('does not exist', $reads['candidate:state']($valid)['error']);
+        self::assertStringContainsString('does not exist', $reads['acceptance:evidence']($valid + ['test' => [], 'screen' => []])['error']);
+        self::assertSame(2, $provider->opens);
+    }
+
     public function testTheOperationUsesTheSdkWithoutAppendingAnEvent(): void
     {
         $this->sessions->start('s1', 'read the candidate');

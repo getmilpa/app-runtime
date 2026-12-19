@@ -1,6 +1,15 @@
 # Changelog
 
 
+## [0.243.0](https://github.com/getmilpa/app-runtime/compare/v0.242.10...v0.243.0) (2026-12-19)
+
+### Features
+
+* Preserve projected replay when a broadcaster wraps the event store. Stores without native projection can still supply a projected view.
+* Return an indeterminate judgment with `corrupt_event_evidence` when session evidence cannot be decoded. Leave the damaged ledger untouched.
+* Read original and versioned session records. New records still use the original format by default.
+* When present, the supported minimum versions are `milpa/event-store` 0.6, `milpa/agent` 0.55, `milpa/agent-workspace` 0.97 and `milpa/admin` 0.39.
+
 ## [0.242.10](https://github.com/getmilpa/app-runtime/compare/v0.242.9...v0.242.10) (2026-12-19)
 
 ### Bug Fixes

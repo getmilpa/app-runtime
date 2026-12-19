@@ -25,22 +25,23 @@
         "nyholm/psr7": "^1.8"
     },
     "conflict": {
-        "milpa/agent": "<0.53",
-        "milpa/agent-workspace": "<0.92",
+        "milpa/admin": "<0.39",
+        "milpa/agent": "<0.55",
+        "milpa/agent-workspace": "<0.97",
         "milpa/auth": "<0.11",
         "milpa/command": "<0.25",
         "milpa/devtools": "<0.44.1",
-        "milpa/event-store": "<0.4",
+        "milpa/event-store": "<0.6",
         "milpa/ai-gateway": "<0.42.0"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.75",
-        "milpa/agent": ">=0.53.7 <1.0",
+        "milpa/agent": ">=0.55 <1.0",
         "milpa/ai-gateway": ">=0.42 <1.0",
         "milpa/auth": ">=0.11 <1.0",
         "milpa/data": ">=0.2.2 <1.0",
         "milpa/devtools": ">=0.44.1 <1.0",
-        "milpa/event-store": ">=0.4 <1.0",
+        "milpa/event-store": ">=0.6 <1.0",
         "milpa/events": ">=0.4 <1.0",
         "milpa/mcp-server": ">=0.7 <1.0",
         "milpa/mercure": "*",

@@ -217,6 +217,78 @@ final class BroadcastingEventStoreTest extends TestCase
         );
     }
 
+    public function testTheBridgeUsesTheNativeProjectionForSingleAndBulkReads(): void
+    {
+        foreach (['focus', null] as $id) {
+            $inner = $this->createMockForIntersectionOfInterfaces([
+                \Milpa\EventStore\EventStoreInterface::class,
+                \Milpa\EventStore\ProjectedReplayInterface::class,
+            ]);
+            $expected = ['focus' => [new Event('focus', 'large', [], 7)]];
+            $inner->expects(self::once())->method('replayWithoutPayload')->with('large', $id)->willReturn($expected);
+            $inner->expects(self::never())->method('replay');
+            $inner->expects(self::never())->method('replayAll');
+            $inner->expects(self::never())->method('append');
+            $spy = new BroadcasterEspia();
+            $bridge = new BroadcastingEventStore($inner, $spy);
+            self::assertSame($expected, $bridge->replayWithoutPayload('large', $id));
+            self::assertSame([], $spy->payloads);
+        }
+    }
+
+    public function testProjectionWithoutNativeSupportPreservesOrderTimeAndOriginalEvidence(): void
+    {
+        $inner = new InMemoryEventStore();
+        $spy = new BroadcasterEspia();
+        $bridge = new BroadcastingEventStore($inner, $spy);
+        $first = new Event('focus', 'large', ['raw' => 'original'], 1, null);
+        $next = new Event('focus', 'small', ['raw' => 'still here'], 1);
+        $other = new Event('other', 'large', ['raw' => 'second stream'], 2);
+        foreach ([$first, $next, $other] as $event) {
+            $inner->append($event);
+        }
+
+        self::assertSame([], $bridge->replayWithoutPayload('large', 'missing'));
+        $one = $bridge->replayWithoutPayload('large', 'focus');
+        self::assertSame(['focus'], array_keys($one));
+        self::assertEquals(new Event('focus', 'large', [], 1, null), $one['focus'][0]);
+        self::assertSame($next, $one['focus'][1]);
+        $all = $bridge->replayWithoutPayload('large');
+        self::assertSame(['focus', 'other'], array_keys($all));
+        self::assertEquals($one['focus'], $all['focus']);
+        self::assertSame($other->recordedAt, $all['other'][0]->recordedAt);
+        self::assertSame([], $all['other'][0]->payload);
+        self::assertSame([$first, $next], $bridge->replay('focus'));
+        self::assertSame(['focus' => [$first, $next], 'other' => [$other]], $bridge->replayAll());
+        self::assertSame([], $spy->topics);
+    }
+
+    public function testSessionReadsUseTheProjectionButFullEvidenceRemainsAvailable(): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'bridge-');
+        try {
+            $store = \Milpa\Agent\SessionFile::open($file, writeV2: true);
+            $session = new SessionStore($store);
+            $session->start('one', 'read');
+            $id = SessionStore::PREFIX . 'one';
+            $input = ['messages' => [str_repeat('a', 1024)]];
+            $store->append(new Event($id, 'session.model_called', $input, 2));
+            $store->append(new Event($id, 'session.model_called', $input, 3));
+            $bytes = file_get_contents($file);
+            self::assertStringContainsString('"mode":"delta"', $bytes);
+            $spy = new BroadcasterEspia();
+            $bridge = new BroadcastingEventStore($store, $spy);
+            $reader = new SessionStore($bridge);
+            self::assertSame('read', $reader->load('one')->goal);
+            self::assertSame([], $bridge->replayWithoutPayload('session.model_called', $id)[$id][2]->payload);
+            self::assertSame($input, $reader->stream('one')[2]->payload);
+            self::assertSame([], $spy->payloads);
+            self::assertSame($bytes, file_get_contents($file));
+        } finally {
+            unlink($file);
+        }
+    }
+
     /** Un hub que no sabe publicar se rechaza al construir, no la primera vez que alguien mira. */
     public function testAHubThatCannotPublishIsRefusedUpFront(): void
     {

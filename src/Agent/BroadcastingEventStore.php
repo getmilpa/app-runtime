@@ -19,6 +19,7 @@ use Milpa\Agent\SessionStore;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\EventStoreInterface;
 use Milpa\EventStore\FirstEventInterface;
+use Milpa\EventStore\ProjectedReplayInterface;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -61,7 +62,7 @@ use Psr\Log\NullLogger;
  * Y los eventos que el proyector traduce a `null` tampoco: ese `null` es la afirmación de que ese
  * hecho no cambia lo que se ve, no un descarte por descuido.
  */
-final readonly class BroadcastingEventStore implements EventStoreInterface, FirstEventInterface
+final readonly class BroadcastingEventStore implements EventStoreInterface, FirstEventInterface, ProjectedReplayInterface
 {
     public const TOPIC_PREFIX = 'milpa/sessions/';
 
@@ -134,6 +135,30 @@ final readonly class BroadcastingEventStore implements EventStoreInterface, Firs
     public function replayAll(): array
     {
         return $this->inner->replayAll();
+    }
+
+    /**
+     * Let a capable store omit payloads during replay. For other stores, preserve the stream
+     * selection, tie order and recorded times and replace only the requested type in the copy.
+     * Reading this projection never triggers a broadcast or changes the full replay.
+     *
+     * @return array<string, list<Event>>
+     */
+    public function replayWithoutPayload(string $type, ?string $streamId = null): array
+    {
+        if ($this->inner instanceof ProjectedReplayInterface) {
+            return $this->inner->replayWithoutPayload($type, $streamId);
+        }
+        $streams = $streamId === null ? $this->inner->replayAll() : [$streamId => $this->inner->replay($streamId)];
+        if ($streamId !== null && $streams[$streamId] === []) {
+            return [];
+        }
+
+        $project = static fn (Event $event): Event => $event->type === $type
+            ? new Event($event->streamId, $event->type, [], $event->seq, $event->recordedAt)
+            : $event;
+
+        return array_map(static fn (array $events): array => array_map($project, $events), $streams);
     }
 
     /**
