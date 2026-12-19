@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.242.7](https://github.com/getmilpa/app-runtime/compare/v0.242.6...v0.242.7) (2026-12-18)
+
+### Bug Fixes
+
+* Open file-backed sessions through the agent's read policy when available. Direct promotion and agent operations share the validated reader for the same application root. Registered stores and per-invocation broadcasts keep their existing behavior.
+* Keep signed answers within the existing memory limit on long, repetitive session histories. Earlier agent packages still use the original file reader.
+
 ## [0.242.6](https://github.com/getmilpa/app-runtime/compare/v0.242.5...v0.242.6) (2026-12-18)
 
 ### Bug Fixes
