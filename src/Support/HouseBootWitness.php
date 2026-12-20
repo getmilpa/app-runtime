@@ -53,6 +53,10 @@ final class HouseBootWitness implements BootWitnessInterface
     /** Every staged require, including the second partition of a batch, uses these restrictions. */
     public const COMPOSER_FLAGS = ' --no-plugins --no-scripts --no-interaction';
 
+    /** The same files are staged, snapshotted and restored on a rejected boot. */
+    private const MANIFESTS = ['composer.json', 'composer.lock'];
+    private const COMPOSER_PATHS = [...self::MANIFESTS, 'vendor/'];
+
     private readonly string $root;
 
     private readonly ?string $unconfinedAccepted;
@@ -261,12 +265,10 @@ final class HouseBootWitness implements BootWitnessInterface
             return ['refused' => null, 'said' => [], 'code' => $code, 'output' => $out];
         }
         $command .= self::COMPOSER_FLAGS;
-        $files = ['composer.json', 'composer.lock'];
-        $paths = [...$files, 'vendor/'];
         // A PROCESS THAT SAYS IT IS A TRIAL AND IS NOT ONE (decisions/0631): nothing runs, whatever was accepted.
         if (TrialRunner::trialClaim() === false) {
             return ['refused' => TrialRunner::FALSE_CLAIM . '. Nothing was written; the house is as it was.',
-                'said' => ['unwritten' => $paths, 'boot_room' => BootProbe::FALSE_ROOM], 'code' => 1, 'output' => []];
+                'said' => ['unwritten' => self::COMPOSER_PATHS, 'boot_room' => BootProbe::FALSE_ROOM], 'code' => 1, 'output' => []];
         }
 
         // ASKED BEFORE COMPOSER RUNS: a boot that will not be run unconfined makes the install pointless, and the
@@ -274,7 +276,7 @@ final class HouseBootWitness implements BootWitnessInterface
         $recorded = [];
         if ($this->probeBefore && !$this->probe->canConfine()) {
             if ($this->unconfinedAccepted === null) {
-                return $this->refusedUnconfined($paths, 0, []);
+                return $this->refusedUnconfined(self::COMPOSER_PATHS, 0, []);
             }
             // THE ACCEPTANCE STAYS IN THE RECORD next to the UNCONFINED (0627, Rod's answer 1; C11 review of 0627, L-D),
             // written BEFORE anything runs unconfined: a boot that cannot be recorded is not run.
@@ -282,7 +284,7 @@ final class HouseBootWitness implements BootWitnessInterface
                 return [
                     'refused' => 'The acceptance of an unconfined boot could not be recorded in ' . self::JOURNAL . ', so that boot is not run '
                         . '(decisions/0627). Nothing was written; the house is as it was.',
-                    'said' => ['unwritten' => $paths, 'unconfined_accepted' => $this->unconfinedAccepted],
+                    'said' => ['unwritten' => self::COMPOSER_PATHS, 'unconfined_accepted' => $this->unconfinedAccepted],
                     'code' => 1,
                     'output' => [],
                 ];
@@ -295,7 +297,7 @@ final class HouseBootWitness implements BootWitnessInterface
         } catch (\RuntimeException $e) {
             return [
                 'refused' => 'The house as it would be could not be staged to boot it: ' . $e->getMessage() . '. Nothing was written.',
-                'said' => ['unwritten' => $paths, 'house_boots' => $this->probe->whyNot($this->root) === null, 'reason' => $e->getMessage()],
+                'said' => ['unwritten' => self::COMPOSER_PATHS, 'house_boots' => $this->probe->whyNot($this->root) === null, 'reason' => $e->getMessage()],
                 'code' => 1,
                 'output' => [],
             ];
@@ -304,7 +306,7 @@ final class HouseBootWitness implements BootWitnessInterface
             $urls = self::pathRepositoriesMadeAbsolute($this->root, $stage->path);
             [$code, $out] = $run($command, $stage->path);
             if ($code !== 0) {
-                return ['refused' => null, 'said' => ['unwritten' => $paths], 'code' => $code, 'output' => $out];
+                return ['refused' => null, 'said' => ['unwritten' => self::COMPOSER_PATHS], 'code' => $code, 'output' => $out];
             }
 
             $why = null;
@@ -314,20 +316,20 @@ final class HouseBootWitness implements BootWitnessInterface
                 $check = $this->probe->checkTree($stage->path, $this->root);
                 if (!$check['confined'] && $this->unconfinedAccepted === null) {
                     // The machine lost its namespace between the two asks: still not run unconfined unaccepted.
-                    return $this->refusedUnconfined($paths, $code, $out);
+                    return $this->refusedUnconfined(self::COMPOSER_PATHS, $code, $out);
                 }
                 $why = $check['why'];
                 $room = ['boot_room' => $check['room']]
                     + ($check['confined'] ? [] : ['unconfined_accepted' => $this->unconfinedAccepted] + $recorded)
                     + $room;
             }
-            $refusal = $this->refuseBrokenCandidate($paths, $why, $recovery, $room);
+            $refusal = $this->refuseBrokenCandidate(self::COMPOSER_PATHS, $why, $recovery, $room);
             if ($refusal !== null) {
                 return $refusal + ['code' => $code, 'output' => $out];
             }
 
-            $before = $this->snapshot($files);
-            $landedBy = $this->swapIn($stage, $files, $urls);
+            $before = $this->snapshot(self::MANIFESTS);
+            $landedBy = $this->swapIn($stage, self::MANIFESTS, $urls);
             if ($landedBy === null) {
                 [$code, $out] = $run($command, $this->root);
                 $landedBy = 'rerun';
@@ -335,28 +337,9 @@ final class HouseBootWitness implements BootWitnessInterface
                     return ['refused' => null, 'said' => ['landed_by' => $landedBy] + $room, 'code' => $code, 'output' => $out];
                 }
             }
-            CompiledCode::forget($this->root, ['vendor/autoload.php', ...self::composerMaps($this->root)]);
 
-            try {
-                $after = $this->probe->whyNot($this->root) ?? $afterBoot?->__invoke();
-            } catch (\Throwable) {
-                $after = 'The dependent change could not be verified.';
-            }
-            if ($after === null) {
-                return ['refused' => null, 'said' => ['house_boots' => true, 'landed_by' => $landedBy] + $room, 'code' => $code, 'output' => $out];
-            }
-            if ($recovery && $why !== null) {
-                return ['refused' => null, 'said' => ['house_boots' => false, 'still_broken' => $after, 'landed_by' => $landedBy] + $room, 'code' => $code, 'output' => $out];
-            }
-            $this->putBack($stage, $before);
-            CompiledCode::forget($this->root, ['vendor/autoload.php', ...self::composerMaps($this->root)]);
-
-            return [
-                'refused' => 'The house did not boot after this change was written: ' . rtrim($after, '.') . '. It was put back to what it held.',
-                'said' => ['rolled_back' => $paths, 'house_boots' => $this->probe->whyNot($this->root) === null, 'reason' => $after] + $room,
-                'code' => $code,
-                'output' => $out,
-            ];
+            return $this->verifyInstallation($stage, $before, $landedBy, $room, $recovery && $why !== null, $afterBoot)
+                + ['code' => $code, 'output' => $out];
         } finally {
             // NEVER THE ONLY vendor/ THE HOUSE HAS (evidence/1061). If a swap left the house without one, the previous
             // one goes back before the stage is removed — and a stage still holding it is kept, not deleted.
@@ -368,6 +351,45 @@ final class HouseBootWitness implements BootWitnessInterface
                 $stage->remove();
             }
         }
+    }
+
+    /**
+     * Check the installed code while the previous vendor and manifests are still available for rollback.
+     *
+     * @param array<string, ?string>   $before
+     * @param array<string, mixed>     $room
+     * @param null|\Closure(): ?string $afterBoot
+     *
+     * @return array{refused: ?string, said: array<string, mixed>}
+     */
+    private function verifyInstallation(
+        BootCandidate $stage,
+        array $before,
+        string $landedBy,
+        array $room,
+        bool $recovering,
+        ?\Closure $afterBoot,
+    ): array {
+        $this->forgetAutoloader();
+
+        try {
+            $after = $this->probe->whyNot($this->root) ?? $afterBoot?->__invoke();
+        } catch (\Throwable) {
+            $after = 'The dependent change could not be verified.';
+        }
+        if ($after === null) {
+            return ['refused' => null, 'said' => ['house_boots' => true, 'landed_by' => $landedBy] + $room];
+        }
+        if ($recovering) {
+            return ['refused' => null, 'said' => ['house_boots' => false, 'still_broken' => $after, 'landed_by' => $landedBy] + $room];
+        }
+        $this->putBack($stage, $before);
+        $this->forgetAutoloader();
+
+        return [
+            'refused' => 'The house did not boot after this change was written: ' . rtrim($after, '.') . '. It was put back to what it held.',
+            'said' => ['rolled_back' => self::COMPOSER_PATHS, 'house_boots' => $this->probe->whyNot($this->root) === null, 'reason' => $after] + $room,
+        ];
     }
 
     /**
@@ -628,18 +650,15 @@ final class HouseBootWitness implements BootWitnessInterface
         return CapabilityComposerManifest::composerContentHash(\is_array($content) ? $content : []);
     }
 
-    /**
-     * The autoloader's own maps under `vendor/composer/` — the files OPcache must forget after a swap.
-     *
-     * @return list<string>
-     */
-    private static function composerMaps(string $root): array
+    /** Forget the autoloader and its current maps after installation or restoration. */
+    private function forgetAutoloader(): void
     {
-        $maps = [];
-        foreach (glob($root . '/vendor/composer/*.php') ?: [] as $file) {
-            $maps[] = 'vendor/composer/' . basename($file);
-        }
-
-        return $maps;
+        CompiledCode::forget($this->root, [
+            'vendor/autoload.php',
+            ...array_map(
+                static fn (string $file): string => 'vendor/composer/' . basename($file),
+                glob($this->root . '/vendor/composer/*.php') ?: [],
+            ),
+        ]);
     }
 }
