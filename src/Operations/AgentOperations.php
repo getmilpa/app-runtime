@@ -467,18 +467,7 @@ class AgentOperations implements CommandProvider
                 description: 'Where this app stands and what to do next: what it is, the capabilities it can switch on and for what, the routes it exposes, and the next real steps — the house saying its own state',
                 handler: fn (array $input): array => $this->houseStart(),
                 inputSchema: ['type' => 'object', 'properties' => [], 'required' => []],
-                outputSchema: [
-                    'type' => 'object',
-                    'properties' => [
-                        'ok' => ['type' => 'boolean'],
-                        'app' => ['type' => 'object', 'description' => 'name, root and the foundation verdict'],
-                        'capabilities' => ['type' => 'object', 'description' => 'installed ids, and every available one with the command that switches it on'],
-                        'routes' => ['type' => 'object', 'description' => 'count and paths, as routes:list folds them'],
-                        'next' => ['type' => 'array', 'items' => ['type' => 'object'], 'description' => 'the next real steps, in order: each {step, command, why} — every command is one this app offers today'],
-                        'error' => ['type' => 'string'],
-                    ],
-                    'required' => ['ok'],
-                ],
+                outputSchema: HouseStart::OUTPUT,
                 effects: EffectProfile::readOnly(),
                 // NOT over http: the answer carries the app's filesystem root, and a route the ops surface
                 // publishes under `expose: ['*']` answers without a principal — the same reason house:context
@@ -1371,89 +1360,9 @@ class AgentOperations implements CommandProvider
         // THE SAME ANSWER `capabilities` GIVES: the derived registry index on top of the offline floor —
         // two doors reading the state through two different sources would disagree the day the index exists.
         $state = Capabilities::state($vendor, CapabilityIndex::read());
-        // 🚨 ONE VOCABULARY FOR BOTH LISTS. `installed` named a capability by `id` while `available`
-        // named it by `package`, so after running the step this screen recommends — `capabilities:enable
-        // milpa/admin` — the reader looked for `milpa/admin` in the answer and found a bare `admin` in a
-        // different list, with no way to confirm the two are the same thing. `state()` carries BOTH
-        // names on every entry; this projection dropped one of each (greenhouse decisions/0307).
-        //
-        // Two scalars per row, so the renderer still tables it — the property that halved this screen.
-        $installed = array_map(static fn (array $c): array => [
-            'capability' => (string) $c['id'],
-            'package' => (string) $c['package'],
-        ], $state['installed']);
-        // 🚨 THREE SCALARS PER ROW, AND `unlocks` IS NOT ONE OF THEM — measured at 70 lines → 35.
-        //
-        // `PlainTextCliRenderer::tabla()` gives up and falls back to key/value pairs the moment a cell
-        // is non-scalar, so this one array made the nine capabilities render as 45 of the first
-        // screen's 70 lines. And `unlocks` was empty for all nine on the fresh run anyway — it cannot
-        // be known without the network, so the screen the «Start here» sign points at printed a
-        // labelled blank nine times.
-        //
-        // Dropped rather than flattened: `implode()` would make a `list<string>` lossy to satisfy one
-        // text renderer's heuristic, and this payload is read raw over MCP. The data is not lost —
-        // `coa capabilities` owns the full catalogue and carries `unlocks`, `version`, `ports`,
-        // `source` and `complete` besides. This operation was duplicating it minus the version and
-        // plus an empty column (greenhouse decisions/0305).
-        $available = array_map(static fn (array $c): array => [
-            'package' => (string) $c['package'],
-            'title' => (string) $c['title'],
-            'command' => (string) $c['command'],
-        ], $state['available']);
-        $availablePackages = array_column($available, 'package');
-        $offered = array_map(static fn (Operation $op): string => $op->name, Operations::all($kernel, $root));
+        $offered = array_column(Operations::all($kernel, $root), 'name', 'name');
         $routes = Routes::table($kernel);
         $foundation = Foundation::answer($root);
-
-        $next = [];
-        // A HOUSE THAT HAS NEVER LOOKED CANNOT PROPOSE WHAT IT HAS NOT SEEN.
-        //
-        // The floor knows six packages by name and the panel is not one of them, so on a bare house
-        // every step below is chosen from a catalogue that is missing most of the world — including
-        // the capability a person is most likely to want. Growing it comes first, and it is exactly
-        // the step nobody was told to run (greenhouse decisions/0241).
-        if ($state['complete'] === false && \in_array('capabilities:refresh', $offered, true)) {
-            $next[] = ['step' => 'see what exists', 'command' => (string) ($state['grow'] ?? Capabilities::cli() . 'capabilities:refresh'), 'why' => 'this catalogue is the offline floor — the packages this runtime knows by name, without reaching the network. Deriving the registry index is what puts everything else the family publishes on the list below'];
-        }
-        // THE PANEL COMES FIRST, because it is where a human meets this house (greenhouse
-        // decisions/0241, station 2 of the ideal path). This step used to be unreachable in a newborn
-        // house for a reason that had nothing to do with it: `milpa/admin` was not on the offline
-        // floor, so the condition below was false until somebody ran a refresh nothing had told them
-        // they needed. The floor knows the panel now (decisions/0247), so the first minute proposes
-        // it — which is what this branch always meant to do.
-        if (\in_array('milpa/admin', $availablePackages, true) && \in_array('capabilities:enable', $offered, true)) {
-            $next[] = ['step' => 'open the panel', 'command' => Capabilities::enableCommand() . 'milpa/admin --sign', 'why' => 'the admin panel: where a human equips the house, sees its routes and plugins, and gives the agent a place to work — served in the browser, no build step. `--sign` authorizes this exact call with your key; swap it for `--dry-run` to see what it would do without doing it'];
-        }
-        if (\in_array('milpa/devtools', $availablePackages, true) && \in_array('capabilities:enable', $offered, true)) {
-            $next[] = ['step' => 'switch on the generators', 'command' => Capabilities::enableCommand() . 'milpa/devtools --sign', 'why' => 'make, validate and doctor: scaffold plugins, entities, controllers and tools, and let the house check them'];
-        }
-        $recipes = array_map(static fn (string $f): string => basename($f, '.json'), glob($root . '/recipes/*.json') ?: []);
-        // A RECIPE RUNS THROUGH THE GOVERNED RUNTIME — the session store (milpa/agent) that records its pauses.
-        // The gate itself is milpa/tool-runtime's (greenhouse decisions/0225): no model gateway is needed for a
-        // door a human opens. Without the store `recipe:apply` refuses (evidence/0562), so the house names it first.
-        $governed = ['milpa/agent'];
-        $missingForRecipes = array_values(array_intersect($governed, $availablePackages));
-        if ($recipes !== [] && \in_array('recipe:apply', $offered, true) && $missingForRecipes !== [] && \in_array('capabilities:enable', $offered, true)) {
-            foreach ($missingForRecipes as $package) {
-                $next[] = ['step' => 'switch on the governed runtime', 'command' => Capabilities::enableCommand() . $package . ' --sign', 'why' => 'sessions that pause and are recorded: recipe:apply and sequence:run run through them'];
-            }
-            // 🚨 THE FOUNDATION TERM THE SIBLING BRANCH BELOW ALREADY HAD. Without it this rung
-            // survived the act it proposes: a founded house went on being told to found itself, and on
-            // three of the four verdicts the command it printed could not run at all — `RecipeExpander`
-            // refuses with «recipe 'notes' cannot proceed: foundation frontier is …» when the founded
-            // domain is not the recipe's, and on `invalid`/`indeterminate` too. The last rung of the
-            // ladder was the one that never resolved (greenhouse decisions/0305).
-        } elseif ($recipes !== [] && \in_array('recipe:apply', $offered, true) && ($foundation['verdict'] ?? '') === 'unfounded') {
-            $next[] = ['step' => 'become a domain', 'command' => Capabilities::cli() . 'recipe:apply --recipe=' . $recipes[0], 'why' => 'a recipe originates governed work: the foundation, the capabilities it needs and the scaffolds, each through the gate — it pauses for your consent; answer with agent:answer and call it again'];
-        } elseif (($foundation['verdict'] ?? '') === 'unfounded' && \in_array('foundation:found', $offered, true)) {
-            $next[] = ['step' => 'found the house', 'command' => Capabilities::cli() . 'foundation:found', 'why' => 'until a domain and an objective are declared, the agent can only read'];
-        }
-        if (\in_array('milpa/auth', $availablePackages, true) && \in_array('capabilities:enable', $offered, true)) {
-            $next[] = ['step' => 'put a door on it', 'command' => Capabilities::enableCommand() . 'milpa/auth --sign', 'why' => 'identity: a passkey session becomes the principal of every operation over HTTP'];
-        }
-        if (\in_array('serve', $offered, true)) {
-            $next[] = ['step' => 'see it', 'command' => Capabilities::cli() . 'serve', 'why' => 'the development server, and the URL to open'];
-        }
 
         return [
             'ok' => true,
@@ -1477,9 +1386,9 @@ class AgentOperations implements CommandProvider
                 // than empty, which is the rule this screen already learned from nine blank `unlocks`.
                 ...(\is_string($says = self::foundationSentence($foundation)) ? ['foundation_says' => $says] : []),
             ],
-            'capabilities' => ['installed' => $installed, 'available' => $available],
+            'capabilities' => HouseStart::capabilities($state),
             'routes' => ['count' => \count($routes), 'paths' => array_values(array_unique(array_column($routes, 'path')))],
-            'next' => $next,
+            'next' => HouseStart::next($state, $offered, $root, ($foundation['verdict'] ?? '') === 'unfounded'),
         ];
     }
 

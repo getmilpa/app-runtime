@@ -139,12 +139,28 @@ final class TheAnswerSaysWhatItCouldNotKnowTest extends TestCase
      */
     public function testInstalledAndAvailableSpeakOneVocabulary(): void
     {
-        $source = (string) file_get_contents(\dirname(__DIR__, 2) . '/src/Operations/AgentOperations.php');
+        $dir = sys_get_temp_dir() . '/milpa-vocabulary-' . bin2hex(random_bytes(4));
+        $vendor = $dir . '/vendor';
+        mkdir($vendor . '/composer', 0o700, true);
+        $manifest = $vendor . '/composer/installed.json';
+        try {
+            $package = ['name' => 'milpa/admin', 'extra' => ['milpa' => ['capability' => ['id' => 'admin', 'title' => 'Admin']]]];
+            file_put_contents($manifest, json_encode(['packages' => [$package]], \JSON_THROW_ON_ERROR));
+            $lists = $this->booted()->houseStart($vendor)['capabilities'];
 
-        self::assertStringContainsString("'capability' => (string) \$c['id'],", $source);
-        self::assertStringContainsString("'package' => (string) \$c['package'],", $source);
-        // Two scalars per row, so the renderer still tables it — the property that halved this screen.
-        self::assertStringNotContainsString("static fn (array \$c): string => (string) \$c['id']", $source);
+            self::assertSame(['admin'], array_column($lists['installed'], 'capability'));
+            self::assertSame(['milpa/admin'], array_column($lists['installed'], 'package'));
+            self::assertNotContains('milpa/admin', array_column($lists['available'], 'package'));
+            self::assertContains('milpa/devtools', array_column($lists['available'], 'package'));
+            foreach (array_merge($lists['installed'], $lists['available']) as $row) {
+                self::assertSame($row, array_filter($row, 'is_scalar'));
+            }
+        } finally {
+            unlink($manifest);
+            rmdir($vendor . '/composer');
+            rmdir($vendor);
+            rmdir($dir);
+        }
     }
 
     /** A booted house, so the manifest guard is reached — the kernel guard runs before it. */
