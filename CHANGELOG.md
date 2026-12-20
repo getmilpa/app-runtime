@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.244.1](https://github.com/getmilpa/app-runtime/compare/v0.244.0...v0.244.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **app-runtime:** refuse invalid secret overlays before replacing credentials ([#932](https://github.com/getmilpa/app-runtime/issues/932)) ([6f1c76a](https://github.com/getmilpa/app-runtime/commit/6f1c76acf5dd4aff7593020a76e540426689c138))
+
 ## [0.244.0](https://github.com/getmilpa/app-runtime/compare/v0.243.1...v0.244.0) (2026-12-19)
 
 ### Features
