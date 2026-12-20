@@ -37,11 +37,15 @@ final class SecretFiles
     /** Ephemeral signed-authorization directories excluded from copies and freshness checks. */
     public const EPHEMERAL_DIRS = CoreSecretFiles::EPHEMERAL_DIRS;
 
-    /** House-runtime-specific append-only books withheld from trial copies so promotions never clobber them. */
+    /** The panel owns this whole directory, including lock files and pending journal replacements. */
+    private const ADMIN_WIRE = 'storage/admin-wire';
+
+    /** Runtime books and panel state excluded even by copiers that take the exclusion list up front. */
     private const EXTRA_PROTECTED = [
         StandingLedger::PATH,
         StandingLedger::PATH . StandingLedger::HEAD,
         ProposalStore::RELATIVE_PATH,
+        self::ADMIN_WIRE,
     ];
 
     /**
@@ -57,7 +61,15 @@ final class SecretFiles
      */
     public static function withheldFromCopy(string $relative): bool
     {
-        return CoreSecretFiles::withheldFromCopy($relative, self::EXTRA_PROTECTED);
+        return self::isAdminWire($relative) || CoreSecretFiles::withheldFromCopy($relative, self::EXTRA_PROTECTED);
+    }
+
+    /** Match complete house-relative path segments even on a case-insensitive filesystem. */
+    public static function isAdminWire(string $relative): bool
+    {
+        $segments = array_diff(explode('/', str_replace('\\', '/', $relative)), ['', '.']);
+
+        return str_starts_with(strtolower(implode('/', $segments)) . '/', self::ADMIN_WIRE . '/');
     }
 
     /**
@@ -98,7 +110,9 @@ final class SecretFiles
      */
     public static function existingUnder(string $root): array
     {
-        return CoreSecretFiles::existingUnder($root);
+        // Core already discovers the signing key as a secret. Mask the replay journal by its
+        // absolute name as well, since a confined process can still see the read-only house.
+        return CoreSecretFiles::existingUnder($root, [self::ADMIN_WIRE . '/nonces.json']);
     }
 
     /**
