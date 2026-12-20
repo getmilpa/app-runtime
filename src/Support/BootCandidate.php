@@ -14,7 +14,9 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Support;
 
+use Milpa\AppRuntime\Config\SecretDocument;
 use Milpa\AppRuntime\Config\SecretFiles;
+use Milpa\AppRuntime\Config\SecretOverlay;
 
 /**
  * The house as it WOULD be after a change, built beside it — so the change can be booted before it lands.
@@ -31,8 +33,9 @@ use Milpa\AppRuntime\Config\SecretFiles;
  *
  * A copy of the house's tree under `var/boot-candidates/<id>/`, with the change applied, minus what a
  * boot never reads and what is too heavy or too private to copy: `var/` (state; an empty one is made, as a
- * trial's), `.git/`, `node_modules/`, every file that holds a secret ({@see SecretFiles}: LINKED, never copied: a secret does
- * not get a second file), and the bearer stores and books of who may do what, which a boot never reads
+ * trial's), `.git/`, `node_modules/` and every file that holds a secret. Omit the private JSON overlay
+ * and its temporary files entirely. Other secrets are linked for the trial mask. Bearer stores and
+ * books of who may do what are also omitted
  * ({@see SecretFiles::withheldFromCopy}: LEFT OUT, never linked — a book is written, and a write through a link
  * would land in the live house; greenhouse decisions/0625).
  *
@@ -125,7 +128,7 @@ final class BootCandidate
     }
 
     /**
-     * Copies the house tree and links secrets into a fresh candidate directory before running `$populate`.
+     * Build both kinds of candidate without an overlay link that a healthy boot must reject.
      *
      * @param \Closure(self): void $populate
      */
@@ -139,7 +142,9 @@ final class BootCandidate
         try {
             self::copyTree($root, $path, true);
             foreach (SecretFiles::under($root) as $secret) {
-                if (is_file($root . '/' . $secret)) {
+                if (!str_ends_with('/' . strtolower($secret), SecretOverlay::RUTA)
+                    && !str_starts_with(basename($secret), SecretDocument::STAGE_PREFIX)
+                    && is_file($root . '/' . $secret)) {
                     if (!is_dir(\dirname($path . '/' . $secret))) {
                         mkdir(\dirname($path . '/' . $secret), 0o777, true);
                     }

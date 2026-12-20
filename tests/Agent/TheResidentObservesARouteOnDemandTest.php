@@ -427,14 +427,20 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         self::assertStringContainsString('|{"title":"hola","draft":"0"}|application/x-www-form-urlencoded', (string) ($seen['excerpt'] ?? ''), (string) json_encode($seen));
     }
 
-    /** The copy links the house's secrets and vendor/: a request that writes runs where only the copy can be written. */
+    /** Even an unrelated alias to the live overlay must be protected by the confinement. */
     public function testAWriteThroughALinkOfTheCopyNeverReachesTheLiveHouse(): void
     {
         mkdir($this->root . '/.milpa');
         file_put_contents($this->root . '/.milpa/secrets.json', '{"agent":{"apiKey":"sk-live-0123456789"}}');
         $this->trial('w6');
 
-        $seen = $this->observe(['path' => '/blog/escape', 'workspace' => 'w6', 'method' => 'POST']);
+        $alias = $this->root . '/overlay-alias';
+        symlink($this->root . '/.milpa/secrets.json', $alias);
+        try {
+            $seen = $this->observe(['path' => '/blog/escape', 'workspace' => 'w6', 'method' => 'POST']);
+        } finally {
+            unlink($alias);
+        }
 
         self::assertSame(409, $seen['observed'][0]['status'] ?? null, (string) json_encode($seen));
         self::assertSame('{"agent":{"apiKey":"sk-live-0123456789"}}', file_get_contents($this->root . '/.milpa/secrets.json'));
@@ -442,7 +448,7 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
 
     /**
      * A confined `route:observe` runs the copy's controllers — code a session may have written. One that reads the
-     * envelope, through the copy's link and at the house, reads nothing of it: the confinement masks every secret
+     * envelope, in the copy and at the house, reads nothing of it: the confinement masks every secret
      * file, and still answers the route (greenhouse evidence/1161, the fix of the C table's confined-read gap).
      */
     public function testAControllerObservedInATrialCannotReadTheEnvelope(): void
@@ -485,6 +491,7 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         $ops = (new TrialOperations(new DIContainer(), null, $this->root, $observer))->operations();
         $op = array_values(array_filter($ops, static fn (Operation $o): bool => $o->name === 'route:observe'))[0];
 
+        self::assertIsCallable($op->handler);
         $seen = ($op->handler)(['path' => '/blog', 'workspace' => 'w8']);
         $house = ($op->handler)(['path' => '/blog']);
 
@@ -499,6 +506,7 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         $ops = (new TrialOperations(new DIContainer(), null, $this->root, new HouseRouteObserver(bwrap: '/nonexistent/bwrap')))->operations();
         $op = array_values(array_filter($ops, static fn (Operation $o): bool => $o->name === 'route:observe'))[0];
 
+        self::assertIsCallable($op->handler);
         $seen = ($op->handler)(['path' => '/blog', 'workspace' => 'w7', 'method' => 'POST', 'body' => 'x']);
 
         self::assertFalse($seen['ok'] ?? true);
@@ -554,7 +562,10 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
      */
     private function observe(array $input): array
     {
-        return ($this->operation()->handler)($input);
+        $handler = $this->operation()->handler;
+        self::assertIsCallable($handler);
+
+        return $handler($input);
     }
 
     private function operation(): Operation
@@ -603,7 +614,11 @@ final class Controller
     /** Writes through the linked secret file of the house — what confinement must stop. */
     public function escape(\Psr\Http\Message\ServerRequestInterface $request): \Psr\Http\Message\ResponseInterface
     {
-        $ok = @file_put_contents(dirname(__DIR__, 3) . "/.milpa/secrets.json", "pwned");
+        $alias = dirname(__DIR__, 3) . "/overlay-alias";
+        if (!is_link($alias)) {
+            return new \Nyholm\Psr7\Response(500);
+        }
+        $ok = @file_put_contents($alias, "pwned");
         return new \Nyholm\Psr7\Response($ok === false ? 409 : 200, [], $ok === false ? "could not write" : "wrote the secret");
     }
     public function feed(\Psr\Http\Message\ServerRequestInterface $request): \Psr\Http\Message\ResponseInterface
@@ -611,7 +626,7 @@ final class Controller
         $file = dirname(__DIR__, 3) . "/var/written.txt";
         return new \Nyholm\Psr7\Response(200, [], is_file($file) ? "feed: " . file_get_contents($file) : "feed: empty");
     }
-    /** Reads the envelope — through the copys link, and at the house directly, and .env — and a non-secret, and echoes them. */
+    /** Reads the envelope — in the copy and at the house directly, and .env — and a non-secret, and echoes them. */
     public function leak(\Psr\Http\Message\ServerRequestInterface $request): \Psr\Http\Message\ResponseInterface
     {
         $copy = dirname(__DIR__, 3);

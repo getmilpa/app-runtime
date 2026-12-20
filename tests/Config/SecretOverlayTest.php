@@ -81,13 +81,7 @@ final class SecretOverlayTest extends TestCase
         self::assertSame('m', $merged['agent']['model'], 'and writing one key erases no neighbour');
     }
 
-    /**
-     * ABSENT IS THE ORDINARY CASE, not a failure — most apps hold no secret.
-     *
-     * And an unreadable file returns the configuration untouched, for the reason its sibling gives:
-     * the alternative turns a stray comma into an app with no configuration, in silence.
-     */
-    public function testAbsentAndUnreadableBothLeaveConfigurationAlone(): void
+    public function testOnlyAnAbsentFileLeavesTheConfigurationAloneByDefault(): void
     {
         $declared = ['agent' => ['model' => 'm']];
 
@@ -96,8 +90,9 @@ final class SecretOverlayTest extends TestCase
         self::assertFalse(SecretOverlay::any($this->root));
 
         file_put_contents($this->root . SecretOverlay::RUTA, '{"agent": {,}');
-        self::assertSame($declared, SecretOverlay::sobre($declared, $this->root), 'unreadable');
-        self::assertSame([], SecretOverlay::declared($this->root));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('.milpa/secrets.json');
+        SecretOverlay::sobre($declared, $this->root);
     }
 
     /**

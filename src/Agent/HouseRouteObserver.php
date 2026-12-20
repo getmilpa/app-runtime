@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\AppRuntime\Config\SecretRedaction;
 use Milpa\AppRuntime\Entity\SeedDeclarations;
 use Milpa\AppRuntime\Support\ChildProcess;
 use Milpa\AppRuntime\Support\PhpBinary;
@@ -547,6 +548,9 @@ final class HouseRouteObserver
             $entry['error'] = $exit === 124 || $exit === 137 ? "timed out after {$this->timeoutSeconds}s" : "the request process exited {$exit}";
         }
         if ($exit !== 0 || ($status !== null && $status >= 500)) {
+            // A candidate has no credential overlay. Redact in the parent process with the
+            // original house before the parser normalizes paths relative to the candidate.
+            $stderr = $secretsRoot === null ? $stderr : SecretRedaction::inText($stderr, $secretsRoot);
             $cause = RouteFailureCause::read($stderr, $root);
             if ($cause !== null) {
                 $entry['cause'] = $cause;

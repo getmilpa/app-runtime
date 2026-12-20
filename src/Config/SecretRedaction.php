@@ -84,19 +84,11 @@ final class SecretRedaction
      */
     public static function inResult(mixed $result, ?string $root): mixed
     {
-        if (\is_string($result)) {
-            return self::inText($result, $root);
-        }
-        if (\is_array($result)) {
-            $out = [];
-            foreach ($result as $key => $value) {
-                $out[$key] = self::inResult($value, $root);
-            }
-
-            return $out;
-        }
-
-        return $result;
+        return match (true) {
+            \is_string($result) => self::inText($result, $root),
+            \is_array($result) => array_map(static fn (mixed $item): mixed => self::inResult($item, $root), $result),
+            default => $result,
+        };
     }
 
     /**
@@ -105,15 +97,12 @@ final class SecretRedaction
      */
     public static function inText(string $text, ?string $root): string
     {
-        if ($root !== null && self::overlayUnreadable($root)) {
-            // The house has secrets whose values we cannot read to match — withhold, do not pass.
+        try {
+            return str_replace(self::values($root), self::REDACTED, $text);
+        } catch (\RuntimeException) {
+            // Withhold the entire message when credentials cannot be enumerated safely.
             return self::REDACTED;
         }
-        foreach (self::values($root) as $secret) {
-            $text = str_replace($secret, self::REDACTED, $text);
-        }
-
-        return $text;
     }
 
     /**
@@ -136,10 +125,7 @@ final class SecretRedaction
         );
         array_push($values, ...self::ofTheSecretFiles($root), ...self::ofTheKnownEnvironment());
 
-        $forms = [];
-        foreach ($values as $value) {
-            array_push($forms, ...self::encoded($value));
-        }
+        $forms = array_merge(...array_map(self::encoded(...), $values));
         usort($forms, static fn (string $a, string $b): int => \strlen($b) <=> \strlen($a));
 
         return array_values(array_unique($forms));
@@ -161,7 +147,7 @@ final class SecretRedaction
             $forms[] = substr((string) json_encode($value), 1, -1);
         }
 
-        return array_values(array_unique(array_filter($forms, static fn (string $f): bool => \strlen($f) >= self::MIN_LENGTH)));
+        return array_values(array_filter($forms, static fn (string $f): bool => \strlen($f) >= self::MIN_LENGTH));
     }
 
     /**
@@ -180,15 +166,10 @@ final class SecretRedaction
         if ($root === null || ! is_dir($root)) {
             return [];
         }
-        $files = array_values(array_filter(
-            array_merge(glob($root . '/.env*') ?: [], [$root . '/auth.json']),
-            static fn (string $file): bool => is_file($file) && SecretFiles::isSecret(basename($file)),
-        ));
         $raws = [];
-        foreach ($files as $file) {
-            $raw = @file_get_contents($file);
-            if (\is_string($raw)) {
-                $raws[$file] = $raw;
+        foreach ([...(glob($root . '/.env*') ?: []), $root . '/auth.json'] as $file) {
+            if (is_file($file) && SecretFiles::isSecret(basename($file))) {
+                $raws[$file] = @file_get_contents($file);
             }
         }
         // Keyed by what the files say, not by when they were written: an edit in the same second is read again.
@@ -198,7 +179,7 @@ final class SecretRedaction
         }
 
         $values = [];
-        foreach ($raws as $file => $raw) {
+        foreach (array_filter($raws, \is_string(...)) as $file => $raw) {
             if (basename($file) === 'auth.json') {
                 $decoded = json_decode($raw, true);
                 if (\is_array($decoded)) {
@@ -272,17 +253,11 @@ final class SecretRedaction
      */
     private static function isACredential(string $name, string $value): bool
     {
-        if (preg_match(self::CREDENTIAL_NAME, $name) === 1 || self::userinfo($value) !== []) {
-            return true;
-        }
-        // THE SHAPE OF A KEY WINS OVER THE SHAPE OF A SETTING (the fourth independent review of 0628, L4-1): a value
-        // shaped like a key that also fits a setting's shape (`Summer-2024-Pass`, a lowercase key with a slash) is
-        // matched, as every release since 0628 matched it.
-        if (self::isShapedLikeAKey($value)) {
-            return true;
-        }
-
-        return ! self::isShapedLikeASetting($value);
+        // Key shape takes precedence when a value also resembles a setting (decision 0628).
+        return preg_match(self::CREDENTIAL_NAME, $name) === 1
+            || self::userinfo($value) !== []
+            || self::isShapedLikeAKey($value)
+            || !self::isShapedLikeASetting($value);
     }
 
     /**
@@ -341,30 +316,7 @@ final class SecretRedaction
      */
     public static function maxValueLength(?string $root): int
     {
-        $longest = 0;
-        foreach (self::values($root) as $value) {
-            $longest = max($longest, \strlen($value));
-        }
-
-        return $longest;
-    }
-
-    /**
-     * The overlay file is present but is not readable JSON: the house holds secrets we cannot enumerate.
-     * A missing file is not this — it is the ordinary «no secrets» case, which {@see values()} answers [].
-     */
-    private static function overlayUnreadable(string $root): bool
-    {
-        $file = $root . SecretOverlay::RUTA;
-        if (!is_file($file)) {
-            return false;
-        }
-        $raw = @file_get_contents($file);
-        if ($raw === false) {
-            return true;
-        }
-        $decoded = json_decode($raw, true);
-
-        return !\is_array($decoded);
+        // values() orders every form by descending byte length.
+        return \strlen(self::values($root)[0] ?? '');
     }
 }
