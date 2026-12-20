@@ -45,7 +45,8 @@ if (! \is_array($input)) {
     exit(2);
 }
 
-$repairOps = ['make', 'implement', 'edit'];
+// Application resolves configured source operations before booting any user plugin.
+// A failed operation is reported once. Retrying a handler here could repeat its writes.
 $app = new Milpa\AppRuntime\Console\Application(__DIR__);
 try {
     // The terminal's lookup is asked with the terminal's own name for the operation: a copy of that rule here once
@@ -58,59 +59,8 @@ try {
     $kernel = (new ReflectionMethod($app, 'kernel'))->invoke($app);
     $r = (new Milpa\Console\OperationRunner($kernel->container()))->run($operation, $input, 'trial');
 } catch (Throwable $e) {
-    // Repair-tool boot resilience (greenhouse evidence/1287): when an in-progress user plugin inside an open
-    // composable trial fails to boot (e.g. DeclarationException or syntax error), still let built-in authoring
-    // repair operations (`make`, `implement`, `edit`) run against the confined copy without booting user plugins.
-    // Non-repair operations (`plugins.register`, `test`, domain verbs) keep failing closed on broken boots.
-    if (! \in_array($op, $repairOps, true) || ! is_file(__DIR__ . '/config/operations.php')) {
-        echo json_encode(['ok' => false, 'error' => \get_class($e) . ': ' . $e->getMessage()], \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES), "\n";
-        exit(1);
-    }
-    try {
-        /** @var array{container: Milpa\Interfaces\Di\DIContainerInterface, plugins: list<class-string>} $boot */
-        $boot = require __DIR__ . '/config/boot.php';
-        /** @var array<string, mixed> $config */
-        $config = require __DIR__ . '/config/app.php';
-        $config = Milpa\AppRuntime\Config\MachineOverlay::sobre($config, __DIR__);
-        $config = Milpa\AppRuntime\Config\SecretOverlay::sobre($config, __DIR__);
-        $kernel = Milpa\Runtime\Kernel::boot([
-            'root' => __DIR__,
-            'plugins' => [],
-            'config' => $config,
-            'container' => $boot['container'],
-            'toolRegistry' => new Milpa\ToolRuntime\ToolRegistry(new Psr\Log\NullLogger()),
-        ]);
-        $boot['container']->registerService(Milpa\Runtime\Kernel::class, $kernel);
-        Milpa\AppRuntime\Agent\PluginAuthoringPolicy::install($kernel->container(), __DIR__);
-        $target = Milpa\AppRuntime\Console\CommandName::of($op);
-        $operation = null;
-        /** @var list<class-string<Milpa\Command\CommandProvider>> $providers */
-        $providers = require __DIR__ . '/config/operations.php';
-        foreach ($providers as $provider) {
-            if (! class_exists($provider)) {
-                continue;
-            }
-            $ref = new ReflectionClass($provider);
-            /** @var Milpa\Command\CommandProvider $instance */
-            $instance = ($ref->getConstructor()?->getNumberOfParameters() ?? 0) > 0
-                ? $ref->newInstance($kernel->container())
-                : $ref->newInstance();
-            foreach ($instance->operations() as $candidate) {
-                if (Milpa\AppRuntime\Console\CommandName::of($candidate->name) === $target) {
-                    $operation = $candidate;
-                    break 2;
-                }
-            }
-        }
-        if ($operation === null) {
-            echo json_encode(['ok' => false, 'error' => \get_class($e) . ': ' . $e->getMessage()], \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES), "\n";
-            exit(1);
-        }
-        $r = (new Milpa\Console\OperationRunner($kernel->container()))->run($operation, $input, 'trial');
-    } catch (Throwable $fallbackError) {
-        echo json_encode(['ok' => false, 'error' => \get_class($fallbackError) . ': ' . $fallbackError->getMessage()], \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES), "\n";
-        exit(1);
-    }
+    echo json_encode(['ok' => false, 'error' => \get_class($e) . ': ' . $e->getMessage()], \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES), "\n";
+    exit(1);
 }
 if ($r === null) {
     echo json_encode(['ok' => false, 'error' => "no operation «{$op}» in this app"], \JSON_UNESCAPED_UNICODE), "\n";

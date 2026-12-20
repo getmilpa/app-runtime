@@ -275,23 +275,16 @@ final class Application
     public function run(array $argv): int
     {
         try {
-            return $this->dispatch($argv);
+            // The selected kernel and its catalogue belong to one invocation, including when embedded.
+            return (clone $this)->dispatch($argv);
         } catch (\Throwable $e) {
             // Un arranque que se niega —una operación protegida expuesta sin política, un plugin que
             // pide algo que nadie provee— tiene un mensaje que dice qué arreglar. Sin este catch ese
             // mensaje sale enterrado bajo una traza, y el error se lee como un defecto del framework
             // en vez de como una configuración por corregir.
-            if (\in_array('--json', $argv, true)) {
-                $this->line(json_encode([
-                    'ok' => false,
-                    'error' => $e->getMessage(),
-                ], \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR));
-
-                return 1;
-            }
-            $this->line('✗ ' . $e->getMessage());
-
-            return 1;
+            return $this->refused([\in_array('--json', $argv, true)
+                ? json_encode(['ok' => false, 'error' => $e->getMessage()], \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR)
+                : '✗ ' . $e->getMessage()]);
         }
     }
 
@@ -598,35 +591,7 @@ final class Application
 
         $operacion = $this->find($comando);
         if ($operacion === null) {
-            $this->line(self::words('terminal.no_such_command', $comando));
-            $this->line('');
-            // A NAME THAT IS NO COMMAND IS ANSWERED WITH THE ONES NEAR IT, WHEN THERE ARE ANY.
-            //
-            // `coa plugins` is what a person types to see what the group has; a slip of a finger is a name away
-            // from a command. Both were answered like a made-up word — the sentence, and the whole catalogue
-            // under it — so the lines that mattered had to be found among all of them. Only a name that
-            // resembles nothing still gets the whole catalogue: there, showing what DOES exist is the answer.
-            //
-            // A program that asked with `--json` keeps the answer it always had: its shape is not this change's.
-            $near = \in_array('--json', $argv, true) ? null : $this->near($comando);
-            if ($near === null) {
-                $this->help();
-            } else {
-                $this->section(self::words($near['words'], $near['subject']), $near['rows']);
-                $this->line(self::words('terminal.everything'));
-            }
-
-            // A NAME THAT IS NOT THERE HAS TO LEAVE A FAILING STATUS BEHIND IT.
-            //
-            // The catalogue still prints, because showing what DOES exist is the useful answer. What
-            // this used to return was `help()`'s zero, so the sentence above was the only trace the
-            // failure left: text, and nothing a shell, a Makefile, a CI step or an agent chaining
-            // `coa a && coa b` can read. `set -e` does not catch a success.
-            //
-            // It matters more here than in most runtimes, because this one's whole claim is that an
-            // agent can drive it. Asking for a name the app does not carry got told so in prose and
-            // told everything was fine by the exit code, and those two answers disagreed.
-            return 1;
+            return $this->unknownCommand($comando, \in_array('--json', $argv, true));
         }
 
         $resto = \array_slice($argv, 2);
@@ -1311,9 +1276,7 @@ final class Application
     {
         [$aceptado, $malDicho] = self::unconfinedAccepted($resto);
         if ($malDicho !== null) {
-            $this->line('✗ ' . $malDicho);
-
-            return 1;
+            return $this->refused(['✗ ' . $malDicho]);
         }
         $seco = \in_array('--dry-run', $resto, true);
         $paquetes = array_values(array_filter($resto, static fn (string $a): bool => !str_starts_with($a, '-')));
@@ -1386,9 +1349,7 @@ final class Application
     {
         [$aceptado, $malDicho] = self::unconfinedAccepted($resto);
         if ($malDicho !== null) {
-            $this->line('✗ ' . $malDicho);
-
-            return 1;
+            return $this->refused(['✗ ' . $malDicho]);
         }
         $paquete = '';
         $seco = false;
@@ -1404,9 +1365,7 @@ final class Application
         }
 
         if ($paquete === '') {
-            $this->line('usage: php bin/coa repair <package>   — the one `coa doctor` names in its `action`');
-
-            return 1;
+            return $this->refused(['usage: php bin/coa repair <package>   — the one `coa doctor` names in its `action`']);
         }
 
         // As recovery (decisions/0527): what a repair installs is what a house that may not boot is missing.
@@ -1424,9 +1383,7 @@ final class Application
     {
         $declarados = $this->root . '/config/plugins.php';
         if (!is_file($declarados)) {
-            $this->line('✗ no config/plugins.php — this app declares no plugins');
-
-            return 1;
+            return $this->refused(['✗ no config/plugins.php — this app declares no plugins']);
         }
 
         /** @var list<string> $clases */
@@ -1578,9 +1535,7 @@ final class Application
         // this exit as its boot check, so it printed `boots: 1`. The same fresh process the recovery path asks.
         $porQue = $reporte->ok() ? ($this->bootProbe ?? new BootProbe())->whyNot($this->root) : null;
         if ($porQue !== null) {
-            $this->line('✗ this house does not boot: ' . $porQue);
-
-            return 1;
+            return $this->refused(['✗ this house does not boot: ' . $porQue]);
         }
 
         // LAS PROMESAS QUE ESTA APP NO PUEDE CUMPLIR, cuando hay tabla que preguntar.
@@ -1642,7 +1597,7 @@ final class Application
         $lee = [];
         $muta = [];
         foreach ($this->all() as $operacion) {
-            $fila = [$this->commandName($operacion), $operacion->description, $operacion->requiresConfirmation];
+            $fila = [CommandName::of($operacion->name), $operacion->description, $operacion->requiresConfirmation];
             $operacion->mutating ? $muta[] = $fila : $lee[] = $fila;
         }
 
@@ -1708,13 +1663,13 @@ final class Application
      */
     private function faltaCapability(string $queFalta, string $comando): int
     {
-        $this->line('  ' . $queFalta);
-        $this->line('');
-        $this->line('    ' . $comando);
-        $this->line('');
-        $this->line('  `php bin/coa capabilities` lists everything this app can switch on.');
-
-        return 1;
+        return $this->refused([
+            '  ' . $queFalta,
+            '',
+            '    ' . $comando,
+            '',
+            '  `php bin/coa capabilities` lists everything this app can switch on.',
+        ]);
     }
 
     /**
@@ -1755,7 +1710,7 @@ final class Application
 
         $rows = [];
         foreach ($this->all() as $operacion) {
-            $name = $this->commandName($operacion);
+            $name = CommandName::of($operacion->name);
             $rows[$name] = [$name, $operacion->description, $operacion->requiresConfirmation];
         }
         foreach ($this->also() as [$name, , $description]) {
@@ -1826,20 +1781,49 @@ final class Application
         return 1;
     }
 
-    private function find(string $comando): ?Operation
+    /** Show the closest matches while retaining the command's failing exit status. */
+    private function unknownCommand(string $command, bool $json): int
     {
-        foreach ($this->all() as $operacion) {
-            if ($this->commandName($operacion) === $comando) {
-                return $operacion;
-            }
+        $this->line(self::words('terminal.no_such_command', $command));
+        $this->line('');
+        // A NAME THAT IS NO COMMAND IS ANSWERED WITH THE ONES NEAR IT, WHEN THERE ARE ANY.
+        //
+        // `coa plugins` is what a person types to see what the group has; a slip of a finger is a name away
+        // from a command. Both were answered like a made-up word — the sentence, and the whole catalogue
+        // under it — so the lines that mattered had to be found among all of them. Only a name that
+        // resembles nothing still gets the whole catalogue: there, showing what DOES exist is the answer.
+        //
+        // A program that asked with `--json` keeps the answer it always had: its shape is not this change's.
+        $near = $json ? null : $this->near($command);
+        if ($near === null) {
+            $this->help();
+        } else {
+            $this->section(self::words($near['words'], $near['subject']), $near['rows']);
+            $this->line(self::words('terminal.everything'));
         }
 
-        return null;
+        // A NAME THAT IS NOT THERE HAS TO LEAVE A FAILING STATUS BEHIND IT.
+        //
+        // The catalogue still prints, because showing what DOES exist is the useful answer. What
+        // this used to return was `help()`'s zero, so the sentence above was the only trace the
+        // failure left: text, and nothing a shell, a Makefile, a CI step or an agent chaining
+        // `coa a && coa b` can read. `set -e` does not catch a success.
+        //
+        // It matters more here than in most runtimes, because this one's whole claim is that an
+        // agent can drive it. Asking for a name the app does not carry got told so in prose and
+        // told everything was fine by the exit code, and those two answers disagreed.
+        return 1;
     }
 
-    private function commandName(Operation $operacion): string
+    private function find(string $comando): ?Operation
     {
-        return CommandName::of($operacion->name);
+        if (($source = \Milpa\AppRuntime\Support\AppKernel::sourceCommand($this->root, $comando)) !== null) {
+            [$this->booted, $operation] = $source;
+
+            return $operation;
+        }
+
+        return CommandName::find($comando, $this->all());
     }
 
     /**
@@ -1849,11 +1833,7 @@ final class Application
      */
     private function all(): array
     {
-        if ($this->operations !== null) {
-            return $this->operations;
-        }
-
-        return $this->operations = \Milpa\AppRuntime\Support\Operations::all($this->kernel(), $this->root);
+        return $this->operations ??= \Milpa\AppRuntime\Support\Operations::all($this->kernel(), $this->root);
     }
 
     private ?Kernel $booted = null;
@@ -2152,10 +2132,10 @@ final class Application
 
         $token = getenv(PresentedToken::ENV);
         if (\is_string($token) && trim($token) !== '') {
-            $this->line('✗ ' . PresentedToken::ENV . ' is presented, and a token is judged by the token store the house registers when it boots — it does not boot.');
-            $this->line('  Nothing ran. Unset ' . PresentedToken::ENV . ' and sign the call with --sign.');
-
-            return 1;
+            return $this->refused([
+                '✗ ' . PresentedToken::ENV . ' is presented, and a token is judged by the token store the house registers when it boots — it does not boot.',
+                '  Nothing ran. Unset ' . PresentedToken::ENV . ' and sign the call with --sign.',
+            ]);
         }
 
         $container = new \Milpa\Container\DIContainer();
@@ -2165,14 +2145,12 @@ final class Application
         $container->registerService(\Milpa\Console\OperationBoundary::class, $policy);
         $operacion = null;
         foreach ($this->operacionesDeRecuperacion($container) as $op) {
-            if ($this->commandName($op) === $comando) {
+            if (CommandName::of($op->name) === $comando) {
                 $operacion = $op;
             }
         }
         if ($operacion === null) {
-            $this->line('✗ ' . $comando . ' cannot be offered without the kernel on this install.');
-
-            return 1;
+            return $this->refused(['✗ ' . $comando . ' cannot be offered without the kernel on this install.']);
         }
 
         $renderer = \in_array('--json', $argv, true) ? new JsonCliRenderer() : new PlainTextCliRenderer();
@@ -2245,11 +2223,7 @@ final class Application
 
     private function kernel(): Kernel
     {
-        if ($this->booted !== null) {
-            return $this->booted;
-        }
-
-        return $this->booted = \Milpa\AppRuntime\Support\AppKernel::boot($this->root);
+        return $this->booted ??= \Milpa\AppRuntime\Support\AppKernel::boot($this->root);
     }
 
     /**

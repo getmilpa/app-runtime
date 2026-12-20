@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Console;
 
+use Milpa\Command\Operation;
+
 /**
  * The command an operation is called by on the terminal.
  *
@@ -34,5 +36,23 @@ final class CommandName
         $separatedOtherwise = str_contains($operation, ':') || str_contains($operation, '.');
 
         return str_replace($separatedOtherwise ? ['.'] : ['_', '.'], ':', $operation);
+    }
+
+    /**
+     * Preserve catalogue order and the terminal spelling across both lookup paths.
+     *
+     * @internal
+     *
+     * @param list<Operation> $operations
+     */
+    public static function find(string $command, array $operations): ?Operation
+    {
+        foreach ($operations as $operation) {
+            if (self::of($operation->name) === $command) {
+                return $operation;
+            }
+        }
+
+        return null;
     }
 }
