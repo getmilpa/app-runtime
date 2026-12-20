@@ -33,6 +33,7 @@ final class CapabilityCatalogue
      */
     public static function state(?string $vendor, ?array $index): array
     {
+        $root = $vendor === null ? Capabilities::raizDeLaApp() : \dirname($vendor);
         $installed = Capabilities::declaredBy($vendor);
         $indexed = \is_array($index['capabilities'] ?? null) ? $index['capabilities'] : [];
         $facts = self::origin($index);
@@ -41,7 +42,7 @@ final class CapabilityCatalogue
 
         return [
             'installed' => array_map(
-                static fn (string $package, array $cap): array => self::installed($package, $cap) + self::published($indexed[$package] ?? null),
+                static fn (string $package, array $cap): array => self::installed($root, $package, $cap) + self::published($indexed[$package] ?? null),
                 array_keys($installed),
                 array_values($installed),
             ),
@@ -123,20 +124,32 @@ final class CapabilityCatalogue
     public static function answer(?string $vendor): array
     {
         $state = self::state($vendor, CapabilityIndex::read($vendor === null ? null : \dirname($vendor)));
-        $hint = Capabilities::hintFor($state['available']);
+        $hint = Capabilities::hintFor($state['available'], $state['installed']);
 
         return ['ok' => true, ...$state] + ($hint === null ? [] : ['hint' => $hint]);
     }
 
     /**
+     * Preserve the package's advertised unlocks even when a declaration is missing.
+     * The same local check that plans an enable decides whether to offer a repair.
+     *
      * @param array<string, mixed> $cap
      *
      * @return array<string, mixed>
      */
-    private static function installed(string $package, array $cap): array
+    private static function installed(string $root, string $package, array $cap): array
     {
+        $unwired = Capabilities::unwired($root, $cap, $package);
+        $wired = $unwired === [];
+
         return self::row($package, $cap, [
             'provides' => \is_array($cap['provides'] ?? null) ? array_values($cap['provides']) : [],
+            'wired' => $wired,
+            ...($wired ? [] : ['unwired' => $unwired]),
+            // Apply the same package-name check as offers() before suggesting a shell command.
+            ...(!$wired && CapabilityIndex::packageName($package) ? [
+                'enable_command' => Capabilities::enableCommand() . $package . ' --sign',
+            ] : []),
         ]);
     }
 

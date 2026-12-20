@@ -746,18 +746,20 @@ final class Capabilities
     }
 
     /**
-     * La pista, y sólo cuando falta algo.
-     *
-     * Vive aquí y no dentro de la operación porque así se prueba sobre una lista y no sobre el estado
-     * del vendor. Una app completa que igual dijera «puedes instalar» pediría trabajo que no hace
-     * falta.
+     * Suggest repairs independently of packages still available to install.
      *
      * @param list<array<string, mixed>> $faltantes
+     * @param list<array<string, mixed>> $installed
      */
-    public static function hintFor(array $faltantes): ?string
+    public static function hintFor(array $faltantes, array $installed = []): ?string
     {
-        return $faltantes === []
-            ? null
-            : 'Every `available` entry carries its `command`, ready to run.';
+        $hints = array_filter([
+            \in_array(false, array_column($installed, 'wired'), true)
+                ? 'For installed packages with `wired: false`, check `unwired` and run the listed `enable_command` to register only the missing declarations without running Composer.'
+                : null,
+            $faltantes === [] ? null : 'Every `available` entry carries its `command`, ready to run.',
+        ]);
+
+        return $hints === [] ? null : implode(' ', $hints);
     }
 }
