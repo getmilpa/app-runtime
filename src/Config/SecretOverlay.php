@@ -81,9 +81,7 @@ final class SecretOverlay
      */
     public static function sobre(array $config, string $root): array
     {
-        $read = self::read($root);
-
-        return $read === [] ? $config : self::fundir($config, $read);
+        return array_replace_recursive($config, self::read($root));
     }
 
     /**
@@ -123,26 +121,6 @@ final class SecretOverlay
         $raw = json_decode((string) file_get_contents($file), true);
 
         return \is_array($raw) ? $raw : [];
-    }
-
-    /**
-     * Recursive for arrays, replacing for everything else — the same merge its sibling makes, and
-     * for the same measured reason: writing one key must not erase a neighbour nobody touched.
-     *
-     * @param array<string, mixed> $base
-     * @param array<string, mixed> $top
-     *
-     * @return array<string, mixed>
-     */
-    private static function fundir(array $base, array $top): array
-    {
-        foreach ($top as $key => $value) {
-            $base[$key] = \is_array($value) && \is_array($base[$key] ?? null)
-                ? self::fundir($base[$key], $value)
-                : $value;
-        }
-
-        return $base;
     }
 
     /**

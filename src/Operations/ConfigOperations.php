@@ -162,154 +162,73 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
                 inputSchema: ['type' => 'object', 'properties' => [], 'required' => []],
                 effects: EffectProfile::readOnly(),
             ),
-            new Operation(
-                name: 'provider:declare',
-                description: 'Declare a provider credential where it can be read and never committed — the value is written, never echoed',
-                handler: fn (array $input): array => $this->declareSecret($input),
-                inputSchema: [
-                    'type' => 'object',
-                    'properties' => [
-                        'key' => ['type' => 'string', 'description' => 'Dotted path the code already reads — e.g. agent.apiKey'],
-                        'value' => ['type' => 'string', 'description' => 'The credential. It is written and never returned, printed or logged'],
-                        'file' => ['type' => 'string', 'description' => 'Instead of `value`: the absolute path of a file OUTSIDE this app whose first line is the credential — so it is in no command line, no shell history and nothing a signature covers'],
-                        'forget' => ['type' => 'boolean', 'description' => 'Remove the declaration instead of writing one'],
-                    ],
-                    'required' => ['key'],
-                ],
-                // 🚨 `mutating: true`, SAID TWICE BECAUSE TWO THINGS READ IT.
-                //
-                // The effects profile below says `mutation: persistent`, and this flag says the same
-                // fact again — because the signature gate reads THE FLAG, not the profile. Declared
-                // with the ceiling alone, this operation wrote a credential with no signature at all
-                // while `config:set`, whose ceiling is lighter, demanded one. Measured on cattle:
-                // `mutating: no` in its own contract, beside `mutation: persistent`
-                // (greenhouse decisions/0267).
-                //
-                // A falsifier now holds the two in agreement for every operation this package
-                // declares, because a fact with two sources is a fact that will disagree.
-                mutating: true,
-                // 🚨 THE SCOPE, AND ITS ABSENCE WAS A HOLE I SHIPPED. Measured on cattle: exposed over
-                // HTTP, two same-origin POSTs with NO SESSION, no identity and no signature wrote a
-                // provider credential — a `428` handed out a confirm token, the token came back, `201
-                // Created`, the key on disk. The framework's boot guard refuses to expose an operation
-                // that «demands identity» without a policy to judge it, and it reads exactly two
-                // things: `scopes` and `permission`. This one declared neither, so the guard walked
-                // past it and the HTTP surface downgraded «needs your signature» to «needs a token I
-                // will hand you» (greenhouse decisions/0274).
-                //
-                // The reasoning was already written in this house, on `identity:enroll`: «the gate
-                // enforces this on a permission-aware surface … WITHOUT IT THE DOOR WOULD BE OPEN ON
-                // HTTP». Same shape, same fix — the scope is the operation's own name, as that one's
-                // is.
-                //
-                // `requiresConfirmation` below is NOT a substitute and never was: it is what the CLI
-                // reads to demand a signature. A gate that is right on one surface and absent on the
-                // other is a gate at the height of the lower one.
-                scopes: ['provider:declare'],
-                // 🚨 `requiresConfirmation`, AND THE AXES ARE WHY — not in spite of them.
-                //
-                // Rule S2 demands consent when subject >= Executable AND authority >= Privileged.
-                // Declaring a credential is honestly `Configuration`: the same classes keep loading,
-                // they act differently — and the axis's own docblock says that level is «neither the
-                // kind of act a signature is for», naming founding an app as its neighbour.
-                // `capabilities:enable` is signed because it is `Executable`: it changes WHICH CODE
-                // WILL RUN. A key is not an install, and pretending its subject is executable to
-                // borrow the gate would put a lie in the ceiling to get the behaviour.
-                //
-                // THE EFFECT AXES MEASURE THE CHANGE TO THIS HOUSE, AND A CREDENTIAL'S DANGER IS ALL
-                // OUTSIDE IT. `externality: none` is correct — writing the file calls nobody — and
-                // that correctness is exactly why the axes cannot see what this act hands over: the
-                // power to act as somebody at another service, and to spend whatever it charges.
-                // Nothing measurable about the local change reflects that.
-                //
-                // So this is what the flag exists for. `Consent::demanded()` reads it FIRST, before
-                // S2, which is the declared way to say «this one asks, wherever the axes land»
-                // (greenhouse decisions/0267). Measured on cattle: with the ceiling alone it wrote a
-                // credential with no signature at all.
-                requiresConfirmation: true,
-                // TWO AXES DIFFER FROM `config:set`, AND BOTH ON PURPOSE.
-                //
-                // `authority: privileged` — declaring a credential is not writing a preference. It
-                // gives this app the ability to act as you at somebody else's service, and spend
-                // whatever that service charges. A house that classified it as `write_as_user`
-                // would let it through the same gate as a compaction setting.
-                //
-                // `reversibility: manual_recovery` — `config:set` is compensatable because the
-                // previous value can be written back. Here it CANNOT: nothing in this framework can
-                // read a secret out, by design, so overwriting one destroys the only copy. Getting
-                // it back means getting a new key from the provider, which is recovery by hand.
-                //
-                // `externality: none` is honest and worth saying out loud: writing this file reaches
-                // nobody. It ENABLES egress later — `agent:model` declares that egress when it goes
-                // out — and conflating «I stored a key» with «I called somebody» would put every
-                // provider's uptime inside this operation's ceiling (greenhouse decisions/0267).
-                effects: new EffectProfile(
-                    mutation: Mutation::Persistent,
-                    externality: Externality::None,
-                    reversibility: Reversibility::ManualRecovery,
-                    authority: Authority::Privileged,
-                    escalatesOn: ['id'],
-                    subject: Subject::Configuration,
-                    rollbackContract: 'declare a new credential from the provider; the previous one cannot be read back',
-                ),
-            ),
-            new Operation(
-                name: 'config:set',
-                description: 'Write one agent configuration key through the governed path, instead of editing config/app.php',
-                handler: fn (array $input): array => $this->set($input),
-                inputSchema: [
-                    'type' => 'object',
-                    'properties' => [
-                        'key' => ['type' => 'string', 'description' => 'Dotted path, as Config::get asks for it — e.g. agent.instructions'],
-                        // 🚨 ANY JSON VALUE, SAID OUT LOUD. With no `type` at all the local resident read the
-                        // property as a place for structure: 0 of 8 calls sent the string it was asked to
-                        // write — `{"value": …}`, `{"__type": "string", "__value": …}`, `{"instructions": …}`,
-                        // even a list — and the declared string key refused every one. Naming every JSON
-                        // type admits the same values and 8 of 8 calls sent the plain string (greenhouse
-                        // evidence/1059). The key's own type is still enforced below, by AgentKeys.
-                        'value' => [
-                            'type' => self::ANY_JSON_VALUE,
-                            'description' => 'The value to write. Declared agent keys enforce the type shown by `php bin/coa config`.',
-                        ],
-                    ],
-                    'required' => ['key', 'value'],
-                ],
-                mutating: true,
-                // THE CEILING IS BORROWED, AND IT IS NOT WRITTEN HERE (decisions/0027).
-                //
-                // This operation can write a criterion of the judge, so it carries the ceiling of the
-                // heaviest thing that criterion can permit — a child does not exceed its parent, and
-                // whoever edits the judge does not weigh less than what the judge governs. Written by
-                // hand it would be a number somebody guessed; derived, it moves when the catalogue
-                // moves.
-                //
-                // THE LOAN IS JOINED WITH WHAT THIS ACT DOES, never substituted for it.
-                //
-                // A mild app lends a mild ceiling, and a ceiling below the act itself is a
-                // contradiction `Operation` refuses outright — this operation writes a file, so it
-                // cannot carry `Mutation::None` no matter how gentle the catalogue is. Joining also
-                // keeps the loan monotone: it can only raise this ceiling, never excuse it, which is
-                // what makes borrowing safe at all (GOV-14).
-                // 🚨 THE SCOPE, AND ITS ABSENCE LET SOMEBODY REDIRECT WHERE THE AGENT TALKS. Measured
-                // on cattle WITH an `OperationHttpPolicy` registered: two same-origin POSTs with no
-                // session, no principal and no signature set `agent.baseUrl` — so every prompt and
-                // every piece of context the agent sends would go to the caller's server
-                // (greenhouse decisions/0278).
-                //
-                // A POLICY CAN ONLY JUDGE WHAT AN OPERATION DECLARES. This one declared nothing to
-                // judge: its consent is not a flag but a DERIVATION — rule S2 over the ceiling it
-                // borrows from the catalogue — so the CLI demanded `--sign` while the HTTP surface
-                // handed out a confirm token and the policy had no scope to match. An operation that
-                // demands consent and declares no scope is UNJUDGEABLE, and a policy being present
-                // does not change that.
-                //
-                // `config:write` and not `config:set`: the scope names the ACT, and the same authority
-                // should gate any operation that writes this app's configuration rather than one
-                // command's spelling.
-                scopes: ['config:write'],
-                effects: $ceilingOfSet,
-            ),
+            $this->providerDeclaration(),
+            $this->configurationWrite($ceilingOfSet),
         ];
+    }
+
+    /**
+     * The scope protects HTTP access. Confirmation separately requires consent for a credential
+     * even when the configuration subject falls below S2 (decision 0267). A declaration only
+     * writes locally. The privilege to spend it comes later, and recovery needs a new credential.
+     */
+    private function providerDeclaration(): Operation
+    {
+        return new Operation(
+            name: 'provider:declare',
+            description: 'Declare a provider credential where it can be read and never committed — the value is written, never echoed',
+            handler: fn (array $input): array => $this->declareSecret($input),
+            inputSchema: [
+                'type' => 'object',
+                'properties' => [
+                    'key' => ['type' => 'string', 'description' => 'Dotted path the code already reads — e.g. agent.apiKey'],
+                    'value' => ['type' => 'string', 'description' => 'The credential. It is written and never returned, printed or logged'],
+                    'file' => ['type' => 'string', 'description' => 'Instead of `value`: the absolute path of a file OUTSIDE this app whose first line is the credential — so it is in no command line, no shell history and nothing a signature covers'],
+                    'forget' => ['type' => 'boolean', 'description' => 'Remove the declaration instead of writing one'],
+                ],
+                'required' => ['key'],
+            ],
+            mutating: true,
+            scopes: ['provider:declare'],
+            requiresConfirmation: true,
+            effects: new EffectProfile(
+                mutation: Mutation::Persistent,
+                externality: Externality::None,
+                reversibility: Reversibility::ManualRecovery,
+                authority: Authority::Privileged,
+                escalatesOn: ['id'],
+                subject: Subject::Configuration,
+                rollbackContract: 'declare a new credential from the provider; the previous one cannot be read back',
+            ),
+        );
+    }
+
+    /**
+     * The borrowed ceiling can only raise the local write floor (decision 0027). Keep the HTTP
+     * scope even for a mild catalogue because a setting can redirect the agent (decision 0278).
+     * AgentKeys validates each value after the input schema admits all JSON types (evidence 1059).
+     */
+    private function configurationWrite(EffectProfile $ceilingOfSet): Operation
+    {
+        return new Operation(
+            name: 'config:set',
+            description: 'Write one agent configuration key through the governed path, instead of editing config/app.php',
+            handler: fn (array $input): array => $this->set($input),
+            inputSchema: [
+                'type' => 'object',
+                'properties' => [
+                    'key' => ['type' => 'string', 'description' => 'Dotted path, as Config::get asks for it — e.g. agent.instructions'],
+                    'value' => [
+                        'type' => self::ANY_JSON_VALUE,
+                        'description' => 'The value to write. Declared agent keys enforce the type shown by `php bin/coa config`.',
+                    ],
+                ],
+                'required' => ['key', 'value'],
+            ],
+            mutating: true,
+            scopes: ['config:write'],
+            effects: $ceilingOfSet,
+        );
     }
 
     /**
@@ -338,7 +257,7 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
     private function declareSecret(array $input): array
     {
         $key = \is_string($input['key'] ?? null) ? trim($input['key']) : '';
-        if ($key === '' || preg_match('/\A[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)*\z/', $key) !== 1) {
+        if (preg_match('/\A[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)*\z/', $key) !== 1) {
             return ['ok' => false, 'error' => '`key` must be a dotted configuration path, as Config::get asks for it — e.g. agent.apiKey'];
         }
 
@@ -372,7 +291,7 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
 
         $file = $root . SecretOverlay::RUTA;
         $held = \is_array($read = json_decode((string) @file_get_contents($file), true)) ? $read : [];
-        $held = $forget ? self::forget($held, explode('.', $key)) : self::put($held, explode('.', $key), (string) $value);
+        $held = self::editSecret($held, explode('.', $key), $forget ? null : (string) $value);
 
         if (!is_dir(\dirname($file)) && !@mkdir(\dirname($file), 0o700, true)) {
             return ['ok' => false, 'error' => 'nothing was written: ' . \dirname(SecretOverlay::RUTA) . ' could not be created'];
@@ -401,14 +320,6 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
     }
 
     /**
-     * The `.gitignore` line this app is missing, or `null` when the secrets file is already ignored.
-     *
-     * Asked of `git` itself rather than by reading the file, because `.gitignore` composes — a global
-     * one, a parent directory's, `info/exclude` — and a reader that only parsed the local file would
-     * refuse an app that was already safe. Without git available the answer is «missing», which
-     * refuses: an app whose ignore rules cannot be verified is not an app to write a key into.
-     */
-    /**
      * The credential a key file holds — its first line, trimmed — or the refusal that says why it gives none.
      *
      * The file must be one this house can read as a file and that lives OUTSIDE the app: inside, a repository would
@@ -434,16 +345,23 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
         return $line !== '' ? $line : ['ok' => false, 'error' => 'nothing was written: that file holds no value on its first line'];
     }
 
+    /**
+     * The `.gitignore` line this app is missing, or `null` when the secrets file is already ignored.
+     *
+     * Asked of `git` itself rather than by reading the file, because `.gitignore` composes — a global
+     * one, a parent directory's, `info/exclude` — and a reader that only parsed the local file would
+     * refuse an app that was already safe. Without git available the answer is «missing», which
+     * refuses: an app whose ignore rules cannot be verified is not an app to write a key into.
+     */
     private static function gitignoreMissing(string $root): ?string
     {
-        $probe = ltrim(SecretOverlay::RUTA, '/');
         if (!is_dir($root . '/.git')) {
             // Not a repository: nothing would commit it, so nothing is missing.
             return null;
         }
         // Through ChildProcess, never `2>/dev/null`: inside a rehearsal's trial the redirect fails, git never runs,
         // and an ignored overlay read as «missing» (greenhouse evidence/1060).
-        [$status] = ChildProcess::lines(['git', '-C', $root, 'check-ignore', '-q', $probe]);
+        [$status] = ChildProcess::lines(['git', '-C', $root, 'check-ignore', '-q', ltrim(SecretOverlay::RUTA, '/')]);
 
         return $status === 0 ? null : SecretOverlay::IGNORE_LINE;
     }
@@ -454,41 +372,21 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
      *
      * @return array<string, mixed>
      */
-    private static function put(array $tree, array $path, string $value): array
+    private static function editSecret(array $tree, array $path, ?string $value): array
     {
         $key = array_shift($path);
-        if ($path === []) {
-            $tree[$key] = $value;
-
-            return $tree;
-        }
-        $tree[$key] = self::put(\is_array($tree[$key] ?? null) ? $tree[$key] : [], $path, $value);
-
-        return $tree;
-    }
-
-    /**
-     * @param array<string, mixed>   $tree
-     * @param non-empty-list<string> $path
-     *
-     * @return array<string, mixed>
-     */
-    private static function forget(array $tree, array $path): array
-    {
-        $key = array_shift($path);
-        if (!\array_key_exists($key, $tree)) {
-            return $tree;
-        }
-        if ($path === []) {
-            unset($tree[$key]);
-
-            return $tree;
-        }
-        if (\is_array($tree[$key])) {
-            $tree[$key] = self::forget($tree[$key], $path);
-            if ($tree[$key] === []) {
-                unset($tree[$key]);
+        if ($path !== []) {
+            $child = $tree[$key] ?? null;
+            if ($value === null && !\is_array($child)) {
+                return $tree;
             }
+            $value = self::editSecret(\is_array($child) ? $child : [], $path, $value);
+        }
+
+        if ($value === null || $value === []) {
+            unset($tree[$key]);
+        } else {
+            $tree[$key] = $value;
         }
 
         return $tree;
