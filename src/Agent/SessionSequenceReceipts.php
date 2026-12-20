@@ -54,6 +54,11 @@ final class SessionSequenceReceipts implements SequenceReceipts
      */
     public function record(string $sequence, string $operation, GrantedAuthorization $granted, mixed $result): void
     {
+        // A refused signed call grants no standing authority, even for an existing session.
+        if (\is_array($result) && ($result['ok'] ?? true) === false) {
+            return;
+        }
+
         $store = $this->store();
         if ($store === null || $store->load($sequence) === null || self::ended($operation, $result) !== null) {
             return;

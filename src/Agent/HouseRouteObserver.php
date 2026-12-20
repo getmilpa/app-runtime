@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Agent;
 
 use Milpa\AppRuntime\Config\SecretRedaction;
 use Milpa\AppRuntime\Entity\SeedDeclarations;
+use Milpa\AppRuntime\Support\BootedPlugins;
 use Milpa\AppRuntime\Support\ChildProcess;
 use Milpa\AppRuntime\Support\PhpBinary;
 use Milpa\Attributes\PluginMetadata;
@@ -240,16 +241,8 @@ final class HouseRouteObserver
     private static function providers(Kernel $kernel, string $root, array $dirs, string $contract): \Generator
     {
         $root = rtrim((string) (realpath($root) ?: $root), '/') . '/';
-        $booted = $kernel->bootedPluginNames();
-        foreach ($kernel->plugins() as $plugin) {
-            if (!$plugin instanceof $contract) {
-                continue;
-            }
+        foreach (BootedPlugins::providing($kernel, $contract) as $plugin) {
             $class = new \ReflectionClass($plugin);
-            $attributes = $class->getAttributes(PluginMetadata::class);
-            if ($attributes === [] || !\in_array($attributes[0]->newInstance()->name, $booted, true)) {
-                continue;
-            }
             $dir = self::touchedDirectory((string) $class->getFileName(), $root, $dirs);
             if ($dir !== null) {
                 yield [$plugin, $class, $dir, $root];

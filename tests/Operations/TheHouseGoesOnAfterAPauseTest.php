@@ -66,6 +66,9 @@ final class TheHouseGoesOnAfterAPauseTest extends TestCase
     /** A house that declares the window of its model: a leg in `auto` then takes forty steps. */
     private const WINDOW = ['agent' => ['contextTokens' => 49152, 'outputTokens' => 8192]];
 
+    /** The briefing includes every installed capability. Leave room for it, then let reads fill the window. */
+    private const SMALL = 4800;
+
     private SessionStore $sessions;
 
     private InMemoryEventStore $events;
@@ -111,11 +114,12 @@ final class TheHouseGoesOnAfterAPauseTest extends TestCase
     public function testAfterTheWindowRunsOutItGoesOnToo(): void
     {
         // The first leg has a small window and reads large results; the one that follows has room.
-        $r = $this->agent(static fn (int $call): string|array => $call <= 8 ? self::reads($call) : 'Done.', windows: [3200], result: str_repeat('lorem ipsum ', 400));
+        $r = $this->agent(static fn (int $call): string|array => $call <= 8 ? self::reads($call) : 'Done.', windows: [self::SMALL], result: str_repeat('lorem ipsum ', 400));
 
         self::assertSame('final_answer', $r['termination']['reason']);
         self::assertSame('context_budget_exhausted', $r['wentOn']['after']);
         self::assertSame(1, $r['wentOn']['times']);
+        self::assertGreaterThan(0, $r['wentOn']['stepsBefore'], 'the briefing fit before the first read');
         self::assertLessThan(12, $r['wentOn']['stepsBefore'], 'it paused for its window before its ceiling');
         self::assertSame(12, $this->ops->ceilings[1], 'a leg\'s ceiling: less than what is left of the sixty');
     }
@@ -249,7 +253,7 @@ final class TheHouseGoesOnAfterAPauseTest extends TestCase
         self::assertArrayNotHasKey('wentOn', $r);
 
         // Typed, and the pause came for the window before them: the rest of what was typed is what is left.
-        $r = $this->agent(static fn (int $call): string|array => $call <= 8 ? self::reads($call) : 'Done.', input: ['steps' => 30], windows: [3200], result: str_repeat('lorem ipsum ', 400));
+        $r = $this->agent(static fn (int $call): string|array => $call <= 8 ? self::reads($call) : 'Done.', input: ['steps' => 30], windows: [self::SMALL], result: str_repeat('lorem ipsum ', 400));
         self::assertSame(30 - $r['wentOn']['stepsBefore'], $this->ops->ceilings[1]);
     }
 

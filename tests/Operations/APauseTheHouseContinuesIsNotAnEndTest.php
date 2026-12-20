@@ -146,6 +146,9 @@ final class APauseTheHouseContinuesIsNotAnEndTest extends TestCase
         self::assertSame('context_budget_exhausted', $r['termination']['reason']);
         self::assertSame(1, $r['wentOn']['times']);
         self::assertSame('context_budget_exhausted', $r['wentOn']['after']);
+        self::assertNotNull($this->firstCallOfTheLegThatFollowed);
+        self::assertContains($this->firstCallOfTheLegThatFollowed - 1, [1, 2], 'a read filled the window');
+        self::assertContains($this->modelCalls - $this->firstCallOfTheLegThatFollowed + 1, [1, 2], 'the next leg read too');
         self::assertContains(true, $this->wouldCloseUnrun, 'the control: the record would close, and the house paused over it');
         $this->assertNothingRanAndNothingClosed($r);
     }
@@ -258,8 +261,8 @@ final class APauseTheHouseContinuesIsNotAnEndTest extends TestCase
         );
     }
 
-    /** A window so small that what a leg reads fills it within two calls: before the epilogue's budget runs out. */
-    private const SMALL = 4500;
+    /** Room for the full capability briefing on both legs, but at most two large reads before a pause. */
+    private const SMALL = 5600;
 
     /**
      * One invocation of `agent`, with the real loop built anew for each leg. Its model calls a tool that changes

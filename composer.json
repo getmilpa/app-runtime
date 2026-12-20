@@ -32,7 +32,8 @@
         "milpa/command": "<0.25",
         "milpa/devtools": "<0.44.1",
         "milpa/event-store": "<0.6",
-        "milpa/ai-gateway": "<0.42.0"
+        "milpa/ai-gateway": "<0.42.0",
+        "milpa/sql": "<0.2.2"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.75",
@@ -43,8 +44,11 @@
         "milpa/devtools": ">=0.44.1 <1.0",
         "milpa/event-store": ">=0.6 <1.0",
         "milpa/events": ">=0.4 <1.0",
+        "milpa/jobs": ">=0.2 <1.0",
         "milpa/mcp-server": ">=0.7 <1.0",
         "milpa/mercure": "*",
+        "milpa/openapi": ">=0.2 <1.0",
+        "milpa/sql": ">=0.2.2 <1.0",
         "phpstan/phpdoc-parser": "^2.3",
         "phpstan/phpstan": "^2.1",
         "phpunit/phpunit": "^11.5"

@@ -63,14 +63,7 @@ final class AppKernel
         $config = SecretOverlay::sobre($config, $root);
 
         $container = $boot['container'];
-        $psr11 = $container->getContainer();
-        if ($logger === null && $psr11->has(LoggerInterface::class)) {
-            $candidate = $container->get(LoggerInterface::class);
-            if ($candidate instanceof LoggerInterface) {
-                $logger = $candidate;
-            }
-        }
-        $resolvedLogger = $logger ?? new NullLogger();
+        $resolvedLogger = $logger ?? self::logger($container);
         $dispatcher = new EventDispatcher($resolvedLogger);
 
         $kernel = Kernel::boot([
@@ -86,6 +79,7 @@ final class AppKernel
         // Register the booted Kernel into its own container so post-boot handlers on every surface
         // (CLI, MCP, HTTP) resolve the same application root and catalogue.
         $container->registerService(Kernel::class, $kernel);
+        CapabilityDefaults::wire($kernel, $config);
 
         return $kernel;
     }
@@ -102,65 +96,68 @@ final class AppKernel
     public static function httpMiddleware(Kernel $kernel, ResponseFactoryInterface $psr17, ?string $root = null): array
     {
         $container = $kernel->container();
-        $psr11 = $container->getContainer();
-
-        $logger = $psr11->has(LoggerInterface::class) ? $container->get(LoggerInterface::class) : null;
-        $resolvedLogger = $logger instanceof LoggerInterface ? $logger : new NullLogger();
-
         /** @var list<MiddlewareInterface|class-string<MiddlewareInterface>> $middleware */
-        $middleware = [
-            new ExceptionMiddleware($psr17, $resolvedLogger),
-        ];
+        $middleware = [new ExceptionMiddleware($psr17, self::logger($container))];
 
-        if (interface_exists(CredentialVerifier::class) && class_exists(AuthenticateMiddleware::class) && $psr11->has(CredentialVerifier::class)) {
-            $verifier = $container->get(CredentialVerifier::class);
+        if (interface_exists(CredentialVerifier::class) && class_exists(AuthenticateMiddleware::class)) {
+            $verifier = self::registered($container, CredentialVerifier::class);
             if ($verifier instanceof CredentialVerifier) {
                 $middleware[] = new AuthenticateMiddleware($verifier);
             }
         }
 
-        if ($psr11->has(PasskeySessionMiddleware::class)) {
-            $passkey = $container->get(PasskeySessionMiddleware::class);
-            if ($passkey instanceof MiddlewareInterface) {
-                $middleware[] = $passkey;
-            }
+        $passkey = self::registered($container, PasskeySessionMiddleware::class);
+        if ($passkey instanceof MiddlewareInterface) {
+            $middleware[] = $passkey;
         }
 
-        $httpConfigFile = ($root ?? $kernel->root()) . '/config/http.php';
-        if (is_file($httpConfigFile)) {
-            $httpConfig = require $httpConfigFile;
-            if (\is_array($httpConfig) && isset($httpConfig['middleware'])) {
-                if (!\is_array($httpConfig['middleware'])) {
-                    throw new \InvalidArgumentException("config/http.php 'middleware' must be a list of MiddlewareInterface instances or class-strings.");
-                }
-                foreach ($httpConfig['middleware'] as $index => $entry) {
-                    if ($entry instanceof MiddlewareInterface) {
-                        $middleware[] = $entry;
-                        continue;
-                    }
-                    if (\is_string($entry) && $entry !== '' && class_exists($entry) && is_subclass_of($entry, MiddlewareInterface::class)) {
-                        /** @var class-string<MiddlewareInterface> $entry */
-                        $middleware[] = $entry;
-                        continue;
-                    }
-                    if (\is_string($entry) && $entry !== '' && $psr11->has($entry)) {
-                        $resolved = $container->get($entry);
-                        if ($resolved instanceof MiddlewareInterface) {
-                            $middleware[] = $resolved;
-                            continue;
-                        }
-                    }
-
-                    throw new \InvalidArgumentException(\sprintf(
-                        "config/http.php 'middleware'[%s] must be a %s instance, class-string, or registered middleware service.",
-                        (string) $index,
-                        MiddlewareInterface::class,
-                    ));
-                }
-            }
+        $file = ($root ?? $kernel->root()) . '/config/http.php';
+        $http = is_file($file) ? require $file : [];
+        $entries = \is_array($http) ? ($http['middleware'] ?? []) : [];
+        if (!\is_array($entries)) {
+            throw new \InvalidArgumentException("config/http.php 'middleware' must be a list of MiddlewareInterface instances or class-strings.");
+        }
+        foreach ($entries as $index => $entry) {
+            $middleware[] = self::middleware($container, $entry, $index);
         }
 
         return $middleware;
+    }
+
+    /** @return MiddlewareInterface|class-string<MiddlewareInterface> */
+    private static function middleware(DIContainerInterface $container, mixed $entry, int|string $index): MiddlewareInterface|string
+    {
+        if ($entry instanceof MiddlewareInterface) {
+            return $entry;
+        }
+        if (\is_string($entry) && $entry !== '') {
+            if (class_exists($entry) && is_subclass_of($entry, MiddlewareInterface::class)) {
+                return $entry;
+            }
+            $resolved = self::registered($container, $entry);
+            if ($resolved instanceof MiddlewareInterface) {
+                return $resolved;
+            }
+        }
+
+        throw new \InvalidArgumentException(\sprintf(
+            "config/http.php 'middleware'[%s] must be a %s instance, class-string, or registered middleware service.",
+            (string) $index,
+            MiddlewareInterface::class,
+        ));
+    }
+
+    /** Look up only explicitly registered services. Avoid autowiring optional middleware. */
+    private static function registered(DIContainerInterface $container, string $id): mixed
+    {
+        return $container->getContainer()->has($id) ? $container->get($id) : null;
+    }
+
+    private static function logger(DIContainerInterface $container): LoggerInterface
+    {
+        $logger = self::registered($container, LoggerInterface::class);
+
+        return $logger instanceof LoggerInterface ? $logger : new NullLogger();
     }
 
     /**
@@ -177,12 +174,9 @@ final class AppKernel
      */
     public static function dispatcherOf(Kernel $kernel): ?MilpaEventDispatcherInterface
     {
-        $container = $kernel->container();
-        if ($container->getContainer()->has(MilpaEventDispatcherInterface::class)) {
-            $candidate = $container->get(MilpaEventDispatcherInterface::class);
-            if ($candidate instanceof MilpaEventDispatcherInterface) {
-                return $candidate;
-            }
+        $candidate = self::registered($kernel->container(), MilpaEventDispatcherInterface::class);
+        if ($candidate instanceof MilpaEventDispatcherInterface) {
+            return $candidate;
         }
 
         try {

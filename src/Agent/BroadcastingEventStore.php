@@ -62,7 +62,7 @@ use Psr\Log\NullLogger;
  * Y los eventos que el proyector traduce a `null` tampoco: ese `null` es la afirmación de que ese
  * hecho no cambia lo que se ve, no un descarte por descuido.
  */
-final readonly class BroadcastingEventStore implements EventStoreInterface, FirstEventInterface, ProjectedReplayInterface
+readonly class BroadcastingEventStore implements EventStoreInterface, FirstEventInterface, ProjectedReplayInterface
 {
     public const TOPIC_PREFIX = 'milpa/sessions/';
 
@@ -80,7 +80,12 @@ final readonly class BroadcastingEventStore implements EventStoreInterface, Firs
         // PRIMERO SE GUARDA. Si esto lanza, no se empuja nada: nadie debe ver moverse una tarjeta por
         // un hecho que el sistema no llegó a recordar.
         $this->inner->append($event);
+        $this->publish($event);
+    }
 
+    /** Project only the event confirmed by the underlying store. */
+    final protected function publish(Event $event): void
+    {
         if (!str_starts_with($event->streamId, SessionStore::PREFIX)) {
             return;
         }

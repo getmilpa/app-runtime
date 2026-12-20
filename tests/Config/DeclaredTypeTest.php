@@ -106,6 +106,33 @@ final class DeclaredTypeTest extends TestCase
         $this->assertRejected(static fn (): mixed => $type->coerce('{"count":"2"}'), "field 'count' does not conform");
     }
 
+    public function testOnlyTransportTextIsDecodedAndObjectKeysKeepTheirShape(): void
+    {
+        $map = DeclaredType::mapOf(DeclaredType::integer(), DeclaredType::boolean());
+        self::assertSame([true], $map->coerce('{"0":true}'));
+        self::assertSame([true], $map->coerce((object) [true]));
+        $this->assertRejected(static fn () => $map->coerce('[true]'), "received string \"[true]\"");
+        $this->assertRejected(static fn () => $map->coerce([true]), 'received array');
+        $this->assertRejected(static fn () => $map->coerce('{"0":"true"}'), "map entry '0' does not conform");
+
+        $shape = DeclaredType::shape(['key' => ['type' => DeclaredType::literal(false), 'optional' => true]]);
+        self::assertSame(['key' => false], $shape->coerce(['key' => false]));
+        self::assertInstanceOf(\stdClass::class, $shape->coerce('{}'));
+        $this->assertRejected(static fn () => $shape->coerce('[]'), 'expected a JSON object');
+        $this->assertRejected(static fn () => $shape->coerce(['key' => 'false']), "field 'key' does not conform");
+    }
+
+    public function testNamedUnionArgumentsAndExactNumbersKeepTheirOriginalOrder(): void
+    {
+        $ordered = DeclaredType::union(first: DeclaredType::text(), second: DeclaredType::integer());
+        self::assertSame('12', $ordered->coerce('12'));
+        self::assertSame(0, DeclaredType::integer()->coerce('-0'));
+        self::assertFalse(DeclaredType::boolean()->coerce('false'));
+        self::assertFalse(DeclaredType::literal(false)->coerce('false'));
+        $this->assertRejected(static fn () => DeclaredType::integer()->coerce(\PHP_INT_MAX . '0'), 'base-10 integer');
+        $this->assertRejected(static fn () => DeclaredType::literal('true')->coerce(true), "expected 'true'");
+    }
+
     /** @param callable(): mixed $operation */
     private function assertRejected(callable $operation, string $message): void
     {

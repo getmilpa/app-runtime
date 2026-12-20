@@ -75,7 +75,7 @@ final readonly class DeclaredType
             throw new \InvalidArgumentException('A declared union requires at least one member.');
         }
 
-        return new self('union', members: $members);
+        return new self('union', members: array_values($members));
     }
 
     /** Declare a JSON list whose items share one type. */
@@ -156,43 +156,27 @@ final readonly class DeclaredType
 
     private function conformString(mixed $value): string
     {
-        if (\is_string($value)) {
-            return $value;
-        }
-
-        throw $this->mismatch($value);
+        return \is_string($value) ? $value : throw $this->mismatch($value);
     }
 
     private function conformInteger(mixed $value, bool $transport): int
     {
-        if (\is_int($value)) {
-            return $value;
-        }
+        $integer = $transport && \is_string($value) && preg_match('/^-?(?:0|[1-9]\d*)$/D', $value) === 1
+            ? filter_var($value, \FILTER_VALIDATE_INT)
+            : $value;
 
-        if ($transport && \is_string($value) && preg_match('/^-?(?:0|[1-9]\d*)$/D', $value) === 1) {
-            $integer = filter_var($value, \FILTER_VALIDATE_INT);
-            if (\is_int($integer)) {
-                return $integer;
-            }
-        }
-
-        throw $this->mismatch($value, 'only a base-10 integer spelling is accepted from text');
+        return \is_int($integer) ? $integer
+            : throw $this->mismatch($value, 'only a base-10 integer spelling is accepted from text');
     }
 
     private function conformBoolean(mixed $value, bool $transport): bool
     {
-        if (\is_bool($value)) {
-            return $value;
-        }
-
-        if ($transport && $value === 'true') {
-            return true;
-        }
-        if ($transport && $value === 'false') {
-            return false;
-        }
-
-        throw $this->mismatch($value, 'only the exact text `true` or `false` is accepted from text');
+        return match (true) {
+            \is_bool($value) => $value,
+            $transport && $value === 'true' => true,
+            $transport && $value === 'false' => false,
+            default => throw $this->mismatch($value, 'only the exact text `true` or `false` is accepted from text'),
+        };
     }
 
     /** @return array<mixed>|\stdClass */
@@ -209,18 +193,21 @@ final readonly class DeclaredType
 
     private function conformLiteral(mixed $value, bool $transport): string|bool
     {
-        if ($value === $this->literal) {
-            return $value;
-        }
+        return match (true) {
+            $this->literal !== null && $value === $this->literal => $this->literal,
+            $transport && \is_bool($this->literal) && $value === ($this->literal ? 'true' : 'false') => $this->literal,
+            default => throw $this->mismatch($value),
+        };
+    }
 
-        if ($transport && \is_bool($this->literal) && \is_string($value)) {
-            $spelling = $this->literal ? 'true' : 'false';
-            if ($value === $spelling) {
-                return $this->literal;
-            }
+    /** Nested values are already decoded. Keep the error chain and the offending key. */
+    private function nested(mixed $value, string $at): mixed
+    {
+        try {
+            return $this->conform($value, transport: false);
+        } catch (\InvalidArgumentException $error) {
+            throw new \InvalidArgumentException("{$at} does not conform: {$error->getMessage()}", previous: $error);
         }
-
-        throw $this->mismatch($value);
     }
 
     private function conformUnion(mixed $value, bool $transport): mixed
@@ -246,14 +233,7 @@ final readonly class DeclaredType
 
         $conformed = [];
         foreach ($value as $index => $item) {
-            try {
-                $conformed[] = $this->value()->conform($item, transport: false);
-            } catch (\InvalidArgumentException $error) {
-                throw new \InvalidArgumentException(
-                    "item {$index} does not conform: {$error->getMessage()}",
-                    previous: $error,
-                );
-            }
+            $conformed[] = $this->value()->nested($item, "item {$index}");
         }
 
         return $conformed;
@@ -262,61 +242,36 @@ final readonly class DeclaredType
     /** @return array<int|string, mixed>|\stdClass */
     private function conformMap(mixed $value, bool $transport): array|\stdClass
     {
-        $rawValue = $value;
-        $expectsJsonObject = $transport && \is_string($value);
-        $value = $this->decodeStructuredTransport($value, $transport);
-        if ($expectsJsonObject && !$value instanceof \stdClass) {
-            throw $this->mismatch($rawValue, 'expected a JSON object');
-        }
-        $isObject = $value instanceof \stdClass;
-        if ($isObject) {
-            $value = get_object_vars($value);
-        }
-        if (!\is_array($value) || (!$isObject && array_is_list($value))) {
-            throw $this->mismatch($value, 'expected a JSON object');
-        }
-
         $conformed = [];
-        foreach ($value as $key => $item) {
-            try {
-                $conformedKey = $this->key()->conform($key, transport: false);
-            } catch (\InvalidArgumentException $error) {
-                throw new \InvalidArgumentException(
-                    "map key '{$key}' does not conform: {$error->getMessage()}",
-                    previous: $error,
-                );
-            }
-
-            try {
-                $conformed[$conformedKey] = $this->value()->conform($item, transport: false);
-            } catch (\InvalidArgumentException $error) {
-                throw new \InvalidArgumentException(
-                    "map entry '{$key}' does not conform: {$error->getMessage()}",
-                    previous: $error,
-                );
-            }
+        foreach ($this->objectFields($value, $transport) as $key => $item) {
+            $conformedKey = $this->key()->nested($key, "map key '{$key}'");
+            $conformed[$conformedKey] = $this->value()->nested($item, "map entry '{$key}'");
         }
 
         return $conformed === [] ? new \stdClass() : $conformed;
     }
 
+    /**
+     * Transport JSON must decode to an object, even when its keys look like a list.
+     * An associative array supplied by a PHP caller already represents an object.
+     *
+     * @return array<int|string, mixed>
+     */
+    private function objectFields(mixed $value, bool $transport): array
+    {
+        $decoded = $this->decodeStructuredTransport($value, $transport);
+
+        return match (true) {
+            $decoded instanceof \stdClass => get_object_vars($decoded),
+            \is_array($value) && !array_is_list($value) => $value,
+            default => throw $this->mismatch($value, 'expected a JSON object'),
+        };
+    }
+
     /** @return array<string, mixed>|\stdClass */
     private function conformShape(mixed $value, bool $transport): array|\stdClass
     {
-        $rawValue = $value;
-        $expectsJsonObject = $transport && \is_string($value);
-        $value = $this->decodeStructuredTransport($value, $transport);
-        if ($expectsJsonObject && !$value instanceof \stdClass) {
-            throw $this->mismatch($rawValue, 'expected a JSON object');
-        }
-        $isObject = $value instanceof \stdClass;
-        if ($isObject) {
-            $value = get_object_vars($value);
-        }
-        if (!\is_array($value) || (!$isObject && array_is_list($value))) {
-            throw $this->mismatch($value, 'expected a JSON object');
-        }
-
+        $value = $this->objectFields($value, $transport);
         foreach ($value as $name => $_) {
             if (!\is_string($name) || !isset($this->fields[$name])) {
                 throw $this->mismatch($value, "field '{$name}' is not declared");
@@ -332,14 +287,7 @@ final readonly class DeclaredType
                 continue;
             }
 
-            try {
-                $conformed[$name] = $field['type']->conform($value[$name], transport: false);
-            } catch (\InvalidArgumentException $error) {
-                throw new \InvalidArgumentException(
-                    "field '{$name}' does not conform: {$error->getMessage()}",
-                    previous: $error,
-                );
-            }
+            $conformed[$name] = $field['type']->nested($value[$name], "field '{$name}'");
         }
 
         return $conformed === [] ? new \stdClass() : $conformed;
@@ -361,22 +309,10 @@ final readonly class DeclaredType
     private function containersToArrays(mixed $value): mixed
     {
         if ($value instanceof \stdClass) {
-            $properties = get_object_vars($value);
-            if ($properties === []) {
-                return $value;
-            }
-            $value = $properties;
-        }
-        if (!\is_array($value)) {
-            return $value;
+            $value = get_object_vars($value) ?: $value;
         }
 
-        $normalized = [];
-        foreach ($value as $key => $item) {
-            $normalized[$key] = $this->containersToArrays($item);
-        }
-
-        return $normalized;
+        return \is_array($value) ? array_map($this->containersToArrays(...), $value) : $value;
     }
 
     private function key(): self
@@ -391,12 +327,10 @@ final readonly class DeclaredType
 
     private function mismatch(mixed $value, ?string $detail = null): \InvalidArgumentException
     {
-        $message = 'expected ' . $this->description() . ', received ' . $this->describeValue($value);
-        if ($detail !== null) {
-            $message .= "; {$detail}";
-        }
-
-        return new \InvalidArgumentException($message);
+        return new \InvalidArgumentException(
+            'expected ' . $this->description() . ', received ' . $this->describeValue($value)
+            . ($detail === null ? '' : "; {$detail}"),
+        );
     }
 
     private function describeValue(mixed $value): string
