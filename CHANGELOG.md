@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.244.2](https://github.com/getmilpa/app-runtime/compare/v0.244.1...v0.244.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **app-runtime:** exclude private admin wire state from candidates and trials ([#935](https://github.com/getmilpa/app-runtime/issues/935)) ([470ae05](https://github.com/getmilpa/app-runtime/commit/470ae05083d15605129b2b7c2d3358b7505f82d4))
+
 ## [0.244.1](https://github.com/getmilpa/app-runtime/compare/v0.244.0...v0.244.1) (2026-12-20)
 
 
