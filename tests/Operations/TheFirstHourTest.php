@@ -15,7 +15,11 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Operations;
 
 use Milpa\AppRuntime\Operations\AgentOperations;
+use Milpa\AppRuntime\Support\CapabilityIndex;
 use Milpa\AppRuntime\Support\Operations;
+use Milpa\AppRuntime\Web\PasskeyPlugin;
+use Milpa\Console\Rendering\JsonCliRenderer;
+use Milpa\Console\Rendering\PlainTextCliRenderer;
 use Milpa\Attributes\PluginMetadata;
 use Milpa\Command\Operation;
 use Milpa\Container\DIContainer;
@@ -30,6 +34,10 @@ use Milpa\Runtime\Kernel;
 use Milpa\ToolRuntime\ToolRegistry;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Server\MiddlewareInterface;
+use Psr\Http\Server\RequestHandlerInterface;
 use Psr\Log\NullLogger;
 
 /**
@@ -103,9 +111,8 @@ final class TheFirstHourTest extends TestCase
         self::assertNotSame([], $answer['next'], 'a newborn app always has a next step');
         foreach ($answer['next'] as $step) {
             self::assertSame(['step', 'command', 'why'], array_keys($step));
-            self::assertMatchesRegularExpression('#^php bin/coa ([a-z:]+)#', $step['command']);
-            preg_match('#^php bin/coa ([a-z:]+)#', $step['command'], $m);
-            self::assertContains($m[1], $offered, sprintf('«%s» must be a command this app offers', $step['command']));
+            self::assertSame(1, preg_match('#^php bin/coa ([a-z:]+)#', $step['command'], $m));
+            self::assertContains($m[1] ?? '', $offered, sprintf('«%s» must be a command this app offers', $step['command']));
         }
         self::assertSame('php bin/coa serve', end($answer['next'])['command'], 'seeing it is always the last step');
 
@@ -127,12 +134,63 @@ final class TheFirstHourTest extends TestCase
                 self::assertStringEndsWith(' --sign', $command, sprintf('«%s» would be refused as printed', $command));
             }
         }
-        $grown = array_column($operations->houseStart($this->vendorWith([
+        $vendor = $this->vendorWith([
             $this->package('milpa/devtools', 'devtools'),
             $this->package('milpa/auth', 'identity'),
-        ]))['next'], 'command');
+        ]);
+        $pending = array_column($operations->houseStart($vendor)['next'], 'command');
+        self::assertContains('php bin/coa capabilities:enable milpa/auth --sign', $pending);
+        self::assertNotContains('php bin/coa capabilities:enable milpa/devtools --sign', $pending);
+
+        file_put_contents($this->root . '/config/plugins.php', '<?php return [\\' . PasskeyPlugin::class . '::class];');
+        $grown = array_column($operations->houseStart($vendor)['next'], 'command');
         self::assertNotContains('php bin/coa capabilities:enable milpa/devtools --sign', $grown);
         self::assertNotContains('php bin/coa capabilities:enable milpa/auth --sign', $grown);
+    }
+
+    #[Test]
+    public function house_start_tables_the_wiring_state_and_proposes_only_runnable_repairs(): void
+    {
+        $operations = $this->booted();
+        $sql = $this->package('milpa/sql', 'sql');
+        $sql['extra']['milpa']['capability']['operations'] = ['Milpa\\Sql\\Operations\\DbOperations'];
+        $vendor = $this->vendorWith([$sql, $this->package('milpa/core', 'core')]);
+        CapabilityIndex::write(['capabilities' => [
+            'milpa/sql' => ['id' => 'published', 'wired' => true],
+            'example/extra' => ['id' => 'extra', 'title' => 'Extra'],
+        ]], '2026-01-01T00:00:00Z', $this->root);
+
+        $answer = $operations->houseStart($vendor);
+        self::assertContains('example/extra', array_column($answer['capabilities']['available'], 'package'));
+        self::assertNotContains('php bin/coa capabilities:refresh', array_column($answer['next'], 'command'));
+        $command = 'php bin/coa capabilities:enable milpa/sql --sign';
+        $repairs = array_values(array_filter($answer['next'], static fn (array $step): bool => $step['command'] === $command));
+        self::assertCount(1, $repairs);
+        self::assertStringContainsString('without running Composer', $repairs[0]['why']);
+
+        $json = json_decode((new JsonCliRenderer())->present($answer)[0], true, flags: \JSON_THROW_ON_ERROR);
+        self::assertSame([
+            ['capability' => 'core', 'package' => 'milpa/core', 'wired' => true],
+            ['capability' => 'sql', 'package' => 'milpa/sql', 'wired' => false],
+        ], $json['result']['capabilities']['installed']);
+        $text = implode("\n", (new PlainTextCliRenderer())->present($answer));
+        self::assertMatchesRegularExpression('/installed:\n +capability +package +wired\n +core +milpa\/core +yes\n +sql +milpa\/sql +no\n +available:/', $text);
+        self::assertStringContainsString($command, $text);
+
+        $schemas = array_column($operations->operations(), 'outputSchema', 'name');
+        $schema = $schemas['house:start']['properties'] ?? self::fail('Missing house:start schema');
+        foreach (['installed', 'available'] as $key) {
+            $items = $schema['capabilities']['properties'][$key]['items'];
+            self::assertSame(array_keys($answer['capabilities'][$key][0]), array_keys($items['properties']));
+            self::assertSame(array_keys($items['properties']), $items['required']);
+        }
+        self::assertSame('boolean', $schema['capabilities']['properties']['installed']['items']['properties']['wired']['type']);
+        self::assertSame(array_keys($repairs[0]), array_keys($schema['next']['items']['properties']));
+
+        $this->declareOperations(['AgentOperations']);
+        $limited = $operations->houseStart($vendor);
+        self::assertSame($answer['capabilities']['installed'], $limited['capabilities']['installed']);
+        self::assertNotContains($command, array_column($limited['next'], 'command'));
     }
 
     #[Test]
@@ -212,13 +270,13 @@ final class TheFirstHourTest extends TestCase
         $operations = $this->booted();
 
         $answer = $operations->serve(['dry_run' => true]);
-        self::assertIsArray($answer);
+        self::assertArrayHasKey('ok', $answer);
         self::assertFalse($answer['ok']);
         self::assertStringContainsString('no public/', $answer['error']);
 
         mkdir($this->root . '/public');
         $answer = $operations->serve(['dry_run' => true]);
-        self::assertIsArray($answer);
+        self::assertArrayHasKey('ok', $answer);
         self::assertTrue($answer['ok']);
         self::assertSame('PHP_CLI_SERVER_WORKERS=8 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S 127.0.0.1:8000 -t public', $answer['command']);
         self::assertSame('http://localhost:8000/', $answer['url'], 'the address the passkey door will accept');
@@ -227,7 +285,7 @@ final class TheFirstHourTest extends TestCase
         // POSITIVE CONTROL: the skeleton's router, once shipped, is part of the command.
         file_put_contents($this->root . '/public/router.php', '<?php return false;');
         $answer = $operations->serve(['dry_run' => true, 'host' => '0.0.0.0', 'port' => 8730]);
-        self::assertIsArray($answer);
+        self::assertArrayHasKey('ok', $answer);
         self::assertSame('PHP_CLI_SERVER_WORKERS=8 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S 0.0.0.0:8730 -t public public/router.php', $answer['command']);
         self::assertSame('http://localhost:8730/', $answer['url'], 'bound everywhere, opened at the relying party');
         self::assertSame('public/router.php', $answer['router']);
@@ -240,12 +298,12 @@ final class TheFirstHourTest extends TestCase
         $operations = $this->booted();
 
         $answer = $operations->serve(['dry_run' => true, 'port' => 70000]);
-        self::assertIsArray($answer);
+        self::assertArrayHasKey('ok', $answer);
         self::assertFalse($answer['ok']);
         self::assertStringContainsString('port', $answer['error']);
 
         $answer = $operations->serve(['dry_run' => true, 'host' => 'a b; rm -rf /']);
-        self::assertIsArray($answer);
+        self::assertArrayHasKey('ok', $answer);
         self::assertFalse($answer['ok']);
         self::assertStringContainsString('host', $answer['error']);
     }
@@ -266,7 +324,7 @@ final class TheFirstHourTest extends TestCase
         foreach ($malformed as $field => $inputs) {
             foreach ($inputs as $input) {
                 $answer = $operations->serve($input);
-                self::assertIsArray($answer, json_encode($input, \JSON_THROW_ON_ERROR));
+                self::assertArrayHasKey('ok', $answer, json_encode($input, \JSON_THROW_ON_ERROR));
                 self::assertFalse($answer['ok'], json_encode($input, \JSON_THROW_ON_ERROR) . ' must be refused, not defaulted');
                 self::assertStringContainsString($field, $answer['error']);
             }
@@ -275,7 +333,7 @@ final class TheFirstHourTest extends TestCase
         // POSITIVE CONTROL: the same fields, well-formed — a digit string port included — are accepted; and a
         // negative string port reaches the range check with the same words as a negative int.
         $answer = $operations->serve(['dry_run' => true, 'host' => 'localhost', 'port' => '8730']);
-        self::assertIsArray($answer);
+        self::assertArrayHasKey('ok', $answer);
         self::assertTrue($answer['ok']);
         self::assertSame('PHP_CLI_SERVER_WORKERS=8 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S localhost:8730 -t public', $answer['command']);
         self::assertSame($operations->serve(['dry_run' => true, 'port' => -5]), $operations->serve(['dry_run' => true, 'port' => '-5']));
@@ -288,27 +346,27 @@ final class TheFirstHourTest extends TestCase
         $operations = $this->booted();
 
         $answer = $operations->serve(['dry_run' => true]);
-        self::assertIsArray($answer);
+        self::assertArrayHasKey('ok', $answer);
         self::assertSame(AgentOperations::SERVE_WORKERS, $answer['workers'], 'the measured default (greenhouse evidence/1035)');
         self::assertSame(8, AgentOperations::SERVE_WORKERS);
 
         $answer = $operations->serve(['dry_run' => true, 'workers' => '3']);
-        self::assertIsArray($answer);
+        self::assertArrayHasKey('ok', $answer);
         self::assertSame('PHP_CLI_SERVER_WORKERS=3 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S 127.0.0.1:8000 -t public', $answer['command']);
 
         // `workers: 1` is the bare server — the variable is NOT passed, because php -S would only warn about it.
         $answer = $operations->serve(['dry_run' => true, 'workers' => 1]);
-        self::assertIsArray($answer);
+        self::assertArrayHasKey('ok', $answer);
         self::assertSame(1, $answer['workers']);
         self::assertSame(\PHP_BINARY . ' -d opcache.revalidate_freq=0 -S 127.0.0.1:8000 -t public', $answer['command']);
 
         // An inherited, valid value is the caller's choice and wins over the default; the input wins over both.
         putenv('PHP_CLI_SERVER_WORKERS=4');
         $answer = $operations->serve(['dry_run' => true]);
-        self::assertIsArray($answer);
+        self::assertArrayHasKey('ok', $answer);
         self::assertSame(4, $answer['workers']);
         $answer = $operations->serve(['dry_run' => true, 'workers' => 2]);
-        self::assertIsArray($answer);
+        self::assertArrayHasKey('ok', $answer);
         self::assertSame(2, $answer['workers']);
     }
 
@@ -320,7 +378,7 @@ final class TheFirstHourTest extends TestCase
 
         foreach ([0, -2, 257, 'abc', 2.5, true, ['8']] as $workers) {
             $answer = $operations->serve(['dry_run' => true, 'workers' => $workers]);
-            self::assertIsArray($answer);
+            self::assertArrayHasKey('ok', $answer);
             self::assertFalse($answer['ok'], var_export($workers, true) . ' must be refused');
             self::assertStringContainsString('workers', $answer['error']);
         }
@@ -328,12 +386,12 @@ final class TheFirstHourTest extends TestCase
         foreach (['1', '0', 'abc', '-3'] as $inherited) {
             putenv('PHP_CLI_SERVER_WORKERS=' . $inherited);
             $answer = $operations->serve(['dry_run' => true]);
-            self::assertIsArray($answer);
+            self::assertArrayHasKey('ok', $answer);
             self::assertFalse($answer['ok'], 'inherited ' . $inherited);
             self::assertStringContainsString('PHP_CLI_SERVER_WORKERS=' . $inherited, $answer['error']);
             // POSITIVE CONTROL: the same environment, with the caller saying how many — accepted.
             $answer = $operations->serve(['dry_run' => true, 'workers' => 1]);
-            self::assertIsArray($answer);
+            self::assertArrayHasKey('ok', $answer);
             self::assertTrue($answer['ok']);
         }
     }
@@ -449,7 +507,7 @@ final class TheFirstHourTest extends TestCase
         // `php -S ::1:8000` is «Invalid address»; in brackets it binds. A bare literal is bracketed, not refused.
         foreach (['::1', '[::1]'] as $host) {
             $answer = $operations->serve(['dry_run' => true, 'host' => $host, 'port' => 8731]);
-            self::assertIsArray($answer);
+            self::assertArrayHasKey('ok', $answer);
             self::assertTrue($answer['ok'], $host);
             self::assertSame('PHP_CLI_SERVER_WORKERS=8 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S [::1]:8731 -t public', $answer['command']);
             self::assertSame('http://localhost:8731/', $answer['url']);
@@ -457,7 +515,7 @@ final class TheFirstHourTest extends TestCase
         // POSITIVE CONTROLS: what is not an address and not a name is refused by name.
         foreach (['zz::gg', '-x', '[not-v6]'] as $host) {
             $answer = $operations->serve(['dry_run' => true, 'host' => $host]);
-            self::assertIsArray($answer);
+            self::assertArrayHasKey('ok', $answer);
             self::assertFalse($answer['ok'], $host);
             self::assertStringContainsString('host', $answer['error']);
         }
@@ -570,8 +628,12 @@ final class TheFirstHourTest extends TestCase
 }
 
 /** Stands in for a middleware class in the fixture's route declaration. */
-final class FirstHourGuard
+final class FirstHourGuard implements MiddlewareInterface
 {
+    public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+    {
+        return $handler->handle($request);
+    }
 }
 
 /** A booted plugin declaring two routes on one path — the declarer `routes:list` must remember. */
@@ -584,7 +646,7 @@ final class FirstHourGuard
 )]
 final class FirstHourRoutedPlugin implements PluginInterface, RouteProviderInterface
 {
-    public function __construct(private readonly DIContainerInterface $container)
+    public function __construct(DIContainerInterface $container)
     {
     }
 

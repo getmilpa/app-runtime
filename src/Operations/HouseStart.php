@@ -26,15 +26,58 @@ use Milpa\AppRuntime\Support\Capabilities;
  */
 final class HouseStart
 {
+    private const array TEXT = ['type' => 'string'];
+
     public const array OUTPUT = [
         'type' => 'object',
         'properties' => [
             'ok' => ['type' => 'boolean'],
-            'app' => ['type' => 'object', 'description' => 'name, root and the foundation verdict'],
-            'capabilities' => ['type' => 'object', 'description' => 'installed ids, and every available one with the command that switches it on'],
-            'routes' => ['type' => 'object', 'description' => 'count and paths, as routes:list folds them'],
-            'next' => ['type' => 'array', 'items' => ['type' => 'object'], 'description' => 'the next real steps, in order: each {step, command, why} — every command is one this app offers today'],
-            'error' => ['type' => 'string'],
+            'app' => [
+                'type' => 'object',
+                'properties' => ['name' => self::TEXT, 'root' => self::TEXT, 'foundation' => self::TEXT, 'foundation_says' => self::TEXT],
+                'required' => ['name', 'root', 'foundation'],
+            ],
+            'capabilities' => [
+                'type' => 'object',
+                'properties' => [
+                    'installed' => [
+                        'type' => 'array',
+                        'items' => [
+                            'type' => 'object',
+                            'properties' => [
+                                'capability' => self::TEXT,
+                                'package' => self::TEXT,
+                                'wired' => ['type' => 'boolean', 'description' => 'True when every required declaration is present'],
+                            ],
+                            'required' => ['capability', 'package', 'wired'],
+                        ],
+                    ],
+                    'available' => [
+                        'type' => 'array',
+                        'items' => [
+                            'type' => 'object',
+                            'properties' => ['package' => self::TEXT, 'title' => self::TEXT, 'command' => self::TEXT],
+                            'required' => ['package', 'title', 'command'],
+                        ],
+                    ],
+                ],
+                'required' => ['installed', 'available'],
+            ],
+            'routes' => [
+                'type' => 'object',
+                'properties' => ['count' => ['type' => 'integer'], 'paths' => ['type' => 'array', 'items' => self::TEXT]],
+                'required' => ['count', 'paths'],
+            ],
+            'next' => [
+                'type' => 'array',
+                'description' => 'Next steps in order, each with a command this app offers today',
+                'items' => [
+                    'type' => 'object',
+                    'properties' => ['step' => self::TEXT, 'command' => self::TEXT, 'why' => self::TEXT],
+                    'required' => ['step', 'command', 'why'],
+                ],
+            ],
+            'error' => self::TEXT,
         ],
         'required' => ['ok'],
     ];
@@ -46,7 +89,7 @@ final class HouseStart
      *
      * @param Catalogue $state
      *
-     * @return array{installed: list<array{capability: string, package: string}>, available: list<array{package: string, title: string, command: string}>}
+     * @return array{installed: list<array{capability: string, package: string, wired: bool}>, available: list<array{package: string, title: string, command: string}>}
      */
     public static function capabilities(array $state): array
     {
@@ -54,6 +97,7 @@ final class HouseStart
             'installed' => array_map(static fn (array $c): array => [
                 'capability' => (string) $c['id'],
                 'package' => (string) $c['package'],
+                'wired' => $c['wired'],
             ], $state['installed']),
             'available' => array_map(static fn (array $c): array => [
                 'package' => (string) $c['package'],
@@ -73,9 +117,15 @@ final class HouseStart
      */
     public static function next(array $state, array $offered, string $root, bool $unfounded): array
     {
-        $enable = isset($offered['capabilities:enable']) ? array_column($state['available'], 'command', 'package') : [];
-        $next = [];
-        // Discover the catalogue first, then lead with the panel (decision 0241).
+        $canEnable = isset($offered['capabilities:enable']);
+        $enable = $canEnable ? array_column($state['available'], 'command', 'package') : [];
+        $next = array_map(static fn (string $command): array => [
+            'step' => 'finish enabling an installed package',
+            'command' => $command,
+            'why' => 'register only the missing declarations without running Composer',
+        ], $canEnable ? array_column($state['installed'], 'enable_command') : []);
+
+        // After repairs, discover the catalogue and lead with the panel (decision 0241).
         if (isset($state['grow'], $offered['capabilities:refresh'])) {
             $next[] = [
                 'step' => 'see what exists',

@@ -82,7 +82,7 @@ final readonly class CapabilityOperations implements CommandProvider
     private const array ENTRY = [
         'package' => ['type' => 'string', 'description' => 'Composer package accepted by capabilities:enable'],
         'title' => ['type' => 'string', 'description' => 'What it is, in one line'],
-        'unlocks' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'What becomes possible once it is installed'],
+        'unlocks' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'What the package offers once wired'],
         'briefing' => ['type' => 'string', 'description' => 'Short operational guide for this capability, when published'],
         'kind' => ['type' => 'string', 'description' => 'Marketplace entry kind'],
         'graduated' => ['type' => ['string', 'null'], 'description' => 'Version with graduation evidence, if any'],
@@ -106,15 +106,18 @@ final readonly class CapabilityOperations implements CommandProvider
             'hint' => ['type' => 'string', 'description' => 'What to do next when there is something worth suggesting; absent when there is not'],
             'installed' => [
                 'type' => 'array',
-                'description' => 'What this app can do today',
+                'description' => 'Installed packages and the state of their required declarations',
                 'items' => [
                     'type' => 'object',
                     'properties' => [
                         ...self::ENTRY,
                         'id' => ['type' => 'string', 'description' => 'The capability id this house uses in its guards, e.g. «agent-runs»'],
                         'provides' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'The surfaces it contributes'],
+                        'wired' => ['type' => 'boolean', 'description' => 'True when every required declaration is present'],
+                        'unwired' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Missing declarations, only when wired is false'],
+                        'enable_command' => ['type' => 'string', 'description' => 'Signed command to register missing declarations for an installed package without running Composer'],
                     ],
-                    'required' => ['id', 'package', 'title'],
+                    'required' => ['id', 'package', 'title', 'wired'],
                 ],
             ],
             'available' => [
@@ -173,11 +176,11 @@ final readonly class CapabilityOperations implements CommandProvider
             new Operation(
                 name: 'capabilities',
                 effects: EffectProfile::readOnly(),
-                description: 'What this app can do today, and the command that grows it',
+                description: 'Installed capabilities, pending declarations and commands to enable them or add more',
                 handler: fn (array $input): array => Capabilities::answer(),
                 inputSchema: ['type' => 'object', 'properties' => [], 'required' => []],
                 // Discovery publishes the producer edge for enable (evidence/0095, 0098 and 0129).
-                // An installed entry provides a known id and its actual surfaces. An offer can
+                // An installed entry names its declared surfaces and wiring state. An offer can
                 // have a nullable id, a published version and an installation command.
                 outputSchema: self::CATALOGUE,
                 mutating: false,

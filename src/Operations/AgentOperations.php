@@ -136,7 +136,6 @@ use Milpa\AppRuntime\Agent\SessionBookkeeping;
 use Milpa\AppRuntime\Agent\PrerequisiteGate;
 use Milpa\AppRuntime\Agent\ContractProducer;
 use Milpa\AppRuntime\Agent\SessionToolGate;
-use Milpa\AppRuntime\Support\CapabilityIndex;
 use Milpa\AppRuntime\Support\Routes;
 use Milpa\AppRuntime\Support\Events;
 use Milpa\AppRuntime\Support\Operations;
@@ -1313,9 +1312,9 @@ class AgentOperations implements CommandProvider
      * Every step names a command THIS app offers today (an app that does not offer `serve` is not told to
      * serve), and the steps change as they are taken: switch devtools on and the first step disappears.
      *
-     * @param null|string $vendor the vendor root whose `installed.json` says what is switched on; the running
-     *                            app's when null — the same seam as {@see Capabilities::state()}, for the same
-     *                            reason (a provider's constructor is the host's, greenhouse decisions/0212)
+     * @param null|string $vendor the vendor directory containing the installed packages. Its parent
+     *                            holds their declarations. Defaults to the running app as in {@see Capabilities::answer()}
+     *                            (a provider's constructor is the host's, greenhouse decisions/0212)
      *
      * @return array<string, mixed>
      */
@@ -1359,7 +1358,7 @@ class AgentOperations implements CommandProvider
 
         // THE SAME ANSWER `capabilities` GIVES: the derived registry index on top of the offline floor —
         // two doors reading the state through two different sources would disagree the day the index exists.
-        $state = Capabilities::state($vendor, CapabilityIndex::read());
+        $state = Capabilities::answer($vendor);
         $offered = array_column(Operations::all($kernel, $root), 'name', 'name');
         $routes = Routes::table($kernel);
         $foundation = Foundation::answer($root);
