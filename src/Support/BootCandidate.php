@@ -34,7 +34,8 @@ use Milpa\AppRuntime\Config\SecretOverlay;
  * A copy of the house's tree under `var/boot-candidates/<id>/`, with the change applied, minus what a
  * boot never reads and what is too heavy or too private to copy: `var/` (state; an empty one is made, as a
  * trial's), `.git/`, `node_modules/` and every file that holds a secret. Omit the private JSON overlay
- * and its temporary files entirely. Other secrets are linked for the trial mask. Bearer stores and
+ * and its temporary files entirely. Give the panel fresh private storage on first boot. Its signing key
+ * and nonce journal stay in the house. Other secrets are linked for the trial mask. Bearer stores and
  * books of who may do what are also omitted
  * ({@see SecretFiles::withheldFromCopy}: LEFT OUT, never linked — a book is written, and a write through a link
  * would land in the live house; greenhouse decisions/0625).
@@ -142,7 +143,8 @@ final class BootCandidate
         try {
             self::copyTree($root, $path, true);
             foreach (SecretFiles::under($root) as $secret) {
-                if (!str_ends_with('/' . strtolower($secret), SecretOverlay::RUTA)
+                if (!SecretFiles::isAdminWire($secret)
+                    && !str_ends_with('/' . strtolower($secret), SecretOverlay::RUTA)
                     && !str_starts_with(basename($secret), SecretDocument::STAGE_PREFIX)
                     && is_file($root . '/' . $secret)) {
                     if (!is_dir(\dirname($path . '/' . $secret))) {
@@ -364,12 +366,15 @@ final class BootCandidate
         return $directory;
     }
 
-    /** A path the change names, refused when it could leave the candidate. */
+    /** Refuse changes outside the candidate or in the panel's private state. */
     private static function relative(string $path): string
     {
         $path = ltrim(str_replace('\\', '/', $path), '/');
         if ($path === '' || \in_array('..', explode('/', $path), true)) {
             throw new \RuntimeException('a change names a path outside the house: ' . $path);
+        }
+        if (SecretFiles::isAdminWire($path)) {
+            throw new \RuntimeException('a change names private panel state');
         }
 
         return $path;

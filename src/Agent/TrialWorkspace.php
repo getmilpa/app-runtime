@@ -562,7 +562,11 @@ final class TrialWorkspace
             /** @var \SplFileInfo $entry */
             $rel = ltrim(substr($entry->getPathname(), $base), '/');
             // Silenced: the failure is said by the exception.
-            if (($entry->isLink() || ! $entry->isDir()) && self::withheld($rel) && ! @unlink($entry->getPathname())) {
+            // A case variant can pass rsync's literal exclusion. Remove private directories
+            // after their children, leaving unrelated empty directories alone.
+            if ($entry->isLink() || !$entry->isDir()
+                ? self::withheld($rel) && !@unlink($entry->getPathname())
+                : SecretFiles::isAdminWire($rel) && !@rmdir($entry->getPathname())) {
                 throw new \RuntimeException("could not leave «{$rel}» out of the copy, so the copy was not made");
             }
         }
