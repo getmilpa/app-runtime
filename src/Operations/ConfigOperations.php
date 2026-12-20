@@ -20,6 +20,7 @@ use Milpa\AppRuntime\Support\Capabilities;
 use Milpa\AppRuntime\Support\CatalogueBorrower;
 use Milpa\AppRuntime\Support\ChildProcess;
 use Milpa\AppRuntime\Config\MachineOverlay;
+use Milpa\AppRuntime\Config\SecretDocument;
 use Milpa\AppRuntime\Config\SecretOverlay;
 use Milpa\Command\CommandProvider;
 use Milpa\Command\Effect\Authority;
@@ -177,7 +178,7 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
         return new Operation(
             name: 'provider:declare',
             description: 'Declare a provider credential where it can be read and never committed — the value is written, never echoed',
-            handler: fn (array $input): array => $this->declareSecret($input),
+            handler: fn (#[\SensitiveParameter] array $input): array => $this->declareSecret($input),
             inputSchema: [
                 'type' => 'object',
                 'properties' => [
@@ -254,7 +255,7 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
      *
      * @return array<string, mixed>
      */
-    private function declareSecret(array $input): array
+    private function declareSecret(#[\SensitiveParameter] array $input): array
     {
         $key = \is_string($input['key'] ?? null) ? trim($input['key']) : '';
         if (preg_match('/\A[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)*\z/', $key) !== 1) {
@@ -289,23 +290,15 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
             return ['ok' => false, 'error' => '`value` (or `file`) is required unless `forget` is true — a credential declared empty is a credential nobody can use'];
         }
 
-        $file = $root . SecretOverlay::RUTA;
-        $held = \is_array($read = json_decode((string) @file_get_contents($file), true)) ? $read : [];
-        $held = self::editSecret($held, explode('.', $key), $forget ? null : (string) $value);
-
-        if (!is_dir(\dirname($file)) && !@mkdir(\dirname($file), 0o700, true)) {
-            return ['ok' => false, 'error' => 'nothing was written: ' . \dirname(SecretOverlay::RUTA) . ' could not be created'];
+        try {
+            (new SecretDocument($root))->change($key, $forget ? null : (string) $value);
+        } catch (\UnexpectedValueException $error) {
+            return ['ok' => false, 'error' => 'Nothing was written. ' . $error->getMessage()];
+        } catch (\JsonException) {
+            return ['ok' => false, 'error' => 'Nothing was written. Check UTF-8 input and JSON limits for .milpa/secrets.json.'];
+        } catch (\RuntimeException | \Random\RandomException) {
+            return ['ok' => false, 'error' => 'Nothing was written. Check .milpa/secrets.json, directory permissions, locking and disk space.'];
         }
-        // 0600 BEFORE THE BYTES, not after. Writing world-readable and then narrowing leaves a window
-        // in which the key is readable by anything on the machine, and that window is exactly when a
-        // backup or a watcher would read it.
-        $handle = @fopen($file, 'w');
-        if ($handle === false) {
-            return ['ok' => false, 'error' => 'nothing was written: ' . ltrim(SecretOverlay::RUTA, '/') . ' could not be opened'];
-        }
-        @chmod($file, 0o600);
-        fwrite($handle, (string) json_encode($held, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES) . "\n");
-        fclose($handle);
 
         return [
             'ok' => true,
@@ -355,7 +348,7 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
      */
     private static function gitignoreMissing(string $root): ?string
     {
-        if (!is_dir($root . '/.git')) {
+        if (!file_exists($root . '/.git')) {
             // Not a repository: nothing would commit it, so nothing is missing.
             return null;
         }
@@ -366,50 +359,23 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
         return $status === 0 ? null : SecretOverlay::IGNORE_LINE;
     }
 
-    /**
-     * @param array<string, mixed>   $tree
-     * @param non-empty-list<string> $path
-     *
-     * @return array<string, mixed>
-     */
-    private static function editSecret(array $tree, array $path, ?string $value): array
-    {
-        $key = array_shift($path);
-        if ($path !== []) {
-            $child = $tree[$key] ?? null;
-            if ($value === null && !\is_array($child)) {
-                return $tree;
-            }
-            $value = self::editSecret(\is_array($child) ? $child : [], $path, $value);
-        }
-
-        if ($value === null || $value === []) {
-            unset($tree[$key]);
-        } else {
-            $tree[$key] = $value;
-        }
-
-        return $tree;
-    }
-
     /** @return array<string, mixed> */
     private function show(): array
     {
         $root = $this->raiz();
 
+        try {
+            $paths = SecretOverlay::declared($root);
+        } catch (\UnexpectedValueException $error) {
+            // The public ledger switch remains observable during recovery. Never claim that
+            // an unreadable overlay has no credentials.
+            return ['ok' => false, ...MachineOverlay::agent($root), 'error' => $error->getMessage()];
+        }
+
         return [
             'ok' => true,
             ...MachineOverlay::agent($root),
-
-            // WHICH PATHS HOLD A CREDENTIAL — never what they hold.
-            //
-            // The report was BLIND to this: measured on cattle with a key in place, «what is this app
-            // configured with» answered without one sign that a credential existed. A screen deciding
-            // whether to open a provider wizard needs exactly this fact, and it is the whole read
-            // surface {@see SecretOverlay} offers — «there is a key» or «there is none». Nothing here
-            // can reach the value, which is why the answer is safe to print, log and screenshot
-            // (greenhouse decisions/0267).
-            'holds_secrets' => SecretOverlay::declared($root),
+            'holds_secrets' => $paths,
 
             // WHICH KEYS EXIST, because an agent that cannot see the knobs is being asked to know
             // the architecture — the same thing scaffolding exists to remove. greenhouse

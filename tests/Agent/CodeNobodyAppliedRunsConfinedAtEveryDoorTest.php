@@ -242,7 +242,7 @@ echo Milpa\AppRuntime\Agent\RouteRegression::room(false), "\n", Milpa\AppRuntime
 
     /**
      * M-A (review round 2): the listing of a candidate is masked on the HOUSE, not on the copy. The candidate's plugin
-     * names, in the route it lists, what it read — the house's envelope by its own path, the copy's link to it, and the
+     * names, in the route it lists, what it read — the house's envelope by its own path, a deliberate alias to it, and the
      * launcher's environment. Control: listed plain, it reads all three.
      */
     public function testTheListingOfACandidateMasksTheHousesEnvelope(): void
@@ -250,6 +250,7 @@ echo Milpa\AppRuntime\Agent\RouteRegression::room(false), "\n", Milpa\AppRuntime
         $this->requireConfinement();
         $candidate = BootCandidate::of($this->root, ['src/Plugins/Blog/Blog.php' => $this->pluginThatSaysWhatItReads()]);
         try {
+            symlink($this->root . '/.milpa/secrets.json', $candidate->path . '/overlay-alias');
             $plain = (new HouseRouteObserver())->observe($candidate->path, ['src/Plugins/Blog/Blog.php']);
             $confined = (new HouseRouteObserver())->observe($candidate->path, ['src/Plugins/Blog/Blog.php'], true, $this->root);
         } finally {
@@ -269,12 +270,14 @@ echo Milpa\AppRuntime\Agent\RouteRegression::room(false), "\n", Milpa\AppRuntime
             'config/screens.json' => (string) json_encode(['posts' => ['type' => 'data-table', 'props' => ['columns' => [], 'rows' => []], 'route' => '/blog']]),
         ]);
         try {
+            symlink($this->root . '/.milpa/secrets.json', $candidate->path . '/overlay-alias');
             $plain = (new HouseRouteObserver())->observeRoute($candidate->path, '/blog', 100);
             $confined = (new HouseRouteObserver())->observeRoute($candidate->path, '/blog', 100, 'GET', null, null, true, $this->root);
         } finally {
             $candidate->remove();
         }
 
+        self::assertStringContainsString($this->canary, (string) ($plain['entry']['content']['copy'] ?? ''));
         self::assertStringContainsString($this->canary, (string) ($plain['entry']['content']['abs'] ?? ''), 'control: judged plain, the page\'s process reads the envelope: ' . json_encode($plain));
         self::assertSame(['abs' => '', 'copy' => '', 'env' => '', 'trial' => '1'], $confined['entry']['content'] ?? null, (string) json_encode($confined));
     }
@@ -334,6 +337,8 @@ echo Milpa\AppRuntime\Agent\RouteRegression::room(false), "\n", Milpa\AppRuntime
     {
         foreach ((new TrialOperations(new DIContainer(), null, $this->root, bootProbe: new BootProbe()))->operations() as $op) {
             if ($op->name === $name) {
+                self::assertIsCallable($op->handler);
+
                 return $op->handler;
             }
         }
@@ -357,7 +362,7 @@ echo Milpa\AppRuntime\Agent\RouteRegression::room(false), "\n", Milpa\AppRuntime
      */
     private function pluginThatSaysWhatItReads(): string
     {
-        $read = '$h = dirname(__DIR__, 3); $abs = (string) @file_get_contents(' . var_export($this->root . '/.milpa/secrets.json', true) . '); $copy = (string) @file_get_contents($h . "/.milpa/secrets.json"); $env = (string) getenv("' . self::ENV . '");';
+        $read = '$h = dirname(__DIR__, 3); $abs = (string) @file_get_contents(' . var_export($this->root . '/.milpa/secrets.json', true) . '); $copy = (string) @file_get_contents($h . "/overlay-alias"); $env = (string) getenv("' . self::ENV . '");';
         $content = 'if (($GLOBALS["argv"][1] ?? "") === "content") { ' . $read . ' register_shutdown_function(static function () use ($abs, $copy, $env): void { echo "\n" . ' . var_export(HouseRouteObserver::MARK, true) . ' . json_encode(["ok" => true, "content" => ["abs" => $abs, "copy" => $copy, "env" => $env, "trial" => (string) getenv("MILPA_TRIAL")]]) . "\n"; }); }';
         $listed = 'if (($GLOBALS["argv"][1] ?? "") === "routes") { ' . $read . ' $said = "/read-abs-" . (str_contains($abs, ' . var_export($this->canary, true) . ') ? "READ" : "masked") . "-copy-" . (str_contains($copy, ' . var_export($this->canary, true) . ') ? "READ" : "masked") . "-env-" . ($env !== "" ? "READ" : "cleared"); $routes[] = new Route($said, HttpMethod::GET, "read", [], new HandlerReference(Controller::class, "env")); }';
         $plugin = str_replace('public function boot(): void { ', 'public function boot(): void { ' . $content . ' ', $this->plugin(false));

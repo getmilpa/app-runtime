@@ -15,7 +15,9 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Support;
 
 use Milpa\AppRuntime\Agent\TrialWorkspace;
+use Milpa\AppRuntime\Config\SecretOverlay;
 use Milpa\AppRuntime\Framework\FrameworkApply;
+use Milpa\AppRuntime\Support\BootCandidate;
 use Milpa\AppRuntime\Support\HouseBootWitness;
 use Milpa\AppRuntime\Tests\Fixtures\TinyHouse;
 use Milpa\Plugin\Operations\PluginManagementPlugin;
@@ -152,7 +154,9 @@ final class EveryWriterBootsACopyFirstTest extends TestCase
 
         $boot = (new HouseBootWitness($this->root))->writeIfItBoots(
             ['src/Plugins/Bad/Bad.php' => TinyHouse::pluginSource('Bad')],
-            fn () => file_put_contents($this->root . '/src/Plugins/Bad/Bad.php', TinyHouse::pluginSource('Bad')),
+            function (): void {
+                file_put_contents($this->root . '/src/Plugins/Bad/Bad.php', TinyHouse::pluginSource('Bad'));
+            },
             recovery: true,
         );
 
@@ -221,13 +225,17 @@ final class EveryWriterBootsACopyFirstTest extends TestCase
         file_put_contents($this->root . '/config/plugins.php', "<?php\n\ndeclare(strict_types=1);\n\nreturn [\n    App\\Plugins\\Blog\\Blog::class,\n];\n");
         $before = $this->list();
 
-        $r = ($this->pluginOperations()['plugins.register']->handler)(['name' => 'Bad']);
+        $handler = $this->pluginOperations()['plugins.register']->handler;
+        self::assertIsCallable($handler);
+        $r = $handler(['name' => 'Bad']);
 
         self::assertFalse($r['ok']);
         self::assertSame(['config/plugins.php'], $r['unwritten']);
         self::assertSame($before, $this->list());
 
-        $good = ($this->pluginOperations()['plugins.register']->handler)(['name' => 'Good']);
+        $handler = $this->pluginOperations()['plugins.register']->handler;
+        self::assertIsCallable($handler);
+        $good = $handler(['name' => 'Good']);
         self::assertTrue($good['ok']);
         self::assertTrue($good['house_boots']);
     }
@@ -257,7 +265,9 @@ final class EveryWriterBootsACopyFirstTest extends TestCase
         $before = (string) file_get_contents($this->root . '/storage/plugins.json');
 
         try {
-            ($this->pluginOperations()['plugins.enable']->handler)(['name' => 'Thrower']);
+            $handler = $this->pluginOperations()['plugins.enable']->handler;
+            self::assertIsCallable($handler);
+            $handler(['name' => 'Thrower']);
             self::fail('an enable the house cannot boot with is refused');
         } catch (\RuntimeException $e) {
             self::assertStringContainsString('Thrower cannot start', $e->getMessage());
@@ -353,20 +363,29 @@ final class EveryWriterBootsACopyFirstTest extends TestCase
         self::assertStringContainsString('Bad::class', $this->list());
     }
 
-    public function testASecretIsLinkedIntoTheCopyNeverCopied(): void
+    public function testBootCandidatesAndStagesOmitTheOverlayAndItsTemporaryFiles(): void
     {
         mkdir($this->root . '/.milpa');
-        file_put_contents($this->root . '/.milpa/secrets.json', '{"ai":{"key":"sk-test"}}');
+        $files = [SecretOverlay::RUTA, '/.milpa/.env.secrets-staged'];
+        foreach ($files as $file) {
+            file_put_contents($this->root . $file, '{"ai":{"key":"example"}}');
+        }
         file_put_contents($this->root . '/.milpa/agent.json', '{}');
 
-        $candidate = \Milpa\AppRuntime\Support\BootCandidate::of($this->root, []);
-        try {
-            self::assertTrue(is_link($candidate->path . '/.milpa/secrets.json'), 'the credential has one file');
-            self::assertSame($this->root . '/.milpa/secrets.json', readlink($candidate->path . '/.milpa/secrets.json'));
-            self::assertFalse(is_link($candidate->path . '/.milpa/agent.json'), 'what is not a secret is copied');
-        } finally {
-            $candidate->remove();
+        foreach (['candidate', 'stage'] as $kind) {
+            $candidate = $kind === 'stage' ? BootCandidate::staged($this->root) : BootCandidate::of($this->root, []);
+            try {
+                foreach ($files as $file) {
+                    self::assertFalse(is_link($candidate->path . $file));
+                    self::assertFileDoesNotExist($candidate->path . $file);
+                }
+                self::assertFalse(SecretOverlay::any($candidate->path));
+                self::assertFileExists($candidate->path . '/.milpa/agent.json');
+                self::assertFalse(is_link($candidate->path . '/.milpa/agent.json'));
+            } finally {
+                $candidate->remove();
+            }
         }
-        self::assertFileExists($this->root . '/.milpa/secrets.json');
+        self::assertSame(['ai.key'], SecretOverlay::declared($this->root));
     }
 }

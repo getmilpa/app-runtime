@@ -97,12 +97,12 @@ final class SecretRedaction
      */
     public static function inText(string $text, ?string $root): string
     {
-        if ($root !== null && self::overlayUnreadable($root)) {
-            // The house has secrets whose values we cannot read to match — withhold, do not pass.
+        try {
+            return str_replace(self::values($root), self::REDACTED, $text);
+        } catch (\RuntimeException) {
+            // Withhold the entire message when credentials cannot be enumerated safely.
             return self::REDACTED;
         }
-
-        return str_replace(self::values($root), self::REDACTED, $text);
     }
 
     /**
@@ -318,18 +318,5 @@ final class SecretRedaction
     {
         // values() orders every form by descending byte length.
         return \strlen(self::values($root)[0] ?? '');
-    }
-
-    /**
-     * The overlay file is present but is not readable JSON: the house holds secrets we cannot enumerate.
-     * A missing file is not this — it is the ordinary «no secrets» case, which {@see values()} answers [].
-     */
-    private static function overlayUnreadable(string $root): bool
-    {
-        $file = $root . SecretOverlay::RUTA;
-        if (!is_file($file)) {
-            return false;
-        }
-        return !\is_array(json_decode((string) @file_get_contents($file), true));
     }
 }

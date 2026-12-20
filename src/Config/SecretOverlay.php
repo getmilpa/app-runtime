@@ -71,17 +71,18 @@ final class SecretOverlay
      * wins over both the human's file and the machine's public overlay: it is the most specific thing
      * anybody declared, and it is the only one that could not have been declared anywhere else.
      *
-     * An unreadable file returns the configuration untouched, for the reason its sibling gives: the
-     * alternative turns a stray comma into an app with no configuration, silently. A missing file is
-     * the ordinary case and not a failure — most apps hold no secret.
+     * A missing file is ordinary. An unsafe path, unreadable file or invalid document stops
+     * the boot before another source can silently supply a different credential.
+     *
+     * @throws \RuntimeException if an existing overlay cannot be trusted
      *
      * @param array<string, mixed> $config what the human declared, with the machine's overlay already on it
      *
      * @return array<string, mixed>
      */
-    public static function sobre(array $config, string $root): array
+    public static function sobre(#[\SensitiveParameter] array $config, string $root): array
     {
-        return array_replace_recursive($config, self::read($root));
+        return (new SecretDocument($root))->applyTo($config);
     }
 
     /**
@@ -97,7 +98,7 @@ final class SecretOverlay
     public static function declared(string $root): array
     {
         $paths = [];
-        self::walk(self::read($root), '', $paths);
+        self::walk(self::sobre([], $root), '', $paths);
         sort($paths);
 
         return $paths;
@@ -107,20 +108,6 @@ final class SecretOverlay
     public static function any(string $root): bool
     {
         return self::declared($root) !== [];
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private static function read(string $root): array
-    {
-        $file = $root . self::RUTA;
-        if (!is_file($file)) {
-            return [];
-        }
-        $raw = json_decode((string) file_get_contents($file), true);
-
-        return \is_array($raw) ? $raw : [];
     }
 
     /**
