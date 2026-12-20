@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.245.2](https://github.com/getmilpa/app-runtime/compare/v0.245.1...v0.245.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **app-runtime:** distinguish installed capabilities from wired capabilities ([#945](https://github.com/getmilpa/app-runtime/issues/945)) ([a5fba2e](https://github.com/getmilpa/app-runtime/commit/a5fba2e718d3a509f5773aa14c45cd8f954a15ac))
+
 ## [0.245.1](https://github.com/getmilpa/app-runtime/compare/v0.245.0...v0.245.1) (2026-12-20)
 
 
