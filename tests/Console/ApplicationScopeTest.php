@@ -84,6 +84,19 @@ final class ApplicationScopeTest extends TestCase
         }
     }
 
+    /** @param list<string> $scopes */
+    #[DataProvider('identities')]
+    public function testAConfiguredSourceReaderHonoursTheSameTerminalScopes(array $scopes, ?string $token, bool $allowed): void
+    {
+        file_put_contents($this->root . '/config/operations.php', '<?php return [\Milpa\AppRuntime\Tests\Fixtures\RepairTools::class];');
+        $token === null ? putenv('MILPA_TOKEN') : putenv('MILPA_TOKEN=' . $token);
+        [$exit, $output] = $this->dispatch($this->application($scopes), ['source:read', '--json']);
+        $result = json_decode($output, true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame($allowed ? 0 : 1, $exit, $output);
+        self::assertSame($allowed, $result['ok']);
+        self::assertSame($allowed ? 'source:read' : null, $result['result']['ran'] ?? null);
+    }
+
     /** An out-of-scope mutation must report scope, before the CLI asks for a signature. */
     public function testAMutationCannotAskForSignatureUntilScopeAdmitsIt(): void
     {
@@ -105,12 +118,13 @@ final class ApplicationScopeTest extends TestCase
     }
 
     /** @param list<string> $scopes */
-    private function application(array $scopes, Operation $op): Application
+    private function application(array $scopes, ?Operation $op = null): Application
     {
         file_put_contents($this->root . '/config/boot.php', '<?php return ["container" => \\' . self::class . '::container(' . var_export($scopes, true) . '), "plugins" => []];');
         $app = new Application($this->root);
-        // The fixture supplies the operation; dispatch and boot are the shipped implementations.
-        (new \ReflectionProperty($app, 'operations'))->setValue($app, [$op]);
+        if ($op !== null) {
+            (new \ReflectionProperty($app, 'operations'))->setValue($app, [$op]);
+        }
 
         return $app;
     }

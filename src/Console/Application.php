@@ -275,7 +275,8 @@ final class Application
     public function run(array $argv): int
     {
         try {
-            return $this->dispatch($argv);
+            // The selected kernel and its catalogue belong to one invocation, including when embedded.
+            return (clone $this)->dispatch($argv);
         } catch (\Throwable $e) {
             // Un arranque que se niega —una operación protegida expuesta sin política, un plugin que
             // pide algo que nadie provee— tiene un mensaje que dice qué arreglar. Sin este catch ese
@@ -1596,7 +1597,7 @@ final class Application
         $lee = [];
         $muta = [];
         foreach ($this->all() as $operacion) {
-            $fila = [$this->commandName($operacion), $operacion->description, $operacion->requiresConfirmation];
+            $fila = [CommandName::of($operacion->name), $operacion->description, $operacion->requiresConfirmation];
             $operacion->mutating ? $muta[] = $fila : $lee[] = $fila;
         }
 
@@ -1709,7 +1710,7 @@ final class Application
 
         $rows = [];
         foreach ($this->all() as $operacion) {
-            $name = $this->commandName($operacion);
+            $name = CommandName::of($operacion->name);
             $rows[$name] = [$name, $operacion->description, $operacion->requiresConfirmation];
         }
         foreach ($this->also() as [$name, , $description]) {
@@ -1816,18 +1817,13 @@ final class Application
 
     private function find(string $comando): ?Operation
     {
-        foreach ($this->all() as $operacion) {
-            if ($this->commandName($operacion) === $comando) {
-                return $operacion;
-            }
+        if (($source = \Milpa\AppRuntime\Support\AppKernel::sourceCommand($this->root, $comando)) !== null) {
+            [$this->booted, $operation] = $source;
+
+            return $operation;
         }
 
-        return null;
-    }
-
-    private function commandName(Operation $operacion): string
-    {
-        return CommandName::of($operacion->name);
+        return CommandName::find($comando, $this->all());
     }
 
     /**
@@ -2149,7 +2145,7 @@ final class Application
         $container->registerService(\Milpa\Console\OperationBoundary::class, $policy);
         $operacion = null;
         foreach ($this->operacionesDeRecuperacion($container) as $op) {
-            if ($this->commandName($op) === $comando) {
+            if (CommandName::of($op->name) === $comando) {
                 $operacion = $op;
             }
         }

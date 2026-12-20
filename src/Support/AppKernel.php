@@ -14,11 +14,15 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Support;
 
+use Milpa\AppRuntime\Auth\PresentedToken;
+use Milpa\AppRuntime\Auth\TokenVerifier;
 use Milpa\AppRuntime\Config\MachineOverlay;
 use Milpa\AppRuntime\Config\SecretOverlay;
+use Milpa\AppRuntime\Console\CommandName;
 use Milpa\AppRuntime\Web\PasskeySessionMiddleware;
 use Milpa\Auth\Contracts\CredentialVerifier;
 use Milpa\Auth\Http\AuthenticateMiddleware;
+use Milpa\Command\Operation;
 use Milpa\Eventing\EventDispatcher;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Interfaces\Event\MilpaEventDispatcherInterface;
@@ -49,6 +53,41 @@ final class AppKernel
      */
     public static function boot(string $root, ?LoggerInterface $logger = null): Kernel
     {
+        return self::start($root, $logger, true);
+    }
+
+    /**
+     * Resolve source tools before a plugin can load a class that no longer satisfies its interface.
+     * PHP ends the process on that compile error. A catch around plugin boot cannot recover it.
+     * Operations::all installs the authoring policy and retains the configured providers. A missing
+     * command still belongs to normal discovery, as do all operations that exercise the application.
+     *
+     * @internal
+     *
+     * @return array{Kernel, Operation}|null
+     */
+    public static function sourceCommand(string $root, string $command): ?array
+    {
+        $repair = \in_array($command, ['make', 'implement', 'edit'], true);
+        $read = \in_array($command, [
+            'source:read', 'source:page', 'artifact:list', 'artifact:contract', 'contract:search',
+            'package:artifacts', 'test:list', 'test:show', 'discover',
+        ], true);
+        if ((!$repair && !$read) || !is_file($root . '/config/operations.php')) {
+            return null;
+        }
+        $kernel = self::start($root, null, false);
+        // A plugin may register the token store. Skipping it would turn a scoped caller into a local shell.
+        if (trim((string) getenv(PresentedToken::ENV)) !== '' && !$kernel->container()->has(TokenVerifier::class . '.repository')) {
+            return null;
+        }
+        $operation = CommandName::find($command, Operations::all($kernel, $root));
+
+        return $operation === null || ($read && $operation->mutating) ? null : [$kernel, $operation];
+    }
+
+    private static function start(string $root, ?LoggerInterface $logger, bool $withPlugins): Kernel
+    {
         /** @var array{container: DIContainerInterface, plugins: list<class-string>} $boot */
         $boot = require $root . '/config/boot.php';
         $configFile = $root . '/config/app.php';
@@ -68,7 +107,7 @@ final class AppKernel
 
         $kernel = Kernel::boot([
             'root' => $root,
-            'plugins' => $boot['plugins'],
+            'plugins' => $withPlugins ? $boot['plugins'] : [],
             'config' => $config,
             'container' => $container,
             'logger' => $resolvedLogger,
@@ -79,7 +118,9 @@ final class AppKernel
         // Register the booted Kernel into its own container so post-boot handlers on every surface
         // (CLI, MCP, HTTP) resolve the same application root and catalogue.
         $container->registerService(Kernel::class, $kernel);
-        CapabilityDefaults::wire($kernel, $config);
+        if ($withPlugins) {
+            CapabilityDefaults::wire($kernel, $config);
+        }
 
         return $kernel;
     }

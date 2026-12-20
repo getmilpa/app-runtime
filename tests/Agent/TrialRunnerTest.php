@@ -14,8 +14,12 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Agent;
 
+use Milpa\AppRuntime\Agent\TrialCallOutcome;
+use Milpa\AppRuntime\Agent\TrialPlan;
 use Milpa\AppRuntime\Agent\TrialRunner;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
+use Milpa\Command\Effect\TrialConfinement;
+use Milpa\Command\Operation;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -151,6 +155,46 @@ PHP);
         self::assertSame(1, $run->exit);
         self::assertFalse($run->ok());
         self::assertSame('asked to fail', $run->output['error'] ?? null);
+    }
+
+    public function testAStdoutFatalReachesTheCallerWithoutForwardingArbitraryOutput(): void
+    {
+        $root = $this->root();
+        $wrap = $root . '/bwrap';
+        file_put_contents($wrap, <<<'SH'
+            #!/bin/sh
+            echo 'private preamble'
+            case " $* " in
+                *" unrelated "*) exit 255 ;;
+                *" parse "*) echo 'PHP Parse error: private details'; exit 255 ;;
+                *" explicit "*) echo 'specific failure' >&2 ;;
+                *" ordinary "*) echo 'Fatal error: quoted text'; exit 1 ;;
+            esac
+            echo 'Fatal error: Class Secret contains 1 abstract method in /private/file.php'
+            exit 255
+            SH);
+        chmod($wrap, 0o755);
+        $runner = new TrialRunner(bwrap: $wrap);
+        $ws = TrialWorkspace::materialize($root, 'fatal', $this->stub());
+        $run = $runner->run($ws, 'implement', []);
+        self::assertSame(255, $run->exit);
+        self::assertFalse($run->ok());
+        self::assertStringContainsString('Secret', $run->stdout);
+        $plan = new TrialPlan($ws, new TrialConfinement($ws->id, 'digest', $runner->bounds(), 'test'));
+        $operation = new Operation('implement', 'Repair', static fn (): array => []);
+        $result = TrialCallOutcome::failure($operation, 'implement', [], $plan, $run, null, false, []);
+        self::assertSame($run->stderr, $result->error);
+        self::assertStringContainsString('PHP fatal error during the trial', $run->stderr);
+        self::assertStringContainsString('source:read', $run->stderr);
+        self::assertStringNotContainsString('private', $run->stderr);
+        self::assertStringNotContainsString('Secret', $run->stderr);
+
+        $work = $runner->work($root, $this->stub(), 'work', [], ['bwrap'], $this->root());
+        self::assertStringContainsString('PHP fatal error during the call', $work->stderr);
+        self::assertSame("specific failure\n", $runner->run($ws, 'explicit', [])->stderr);
+        self::assertSame('PHP fatal error during the trial (exit 255).', $runner->run($ws, 'parse', [])->stderr);
+        self::assertSame('', $runner->run($ws, 'ordinary', [])->stderr);
+        self::assertSame('', $runner->run($ws, 'unrelated', [])->stderr);
     }
 
     public function testVerificationAndItsChildProcessCanUsePrivateTemporaryFiles(): void

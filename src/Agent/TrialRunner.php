@@ -332,7 +332,7 @@ final class TrialRunner
             exit: $exit,
             output: $this->lastJson($stdout),
             stdout: $stdout,
-            stderr: $this->diagnostic($exit, $stderr, 'call'),
+            stderr: $this->diagnostic($exit, $stdout, $stderr, 'call'),
             bounds: ['fs' => 'ro-root+rw-declared-state+rw-scratch', 'net' => 'unshared', 'pid' => 'unshared'],
             report: [],
         );
@@ -367,7 +367,7 @@ final class TrialRunner
             exit: $exit,
             output: $this->lastJson($stdout),
             stdout: $stdout,
-            stderr: $this->diagnostic($exit, $stderr, 'trial'),
+            stderr: $this->diagnostic($exit, $stdout, $stderr, 'trial'),
             bounds: $writePaths === null ? $this->bounds() : TrialWriteBoundary::PLUGIN_BOUNDS,
             report: $workspace->diff(),
             inputWitness: $witness,
@@ -392,8 +392,17 @@ final class TrialRunner
         ]));
     }
 
-    private function diagnostic(int $exit, string $stderr, string $kind): string
+    private function diagnostic(int $exit, string $stdout, string $stderr, string $kind): string
     {
+        // Some PHP builds put the fatal on stdout. Report the cause without relaying
+        // arbitrary application output, exception text, file paths or backtraces.
+        if ($exit === 255 && trim($stderr) === '' && preg_match('/^(?:PHP )?(?:Fatal|Parse) error:/m', $stdout)) {
+            $hint = preg_match('/^(?:PHP )?Fatal error: +Class [^\r\n]+ contains [0-9]+ abstract methods? /m', $stdout)
+                ? ' A class is missing required methods. Inspect its declaration and interfaces with source:read.' : '';
+
+            return "PHP fatal error during the {$kind} (exit 255)." . $hint;
+        }
+
         // `timeout` exits 124 when it had to kill; say so, because a trial that ran out of time and
         // one that failed are different findings.
         return $exit === 124 || $exit === 137
