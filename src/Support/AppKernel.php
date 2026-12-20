@@ -79,6 +79,7 @@ final class AppKernel
         // Register the booted Kernel into its own container so post-boot handlers on every surface
         // (CLI, MCP, HTTP) resolve the same application root and catalogue.
         $container->registerService(Kernel::class, $kernel);
+        CapabilityDefaults::wire($kernel, $config);
 
         return $kernel;
     }

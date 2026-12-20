@@ -214,6 +214,41 @@ final class OneSignaturePerSequenceTest extends TestCase
         self::assertNull(SessionSequenceReceipts::ended('agent', null));
     }
 
+    public function testRejectedAnswersNeitherResolveTheStoreNorReplaceStandingAuthority(): void
+    {
+        $sessions = new SessionStore(new InMemoryEventStore());
+        $sessions->start('s', 'keep the active grant');
+        $resolutions = 0;
+        $book = new SessionSequenceReceipts(static function () use (&$resolutions, $sessions): SessionStore {
+            ++$resolutions;
+
+            return $sessions;
+        });
+        $grant = new GrantedAuthorization(
+            new OperationAuthorization('agent:answer', ['session' => 's'], 'h', gmdate('c'), 'n'),
+            new VerifiedSigner(self::SEAT, null),
+            'payload',
+            'signature',
+        );
+
+        $before = $sessions->stream('s');
+        $book->record('s', 'agent:answer', $grant, ['ok' => false, 'error' => 'stale']);
+        self::assertSame(0, $resolutions);
+        self::assertSame($before, $sessions->stream('s'));
+        self::assertNull($sessions->load('s')?->sequenceAuthorization());
+
+        $book->record('s', 'agent:answer', $grant, ['ok' => true]);
+        self::assertSame(1, $resolutions);
+        $standing = $book->standing('s');
+        self::assertNotNull($standing);
+        $accepted = $sessions->stream('s');
+        self::assertCount(\count($before) + 1, $accepted);
+
+        $book->record('s', 'agent:answer', $grant, ['ok' => false, 'error' => 'duplicate']);
+        self::assertSame($standing, $book->standing('s'));
+        self::assertSame($accepted, $sessions->stream('s'));
+    }
+
     public function testASignedCallToASessionThatDoesNotExistKeepsNothing(): void
     {
         $sessions = new SessionStore(new InMemoryEventStore());
@@ -226,6 +261,7 @@ final class OneSignaturePerSequenceTest extends TestCase
         );
 
         $book->record('ghost', 'agent', $granted, ['ok' => false]);
+        $book->record('ghost', 'agent', $granted, ['ok' => true]);
 
         self::assertNull($sessions->load('ghost'));
         self::assertSame([], $sessions->stream('ghost'));

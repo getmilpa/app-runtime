@@ -1006,6 +1006,28 @@ Optional packages widen what it offers, and their absence is handled rather than
 doctor`, `coa repair` and `coa update`. Without them those surfaces are simply not offered — the app
 never promises what it cannot do.
 
+## Optional application services
+
+After plugins boot, `AppKernel` fills missing bindings for installed packages.
+A service registered by `config/boot.php` or a plugin wins for its own contract.
+
+* `milpa/sql` (0.2.2 or newer) uses `config/app.php`'s `sql` configuration
+  or a lazy SQLite connection to `var/app.sqlite`. A missing database stays
+  absent on `db:status`. Booted migration providers contribute first. An
+  optional `config/migrations.php` can return a list of `MigrationInterface`
+  instances or class names constructible without arguments. Duplicate versions
+  and invalid entries fail before a migration runs.
+* `milpa/jobs` uses `var/jobs/queue.json` and `var/jobs/idempotency.json`.
+  Set `jobs.queue` and `jobs.idempotency` to choose other paths.
+* `milpa/openapi` uses `app.name` and `app.version`. Only HTTP-capable operations
+  selected in `config/http.php` under `expose` enter the document. An empty list
+  yields no paths. An explicit `'*'` selects all HTTP-capable operations in
+  the live catalogue. Register your own `OpenApiSourceInterface` for manual routes.
+
+A rejected signed call leaves standing session authority unchanged. With a
+sequential store and a matching agent, live session writes use the sequence
+returned by the store and publish only after persistence succeeds.
+
 ## Passkey gate
 
 **One session, one scope, one middleware the panel names.** `PasskeyPlugin` owns the whole passkey

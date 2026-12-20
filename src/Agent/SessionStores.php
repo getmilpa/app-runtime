@@ -19,6 +19,7 @@ use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Config\MachineOverlay;
 use Milpa\EventStore\EventStoreInterface;
 use Milpa\EventStore\FileEventStore;
+use Milpa\EventStore\SequentialAppendInterface;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Runtime\Kernel;
 
@@ -67,7 +68,11 @@ final class SessionStores
             return [null, null];
         }
 
-        $sink = $surface === null ? $events : new BroadcastingEventStore($events, $surface);
+        $sink = match (true) {
+            $surface === null => $events,
+            $events instanceof SequentialAppendInterface => new SequentialBroadcastingEventStore($events, $surface),
+            default => new BroadcastingEventStore($events, $surface),
+        };
 
         return [new SessionStore($sink), $sink];
     }

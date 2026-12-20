@@ -26,6 +26,8 @@ use Milpa\Runtime\Kernel;
 final class BootedPlugins
 {
     /**
+     * Select booted plugins implementing the requested contract.
+     *
      * @template T of object
      *
      * @param class-string<T> $contract

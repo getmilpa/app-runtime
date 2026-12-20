@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\AppRuntime\Agent\BroadcastingEventStore;
 use Milpa\AppRuntime\Agent\MercureBroadcaster;
+use Milpa\AppRuntime\Agent\SessionStores;
 use Milpa\AppRuntime\Agent\SurfaceBroadcaster;
 use Milpa\Agent\Evidence;
 use Milpa\Agent\PendingQuestion;
@@ -24,7 +25,10 @@ use Milpa\Agent\SessionStore;
 use Milpa\Agent\Todo;
 use Milpa\Agent\TodoStatus;
 use Milpa\EventStore\Event;
+use Milpa\Container\DIContainer;
+use Milpa\EventStore\EventStoreInterface;
 use Milpa\EventStore\InMemoryEventStore;
+use Milpa\EventStore\SequentialAppendInterface;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\AbstractLogger;
 
@@ -37,6 +41,63 @@ use Psr\Log\AbstractLogger;
  */
 final class BroadcastingEventStoreTest extends TestCase
 {
+    public function testTheLiveBridgeKeepsTheWritersNumberAndPublishesOnlyConfirmedEvents(): void
+    {
+        $container = new DIContainer();
+        $store = new InMemoryEventStore();
+        $container->registerService(EventStoreInterface::class, $store);
+        $surface = new BroadcasterEspia();
+        [$sessions, $sink] = SessionStores::forAgent($container, $surface);
+        self::assertInstanceOf(BroadcastingEventStore::class, $sink);
+        self::assertSame($store instanceof SequentialAppendInterface, $sink instanceof SequentialAppendInterface);
+
+        $store->append(new Event('other', 'import', [], 40));
+        $sessions->start('live', 'watch');
+        $sessions->setPlan('live', 'run');
+        $stream = $store->replay(SessionStore::PREFIX . 'live');
+        self::assertSame([41, 42], array_column($stream, 'seq'));
+        self::assertSame([42], array_column($surface->payloads, 'at'));
+        self::assertSame((new SessionProjector())->projectAll($stream), $surface->payloads);
+        self::assertSame($stream, $sink->replay(SessionStore::PREFIX . 'live'));
+    }
+
+    public function testTheBridgeForwardsFailureWithoutBroadcastOrRetry(): void
+    {
+        $store = interface_exists(SequentialAppendInterface::class)
+            ? $this->createMock(SequentialAppendInterface::class)
+            : $this->createMock(EventStoreInterface::class);
+        $container = new DIContainer();
+        $container->registerService(EventStoreInterface::class, $store);
+        $surface = new BroadcasterEspia();
+        [, $sink] = SessionStores::forAgent($container, $surface);
+
+        try {
+            if ($store instanceof SequentialAppendInterface) {
+                self::assertInstanceOf(SequentialAppendInterface::class, $sink);
+                $store->expects(self::never())->method('append');
+                $store->expects(self::never())->method('nextSeq');
+                $store->expects(self::once())->method('appendNext')->willThrowException(new \RuntimeException('write failed'));
+                $sink->appendNext(SessionStore::PREFIX . 'live', 'session.plan_set', ['plan' => 'go']);
+            } else {
+                $store->expects(self::once())->method('append')->willThrowException(new \RuntimeException('write failed'));
+                $sink->append(new Event(SessionStore::PREFIX . 'live', 'session.plan_set', ['plan' => 'go'], 1));
+            }
+            self::fail('The failed append must propagate.');
+        } catch (\RuntimeException $error) {
+            self::assertSame('write failed', $error->getMessage());
+            self::assertSame([], $surface->payloads);
+        }
+    }
+
+    public function testALegacySinkStillBroadcastsThroughTheOriginalAdapter(): void
+    {
+        $container = new DIContainer();
+        $container->registerService(EventStoreInterface::class, new AlmacenQueSeNiega());
+        [, $sink] = SessionStores::forAgent($container, new BroadcasterEspia());
+        self::assertSame(BroadcastingEventStore::class, $sink::class);
+        self::assertSame(1, $sink->nextSeq());
+    }
+
     /**
      * En vivo y poniéndose al día dicen EXACTAMENTE lo mismo.
      *
