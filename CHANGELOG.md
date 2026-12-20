@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.245.0](https://github.com/getmilpa/app-runtime/compare/v0.244.2...v0.245.0) (2026-12-20)
+
+
+### Features
+
+* **app-runtime:** wire lazy capability defaults and preserve session write semantics ([#939](https://github.com/getmilpa/app-runtime/issues/939)) ([87d8d30](https://github.com/getmilpa/app-runtime/commit/87d8d308d87b627684d32eb6fc05c162308bf4df))
+
 ## [0.244.2](https://github.com/getmilpa/app-runtime/compare/v0.244.1...v0.244.2) (2026-12-20)
 
 
