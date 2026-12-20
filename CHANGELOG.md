@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.245.1](https://github.com/getmilpa/app-runtime/compare/v0.245.0...v0.245.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **app-runtime:** resolve repair commands before plugin boot ([#942](https://github.com/getmilpa/app-runtime/issues/942)) ([7341ed7](https://github.com/getmilpa/app-runtime/commit/7341ed7ad1fd74809edd1b1d9c6e9cdfef4a3c99))
+
 ## [0.245.0](https://github.com/getmilpa/app-runtime/compare/v0.244.2...v0.245.0) (2026-12-20)
 
 
