@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.245.5](https://github.com/getmilpa/app-runtime/compare/v0.245.4...v0.245.5) (2026-12-21)
+
+
+### Bug Fixes
+
+* **agent:** guard planned make writes and cap the base prompt ([#954](https://github.com/getmilpa/app-runtime/issues/954)) ([5aa80bc](https://github.com/getmilpa/app-runtime/commit/5aa80bc4871f32c1eb8aa6621688dbdbd2862297))
+
 ## [0.245.4](https://github.com/getmilpa/app-runtime/compare/v0.245.3...v0.245.4) (2026-12-21)
 
 
