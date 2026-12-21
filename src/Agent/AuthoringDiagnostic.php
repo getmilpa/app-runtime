@@ -110,57 +110,35 @@ final readonly class AuthoringDiagnostic
             || ($receipt['stable_subject'] ?? null) !== true) {
             return [];
         }
-        $syntax = ($receipt['phase'] ?? null) === 'syntax';
-        if ($syntax) {
-            if (($receipt['candidate_installed'] ?? null) !== false
-                || ($receipt['destination_preserved'] ?? null) !== true
-                || array_key_exists('rolled_back', $receipt) || array_key_exists('restored_sha256', $receipt)) {
-                return [];
-            }
-        } elseif (($receipt['rolled_back'] ?? null) !== true) {
-            return [];
-        }
-        foreach ($this->expected as $key => $value) {
-            if ($syntax && $key === 'restored_sha256') {
-                $key = 'preserved_sha256';
-            }
-            if (($receipt[$key] ?? null) !== $value) {
-                return [];
-            }
-        }
-        // The staged body has already been bound as the proposal. Its transport does not renew it.
+        $phase = $receipt['phase'] ?? null;
+        $result = $receipt['result'] ?? null;
+        // The staged body is bound as the proposal. Transport does not renew it.
         unset($before[$this->expected['subject'] . '.milpa-part']);
         ksort($before);
-        if ($syntax) {
-            $result = $receipt['result'] ?? null;
-            if ($this->syntax === null || !is_array($result) || count($result) !== count($this->syntax)) {
+        if ($phase === 'syntax') {
+            if (($receipt['candidate_installed'] ?? null) !== false
+                || ($receipt['destination_preserved'] ?? null) !== true
+                || array_key_exists('rolled_back', $receipt) || array_key_exists('restored_sha256', $receipt)
+                || $this->syntax === null || !is_array($result) || count($result) !== count($this->syntax)
+                || !self::agrees($result, $this->syntax)
+                || !self::agrees($receipt + ['restored_sha256' => $receipt['preserved_sha256'] ?? null], $this->expected)) {
                 return [];
-            }
-            foreach ($this->syntax as $key => $value) {
-                if (($result[$key] ?? null) !== $value) {
-                    return [];
-                }
             }
             return [hash('sha256', json_encode([
                 'native-syntax-diagnostic/v1', $this->expected['subject'], $this->syntax['fingerprint'], $before,
             ], JSON_THROW_ON_ERROR))];
         }
-        if (($receipt['phase'] ?? null) === 'static-analysis') {
-            return $this->staticIdentities($receipt['result'] ?? null, $before);
-        }
-        if (($receipt['phase'] ?? null) === 'container') {
-            return $this->constructionIdentities($receipt['result'] ?? null, $before);
-        }
-        if (($receipt['phase'] ?? null) !== 'behavior' || $this->behavior === null) {
+        if (($receipt['rolled_back'] ?? null) !== true || !self::agrees($receipt, $this->expected)) {
             return [];
         }
-        foreach ($this->behavior as $key => $value) {
-            if (($receipt[$key] ?? null) !== $value) {
-                return [];
-            }
+        if ($phase === 'static-analysis') {
+            return $this->staticIdentities($result, $before);
         }
-        $result = $receipt['result'] ?? null;
-        if (!is_array($result) || !in_array($result['exit'] ?? null, [1, 2], true)) {
+        if ($phase === 'container') {
+            return $this->constructionIdentities($result, $before);
+        }
+        if ($phase !== 'behavior' || $this->behavior === null || !self::agrees($receipt, $this->behavior)
+            || !is_array($result) || !in_array($result['exit'] ?? null, [1, 2], true)) {
             return [];
         }
         foreach (['tests', 'assertions', 'failures', 'errors'] as $count) {
@@ -176,6 +154,15 @@ final readonly class AuthoringDiagnostic
             'native-authoring-diagnostic/v1', $this->expected['subject'], $this->expected['judged_sha256'],
             $this->behavior['selector'], $before,
         ], JSON_THROW_ON_ERROR))];
+    }
+
+    /** Replacing the required fields changes nothing only if all match exactly, regardless of key order.
+     * @param array<array-key, mixed> $observed
+     * @param array<string, mixed>    $expected
+     */
+    private static function agrees(array $observed, array $expected): bool
+    {
+        return array_replace($observed, $expected) === $observed;
     }
 
     /** What the container said when a route asked for the class: the same answer on the same tree is not news.

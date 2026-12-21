@@ -126,15 +126,7 @@ final class TrialFailureSummary
     /** Whether the gate named at least one thing, and nothing that is not a name. */
     private static function names(mixed $named): bool
     {
-        if (!\is_array($named) || $named === [] || !array_is_list($named)) {
-            return false;
-        }
-        foreach ($named as $name) {
-            if (!\is_string($name) || $name === '') {
-                return false;
-            }
-        }
-
-        return true;
+        return \is_array($named) && $named !== [] && array_is_list($named)
+            && array_filter($named, static fn (mixed $name): bool => \is_string($name) && $name !== '') === $named;
     }
 }

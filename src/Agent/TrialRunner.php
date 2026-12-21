@@ -433,28 +433,22 @@ final class TrialRunner
     /** @return array{int, string, string, ?TrialInputWitness} The exit, streams and any observed input. */
     private function executeTrial(string $cmd, TrialInputAttempt $attempt): array
     {
-        $operation = $attempt->operation;
-        $witnessType = $operation === 'test' ? TestInputWitness::class : AuthoringInputWitness::class;
-        $observing = $this->inputObserver !== null && \in_array($operation, ['test', 'implement'], true);
-        $prepared = false;
-        if ($observing) {
-            try {
-                $this->inputObserver->before($attempt);
-                $prepared = true;
-            } catch (\Throwable) {
-                // An unavailable observer cannot prevent the trial or manufacture a new input.
-            }
+        if ($this->inputObserver === null || !in_array($attempt->operation, ['test', 'implement'], true)) {
+            return [...$this->exec($cmd), null];
+        }
+        $type = $attempt->operation === 'test' ? TestInputWitness::class : AuthoringInputWitness::class;
+        try {
+            $this->inputObserver->before($attempt);
+        } catch (\Throwable) {
+            // An unavailable observer must never prevent or replay the trial.
+            return [...$this->exec($cmd), $type::unknown($attempt)];
         }
         [$exit, $stdout, $stderr] = $this->exec($cmd);
-        $witness = $observing ? $witnessType::unknown($attempt) : null;
-        if ($prepared) {
-            try {
-                $witness = $witnessType::fromObservation($attempt, $this->inputObserver->after($attempt, $exit));
-            } catch (\Throwable) {
-                // Preserve the execution verdict, but do not credit an incomplete observation.
-            }
+        try {
+            $witness = $type::fromObservation($attempt, $this->inputObserver->after($attempt, $exit));
+        } catch (\Throwable) {
+            $witness = $type::unknown($attempt);
         }
-
         return [$exit, $stdout, $stderr, $witness];
     }
 
