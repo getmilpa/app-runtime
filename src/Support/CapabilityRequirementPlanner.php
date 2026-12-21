@@ -32,26 +32,20 @@ final class CapabilityRequirementPlanner
     public static function requiredCapabilities(string $package, string $vendor): array
     {
         $records = Capabilities::installedPackages($vendor);
-        $requires = array_map(self::requireNamesOf(...), $records);
-        $seen = [$package => true];
-        $queue = $requires[$package] ?? [];
-        $found = [];
-
+        $seen = [];
+        // Mark plain packages too. They can carry transitive requirements or close a cycle.
+        $queue = [$package];
         while ($queue !== []) {
-            $next = (string) array_shift($queue);
-            if (isset($seen[$next]) || !isset($requires[$next])) {
-                continue;
+            $next = (string) array_pop($queue);
+            if (isset($records[$next]) && !isset($seen[$next])) {
+                $seen[$next] = Capabilities::contract($records[$next]) ?? [];
+                array_push($queue, ...self::requireNamesOf($records[$next]));
             }
-            $seen[$next] = true;
-            $manifest = Capabilities::contract($records[$next]);
-            if ($manifest !== null) {
-                $found[$next] = $manifest;
-            }
-            array_push($queue, ...$requires[$next]);
         }
-        ksort($found);
+        unset($seen[$package]);
+        ksort($seen);
 
-        return $found;
+        return array_filter($seen);
     }
 
     /**
@@ -63,26 +57,21 @@ final class CapabilityRequirementPlanner
      */
     public static function planRequirements(string $root, ?string $vendor, string $package, array $skip): array
     {
-        $wire = [];
-        $notWired = [];
-        $resolvedVendor = $vendor ?? Capabilities::raizDeLaApp() . '/vendor';
-        foreach (self::requiredCapabilities($package, $resolvedVendor) as $required => $manifest) {
-            if (\in_array($required, $skip, true)) {
-                continue;
-            }
+        $plan = ['wire' => [], 'not_wired' => []];
+        $requirements = Capabilities::requiredCapabilities($package, $vendor);
+        foreach (array_diff_key($requirements, array_flip($skip)) as $required => $manifest) {
             $pending = Capabilities::unwired($root, $manifest);
-            if ($pending === []) {
-                continue;
+            if ($pending !== []) {
+                $why = self::whyNotWire($root, $manifest, $pending);
+                if ($why === null) {
+                    $plan['wire'][] = ['package' => $required, 'manifest' => $manifest, 'pending' => $pending];
+                } else {
+                    $plan['not_wired'][] = ['package' => $required, 'pending' => $pending, 'why' => $why];
+                }
             }
-            $why = self::whyNotWire($root, $manifest, $pending);
-            if ($why !== null) {
-                $notWired[] = ['package' => $required, 'pending' => $pending, 'why' => $why];
-                continue;
-            }
-            $wire[] = ['package' => $required, 'manifest' => $manifest, 'pending' => $pending];
         }
 
-        return ['wire' => $wire, 'not_wired' => $notWired];
+        return $plan;
     }
 
     /**
@@ -94,20 +83,13 @@ final class CapabilityRequirementPlanner
      */
     public static function applyRequirements(string $at, array $wire): array
     {
-        $wired = [];
-        foreach ($wire as $requirement) {
-            $entry = [
-                'package' => $requirement['package'],
-                'registered' => Capabilities::registerOperations($at, self::providersFor($requirement['manifest'])),
-                'plugins_declared' => Capabilities::registerPlugins($at, self::pluginsFor($requirement['manifest'])),
-            ];
-            if (array_intersect(['passkey.rpId', 'passkey.origins'], $requirement['pending']) !== []) {
-                $entry['relying_party'] = CapabilityRelyingParty::declare($at);
-            }
-            $wired[] = $entry;
-        }
-
-        return $wired;
+        return array_map(static fn (array $entry): array => [
+            'package' => $entry['package'],
+            'registered' => Capabilities::registerOperations($at, self::providersFor($entry['manifest'])),
+            'plugins_declared' => Capabilities::registerPlugins($at, self::pluginsFor($entry['manifest'])),
+        ] + (array_intersect(['passkey.rpId', 'passkey.origins'], $entry['pending']) === [] ? [] : [
+            'relying_party' => CapabilityRelyingParty::declare($at),
+        ]), $wire);
     }
 
     /**
@@ -122,12 +104,7 @@ final class CapabilityRequirementPlanner
     public static function declareIfItBoots(string $root, callable $declare, ?BootWitnessInterface $witness): array
     {
         $live = static fn (): array => DeclarationLedger::around($root, static fn (): array => $declare($root));
-        if ($witness === null) {
-            return [$live(), ['refused' => null, 'said' => []]];
-        }
-
-        $writes = self::rehearseDeclarationDiff($root, $declare);
-        if ($writes === []) {
+        if ($witness === null || ($writes = self::rehearseDeclarationDiff($root, $declare)) === []) {
             return [$live(), ['refused' => null, 'said' => []]];
         }
 
@@ -214,22 +191,14 @@ final class CapabilityRequirementPlanner
     private static function rehearseDeclarationDiff(string $root, callable $declare): array
     {
         $scratch = sys_get_temp_dir() . '/milpa-declare-' . bin2hex(random_bytes(6));
-        mkdir($scratch . '/config', 0o777, true);
-        $writes = [];
-
+        if (!mkdir($scratch . '/config', 0o700, true)) {
+            throw new \RuntimeException('Could not prepare a private declaration rehearsal.');
+        }
         try {
-            foreach (DeclarationLedger::LISTS as $list) {
-                if (is_file($root . '/' . $list)) {
-                    copy($root . '/' . $list, $scratch . '/' . $list);
-                }
-            }
+            CapabilityInstallPolicy::restoreManifests($scratch, array_filter(DeclarationLedger::snapshot($root), 'is_string'));
             $declare($scratch);
-            foreach (DeclarationLedger::LISTS as $list) {
-                $after = is_file($scratch . '/' . $list) ? (string) file_get_contents($scratch . '/' . $list) : null;
-                if ($after !== null && $after !== (is_file($root . '/' . $list) ? file_get_contents($root . '/' . $list) : null)) {
-                    $writes[$list] = $after;
-                }
-            }
+
+            return DeclarationLedger::changes(DeclarationLedger::snapshot($root), $scratch);
         } finally {
             foreach (DeclarationLedger::LISTS as $list) {
                 @unlink($scratch . '/' . $list);
@@ -237,8 +206,6 @@ final class CapabilityRequirementPlanner
             @rmdir($scratch . '/config');
             @rmdir($scratch);
         }
-
-        return $writes;
     }
 
     /**
@@ -257,9 +224,15 @@ final class CapabilityRequirementPlanner
      */
     private static function whyNotWire(string $root, array $manifest, array $pending): ?string
     {
-        $disabled = self::disabledPluginReason($root, self::pluginsFor($manifest));
-        if ($disabled !== null) {
-            return $disabled;
+        foreach (self::pluginsFor($manifest) as $class) {
+            $name = self::pluginName($class);
+            $record = $name === null ? null : self::registryRecord($root, $name);
+            if ($record === false) {
+                return 'storage/plugins.json could not be read, so an explicit disable cannot be ruled out';
+            }
+            if (($record['enabled'] ?? true) === false) {
+                return "explicitly disabled: plugin «{$name}» is off in storage/plugins.json";
+            }
         }
 
         $providers = self::providersFor($manifest);
@@ -274,48 +247,23 @@ final class CapabilityRequirementPlanner
     }
 
     /**
-     * @param list<string> $plugins
-     */
-    private static function disabledPluginReason(string $root, array $plugins): ?string
-    {
-        foreach ($plugins as $class) {
-            $name = self::pluginName($class);
-            $record = $name === null ? null : self::registryRecord($root, $name);
-            if ($record === false) {
-                return 'storage/plugins.json could not be read, so an explicit disable cannot be ruled out';
-            }
-            if ($record !== null && ($record['enabled'] ?? true) === false) {
-                return "explicitly disabled: plugin «{$name}» is off in storage/plugins.json";
-            }
-        }
-
-        return null;
-    }
-
-    /**
      * @param list<string> $providers
      */
     private static function configFileForPending(string $item, array $providers): string
     {
-        if (str_starts_with($item, 'passkey.')) {
-            return 'config/app.php';
-        }
-
-        return \in_array($item, $providers, true) ? 'config/operations.php' : 'config/plugins.php';
+        return match (true) {
+            str_starts_with($item, 'passkey.') => 'config/app.php',
+            \in_array($item, $providers, true) => 'config/operations.php',
+            default => 'config/plugins.php',
+        };
     }
 
     private static function pluginName(string $class): ?string
     {
-        if (!class_exists($class)) {
-            return null;
-        }
-        foreach ((new \ReflectionClass($class))->getAttributes(PluginMetadata::class) as $attribute) {
-            $name = $attribute->newInstance()->name;
+        $metadata = class_exists($class) ? (new \ReflectionClass($class))->getAttributes(PluginMetadata::class) : [];
+        $name = isset($metadata[0]) ? $metadata[0]->newInstance()->name : '';
 
-            return $name !== '' ? $name : null;
-        }
-
-        return null;
+        return $name !== '' ? $name : null;
     }
 
     /** @return array<string, mixed>|false|null */

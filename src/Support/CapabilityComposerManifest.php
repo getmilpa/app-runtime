@@ -34,14 +34,9 @@ final class CapabilityComposerManifest
             ? $manifest['phpstan_extensions']
             : ($package === 'milpa/phpstan-rules' ? ['vendor/milpa/phpstan-rules/extension.neon'] : []);
 
-        $valid = [];
-        foreach ($declared as $path) {
-            if (\is_string($path) && self::isSafeVendorNeonPath($path)) {
-                $valid[] = ltrim(trim($path), './');
-            }
-        }
+        $paths = array_map(static fn (string $path): string => ltrim(trim($path), './'), array_filter($declared, 'is_string'));
 
-        return array_values(array_unique($valid));
+        return array_values(array_unique(array_filter($paths, self::isSafeVendorNeonPath(...))));
     }
 
     /**
@@ -117,19 +112,14 @@ final class CapabilityComposerManifest
     public static function syncComposerLockContentHash(string $dir, array $manifest): void
     {
         $lockPath = $dir . '/composer.lock';
-        if (!is_file($lockPath)) {
-            return;
-        }
-
-        $lockRaw = file_get_contents($lockPath);
+        $lockRaw = is_file($lockPath) ? file_get_contents($lockPath) : false;
         if (!\is_string($lockRaw) || $lockRaw === '') {
             return;
         }
 
-        $hash = self::composerContentHash($manifest);
         $updated = preg_replace(
             '/("content-hash"\s*:\s*")([a-f0-9]{32})(")/',
-            '${1}' . $hash . '${3}',
+            '${1}' . self::composerContentHash($manifest) . '${3}',
             $lockRaw,
             1,
             $replaced,
@@ -147,7 +137,7 @@ final class CapabilityComposerManifest
      */
     public static function composerContentHash(array $manifest): string
     {
-        $relevantKeys = [
+        $relevantContent = array_intersect_key($manifest, [
             'name' => true,
             'version' => true,
             'require' => true,
@@ -159,9 +149,8 @@ final class CapabilityComposerManifest
             'prefer-stable' => true,
             'repositories' => true,
             'extra' => true,
-        ];
+        ]);
 
-        $relevantContent = array_intersect_key($manifest, $relevantKeys);
         // Locker projects these in this order, omitting null but preserving an empty policy.
         foreach (['platform', 'policy'] as $key) {
             if (isset($manifest['config'][$key])) {
@@ -210,11 +199,6 @@ final class CapabilityComposerManifest
 
     private static function isSafeVendorNeonPath(string $path): bool
     {
-        $normalized = ltrim(trim($path), './');
-
-        return $normalized !== ''
-            && !str_contains($normalized, '..')
-            && str_starts_with($normalized, 'vendor/')
-            && str_ends_with($normalized, '.neon');
+        return str_starts_with($path, 'vendor/') && str_ends_with($path, '.neon') && !str_contains($path, '..');
     }
 }
