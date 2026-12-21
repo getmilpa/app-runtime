@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.247.0](https://github.com/getmilpa/app-runtime/compare/v0.246.0...v0.247.0) (2026-12-21)
+
+
+### Features
+
+* **capabilities:** list four more offline opt-ins ([#960](https://github.com/getmilpa/app-runtime/issues/960)) ([63e42dd](https://github.com/getmilpa/app-runtime/commit/63e42dd4eda052068ebf329b2fe73b4a54d76a4d))
+
 ## [0.246.0](https://github.com/getmilpa/app-runtime/compare/v0.245.5...v0.246.0) (2026-12-21)
 
 
