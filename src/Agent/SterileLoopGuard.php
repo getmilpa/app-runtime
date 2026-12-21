@@ -125,8 +125,11 @@ final class SterileLoopGuard
     {
         $fingerprint = $this->huella($tool, $arguments);
         $visto = $this->fallos[$fingerprint] ?? null;
+        $missing = $visto !== null;
         foreach ($this->inputFailures[$fingerprint] ?? [] as $failure) {
-            if ($failure['witness']->matchesCurrent() === false) {
+            $same = $failure['witness']->matchesCurrent();
+            $missing = $missing || $same === null;
+            if ($same === false) {
                 continue;
             }
             // Unknown current state retains its failures. Only an observed change separates work.
@@ -134,6 +137,11 @@ final class SterileLoopGuard
         }
         if ($visto === null || $visto['veces'] < $this->tolerancia) {
             return null;
+        }
+
+        if ($missing && $tool === 'implement' && ($arguments['mode'] ?? null) === 'finish') {
+            return 'Repeated finish refused. Missing a reliable draft input witness, so a change cannot be confirmed. '
+                . 'Keep this copy for recovery and use workspace=new. Last failure: ' . $visto['error'];
         }
 
         return sprintf(

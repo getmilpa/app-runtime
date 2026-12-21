@@ -2991,18 +2991,11 @@ class AgentOperations implements CommandProvider
                 'hint' => 'tell it what changed and ask it to continue',
             ];
         } catch (OutputTruncatedException $e) {
-            // Earlier effects and usage remain in the session; this incomplete message is not
-            // a final answer and cannot acquire a closure verdict (greenhouse decision 0334).
-            return [
-                'ok' => false,
-                'error' => $e->getMessage(),
-                'truncated' => true,
-                'termination' => $this->terminationObservation(),
-                'provider' => $e->provider,
-                'outputLimit' => $e->maxTokens,
-                'stopReason' => $e->stopReason,
-                'session' => ($sessionId !== '' && $store !== null) ? $sessionId : null,
-            ];
+            return \Milpa\AppRuntime\Agent\TruncatedOutput::report(
+                $e,
+                $this->terminationObservation(),
+                $sessionId !== '' && $store !== null ? $sessionId : null,
+            );
         } catch (\Throwable $e) {
             // El motivo se devuelve tal cual: viene del proveedor —una llave inválida, un modelo que
             // no existe, la red— y quien lo lee necesita esa frase, no una reformulación.
@@ -3064,10 +3057,9 @@ class AgentOperations implements CommandProvider
             'tools' => \count($registry->getToolDefinitions()),
         ];
 
-        $answerVerdict = $this->terminationObservation()['answerVerdict'] ?? null;
+        $answerVerdict = $resultado['termination']['answerVerdict'] ?? null;
         if ($answerVerdict !== null) {
-            $resultado['diagnostic'] = $answerVerdict;
-            $resultado['answerAccepted'] = $answerVerdict['status'] === 'accepted';
+            $resultado += ['diagnostic' => $answerVerdict, 'answerAccepted' => $answerVerdict['status'] === 'accepted'];
         }
 
         // THE REAL TOKEN COST, from the provider's own numbers — never an estimate (greenhouse
@@ -3076,68 +3068,32 @@ class AgentOperations implements CommandProvider
         // call's prompt tokens. A surface that shows a token bar can now show a counted figure, not a guess.
         // Read from THIS session's recorded facts (like the closure verdict below), not re-measured.
         if ($sessionId !== '' && $this->sessionEvents !== null) {
-            $tokensTotales = 0;
-            $tokensDeContexto = 0;
-            $huboCosto = false;
             foreach ($this->sessionEvents->replay(SessionStore::PREFIX . $sessionId) as $ev) {
-                if ($ev->type !== SessionEvent::ModelReturned->value) {
-                    continue;
+                $usage = $ev->payload['usage'] ?? null;
+                if ($ev->type === SessionEvent::ModelReturned->value && \is_array($usage) && $usage !== []) {
+                    $resultado['tokens'] = ($resultado['tokens'] ?? 0) + (int) ($usage['total_tokens'] ?? 0);
+                    $resultado['contextTokens'] = (int) ($usage['prompt_tokens'] ?? $resultado['contextTokens'] ?? 0);
                 }
-                $usage = \is_array($ev->payload['usage'] ?? null) ? $ev->payload['usage'] : [];
-                if ($usage === []) {
-                    // The provider spoke no usage on this turn — it says nothing about cost, so it adds
-                    // nothing. Only a turn that carried usage lets us report a figure at all (below).
-                    continue;
-                }
-                $tokensTotales += (int) ($usage['total_tokens'] ?? 0);
-                $tokensDeContexto = (int) ($usage['prompt_tokens'] ?? $tokensDeContexto);
-                $huboCosto = true;
-            }
-            // Absent, not zero: a provider that never reported usage leaves the figure UNsaid, and a surface
-            // must be able to tell «no lo dijo» from «costó cero» (the same distinction ModelReturned keeps).
-            if ($huboCosto) {
-                $resultado['tokens'] = $tokensTotales;
-                $resultado['contextTokens'] = $tokensDeContexto;
             }
         }
 
-        // WHERE THE WINDOW CAME FROM, SAID AND NOT SUPPOSED (greenhouse decisions/0233, point 4).
-        //
-        // `contextTokens` above is the context IN PLAY — the last call's prompt tokens, straight from
-        // the provider's usage. It is NOT the window, and relabelling it would have been a lie: the
-        // keys below are the window that BOUNDS it, so a surface can say «12,340 of 32,768» and, when
-        // the two sources disagreed, why the ceiling is what it is. A human who declared 100,000 and
-        // finds the run compacting at 32,768 must see that the PROVIDER said so, rather than wonder
-        // whether their configuration was read at all.
-        //
-        // Reported OUTSIDE the usage block on purpose: the window is known whether or not the provider
-        // spoke a single token of usage, and gating it on cost would hide it exactly on the turns where
-        // the budget is hardest to explain. Asking costs nothing extra here — `AgentEndpoint` memoises
-        // the question, and this run already asked it when it built the orchestrator.
+        // The window is reported even without usage. Keep both inputs so a caller can
+        // explain a tighter measured limit (0236), the output reservation (0514) and memory (0511).
         $configuracion = $this->config();
         /** @var ContextWindow $ventana */
         $ventana = AgentEndpoint::contextWindow($configuracion);
-        $resultado['contextWindow'] = $ventana->tokens;
-        $resultado['contextWindowSource'] = $ventana->source->value;
-        $resultado['contextWindowCouldNotAsk'] = $ventana->couldNotAsk();
-        // AND THE TWO NUMBERS THAT PRODUCED IT — the winner alone does not answer the question above
-        // (greenhouse decisions/0236). `contextWindowSource` names WHO won; a human who declared
-        // 100,000 and reads «tightened by the provider» still cannot see WHAT they declared, and so
-        // cannot tell a provider that clipped them from a configuration that was never read. Both are
-        // reported, each `null` when that source did not speak, and neither of them governs anything:
-        // `contextWindow` above is still the only figure the run obeys.
-        $resultado['contextWindowDeclared'] = $ventana->declared;
-        $resultado['contextWindowMeasured'] = $ventana->measured;
-        // The output limit every call asked for and reserved, and who decided it (decisions/0514).
         $salida = AgentEndpoint::effectiveOutputTokens($configuracion);
-        $resultado['outputTokens'] = $salida['tokens'];
-        $resultado['outputTokensSource'] = $salida['source'];
-        // The memory the leg ran with: what the house declared, what the process had, what it got (decisions/0511).
-        $resultado['memoryLimit'] = $this->memoriaDeLaPierna;
-
-        if ($sessionId !== '') {
-            $resultado['session'] = $sessionId;
-        }
+        $resultado += [
+            'contextWindow' => $ventana->tokens,
+            'contextWindowSource' => $ventana->source->value,
+            'contextWindowCouldNotAsk' => $ventana->couldNotAsk(),
+            'contextWindowDeclared' => $ventana->declared,
+            'contextWindowMeasured' => $ventana->measured,
+            'outputTokens' => $salida['tokens'],
+            'outputTokensSource' => $salida['source'],
+            'memoryLimit' => $this->memoriaDeLaPierna,
+            ...($sessionId === '' ? [] : ['session' => $sessionId]),
+        ];
 
         // QUE LA VUELTA HAYA TERMINADO PAUSADA SE DICE, no se infiere.
         //
@@ -3155,9 +3111,11 @@ class AgentOperations implements CommandProvider
         // de la CLI en una pantalla donde sí hay dónde contestar: la instrucción equivocada para su medio.
         $pausada = $sessionId !== '' && $store !== null ? $store->load($sessionId) : null;
         if ($pausada?->question !== null) {
-            $resultado['paused'] = true;
-            $resultado['hint'] = self::answerHint($sessionId, $pausada->question);
-            $resultado['question'] = self::preguntaPausada($pausada->question);
+            $resultado += [
+                'paused' => true,
+                'hint' => self::answerHint($sessionId, $pausada->question),
+                'question' => self::preguntaPausada($pausada->question),
+            ];
         }
 
         // The producer may return a natural final answer without calling any tool. That does not
@@ -3168,38 +3126,37 @@ class AgentOperations implements CommandProvider
         if ($pausada !== null && $pausada->question === null && $pausada->runFirst !== []
             && $this->runTermination?->reason === RunEnd::FinalAnswer
         ) {
-            $resultado['prerequisitePending'] = $pausada->runFirst;
-            $resultado['incomplete'] = true;
-            $resultado['answer'] = 'The model stopped before running the required first tool: '
-                . implode(', ', $pausada->runFirst) . '.';
-            $resultado['hint'] = 'Continue the same session; the first-tool obligation remains in force.';
+            $resultado = array_replace($resultado, [
+                'prerequisitePending' => $pausada->runFirst,
+                'incomplete' => true,
+                'answer' => 'The model stopped before running the required first tool: '
+                    . implode(', ', $pausada->runFirst) . '.',
+                'hint' => 'Continue the same session; the first-tool obligation remains in force.',
+            ]);
         }
 
-        // AGOTAR EL TECHO NO ES CONTESTAR. Se nombra para que la superficie no lo pinte como respuesta.
-        if ($this->runTermination !== null && $this->runTermination->reason === RunEnd::StepsExhausted) {
-            $resultado['exhausted'] = true;
-            $resultado['answer'] = 'The run ran out of steps before it finished.';
-            $resultado['hint'] = 'ask it to continue, or give it more steps with `--steps`';
-        }
-
-        // Read the current producer's typed value, keeping older gateways compatible. A local
-        // between-step budget pause is neither a human question nor evidence of completed work.
-        if ($this->runTermination !== null && $this->runTermination->reason->value === 'context_budget_exhausted') {
-            $resultado['contextExhausted'] = true;
-            $resultado['answer'] = 'The leg reached its context budget before another request.';
-            $resultado['hint'] = 'Continue the same session under a finite total request budget; the task remains unfinished.';
-        }
-
-        // The producer supplies the cause and receipt directly; answer text can quote a sentinel.
-        if ($this->runTermination !== null && $this->runTermination->reason === RunEnd::ProgressStalled) {
-            $resultado['stalled'] = true;
-            if ($this->runTermination->receipt !== null) {
-                $resultado['receipt'] = $this->runTermination->receipt;
-            }
-            $resultado['answer'] = 'The leg ended without semantic progress: the house put the '
-                . 'forced choice in front of the model and it took none of the options.';
-            $resultado['hint'] = 'read the receipt, then re-run with a narrower brief — or take the blocked decision yourself';
-        }
+        // Project the producer's typed stop over the answer, preserving unrelated fields.
+        // Older gateways lack the context case. Its wire value is stable.
+        $resultado = array_replace($resultado, match ($this->runTermination?->reason->value) {
+            RunEnd::StepsExhausted->value => [
+                'exhausted' => true,
+                'answer' => 'The run ran out of steps before it finished.',
+                'hint' => 'ask it to continue, or give it more steps with `--steps`',
+            ],
+            'context_budget_exhausted' => [
+                'contextExhausted' => true,
+                'answer' => 'The leg reached its context budget before another request.',
+                'hint' => 'Continue the same session under a finite total request budget; the task remains unfinished.',
+            ],
+            RunEnd::ProgressStalled->value => [
+                'stalled' => true,
+                ...($this->runTermination?->receipt === null ? [] : ['receipt' => $this->runTermination->receipt]),
+                'answer' => 'The leg ended without semantic progress: the house put the '
+                    . 'forced choice in front of the model and it took none of the options.',
+                'hint' => 'read the receipt, then re-run with a narrower brief — or take the blocked decision yourself',
+            ],
+            default => [],
+        });
 
         // A DECLARED FRAMEWORK GAP BECOMES A DEBT SIGNAL (greenhouse decisions/0185): the model
         // faced the forced choice and named the blocker as the house's own plumbing. The signal
@@ -3212,19 +3169,19 @@ class AgentOperations implements CommandProvider
         // The producer's typed value, as above: whether this end is the one just called «stalled».
         // A LEG THE HOUSE ENDED AT THE FRONTIER WAITS TOO (greenhouse evidence/1113): the refusal a person can lift
         // no longer goes back to the model, so the leg ends `tool_refused` on it — and says who it waits for.
-        $stalled = \in_array($this->runTermination?->reason, [RunEnd::ProgressStalled, RunEnd::ToolRefused], true);
         $awaiting = $sessionId !== '' && \in_array($this->runTermination?->reason, [RunEnd::HouseDebt, RunEnd::ProgressStalled, RunEnd::ToolRefused], true)
             ? $this->grantableScopes($sessionId) : [];
         if ($awaiting !== []) {
-            $resultado['awaiting_grant'] = $awaiting;
-            if ($stalled) {
-                // Waiting on a person is the answer the refusal asked for, not «none of the options» (evidence/1077).
-                $resultado['answer'] = sprintf('The leg is waiting for a person to grant «%s».', implode('», «', $awaiting));
-            }
-            $resultado['hint'] = sprintf(
-                'the leg is waiting for a grant: whoever enrolled this seat can grant «%s» in the panel (Agent → Decisions); then continue',
-                implode('», «', $awaiting),
-            );
+            $scopes = implode('», «', $awaiting);
+            $resultado = array_replace($resultado, [
+                'awaiting_grant' => $awaiting,
+                'answer' => $this->runTermination->reason === RunEnd::HouseDebt
+                    ? $resultado['answer'] : sprintf('The leg is waiting for a person to grant «%s».', $scopes),
+                'hint' => sprintf(
+                    'the leg is waiting for a grant: whoever enrolled this seat can grant «%s» in the panel (Agent → Decisions); then continue',
+                    $scopes,
+                ),
+            ]);
         }
         // A PERSON'S SESSION HAS NO FRONTIER, AND ITS SURFACE IS TOLD SO AS DATA (greenhouse decisions/0609, I2). A seat's
         // leg says what it waits on; the leg of a session a person opened waits on nothing — nobody can grant to it —,
@@ -3264,22 +3221,12 @@ class AgentOperations implements CommandProvider
             }
         }
 
-        // Que se haya compactado se DICE. Es lo único de esta operación que cambia en silencio lo que
-        // el modelo ve, y una sesión que empieza a contestar distinto sin que nadie sepa por qué es
-        // la clase de cosa que se depura durante una hora.
-        if (isset($compactado)) {
-            $resultado['compacted'] = true;
-        }
-
-        // Y EL VEREDICTO DEL CLASIFICADOR TAMBIÉN — por la misma razón exacta que `compacted`: es la
-        // otra cosa que cambia en silencio lo que el modelo ve. Sin este campo, un catálogo completo
-        // no distingue «el clasificador leyó CHANGES» de «el clasificador no contestó», y esa
-        // confusión ya estuvo a punto de fabricar el resultado de una medición (Q-P19-J).
-        if ($veredictoCatalogo !== 'off') {
-            $resultado['classifier'] = $veredictoCatalogo;
-        }
-
-        return $resultado;
+        // Both affect what the model saw. Preserve the distinction between a full
+        // catalogue and an unavailable classifier (Q-P19-J).
+        return $resultado + [
+            ...(isset($compactado) ? ['compacted' => true] : []),
+            ...($veredictoCatalogo === 'off' ? [] : ['classifier' => $veredictoCatalogo]),
+        ];
     }
 
     /**
@@ -3589,7 +3536,6 @@ class AgentOperations implements CommandProvider
             && property_exists(\Milpa\Agent\ModelCallIntake::class, 'outputBudget')) {
             $salida = AgentEndpoint::derivedOutputTokens($config);
         }
-        $outputArguments = $salida === null ? [] : ['outputTokens' => $salida];
 
         if ($this->callerReportTask !== null) {
             $store = $this->sessions();
@@ -3601,25 +3547,12 @@ class AgentOperations implements CommandProvider
             if ($rows === [] || $declared === null || $declared['task'] !== $this->callerReportTask->toArray()) {
                 throw new \RuntimeException('report_task_factory_declaration');
             }
-            return new AgentOrchestrator(
-                $modeloRemoto,
-                $cliente,
-                $pasos,
-                new NullLogger(),
-                null,
-                $tablero,
-                $lazyTools,
-                $sonda,
-                $contexto,
-                ...['answerJudge' => new \Milpa\AppRuntime\Agent\SessionReportTaskJudge(
-                    $this->sessionEvents,
-                    $this->callerReportTask->session,
-                    $rows[array_key_last($rows)]->seq
-                ), ...$outputArguments]
+            $judge = new \Milpa\AppRuntime\Agent\SessionReportTaskJudge(
+                $this->sessionEvents,
+                $this->callerReportTask->session,
+                $rows[array_key_last($rows)]->seq,
             );
-        }
-
-        if ($this->promptSession !== null && ($store = $this->sessions()) !== null
+        } elseif ($this->promptSession !== null && ($store = $this->sessions()) !== null
             && ($diagnostic = DiagnosticContract::read($store->stream($this->promptSession->id), $this->promptSession->id)) !== null) {
             if ($this->sessionEvents === null || !$this->orchestratorAdmitsAnswerJudge()) {
                 throw new \RuntimeException('The diagnostic answer judge is unavailable.');
@@ -3628,38 +3561,24 @@ class AgentOperations implements CommandProvider
             if ($output !== null) {
                 $modeloRemoto = $modeloRemoto->withStructuredOutput($output);
             }
-            return new AgentOrchestrator(
-                $modeloRemoto,
-                $cliente,
-                $pasos,
-                new NullLogger(),
-                null,
-                $tablero,
-                $lazyTools,
-                $sonda,
-                $contexto,
-                ...['answerJudge' => new SessionDiagnosticJudge($this->sessionEvents, $this->promptSession->id), ...$outputArguments]
-            );
+            $judge = new SessionDiagnosticJudge($this->sessionEvents, $this->promptSession->id);
         }
 
-        if ($salida !== null) {
-            return new AgentOrchestrator($modeloRemoto, $cliente, $pasos, new NullLogger(), null, $tablero, $lazyTools, $sonda, $contexto, outputTokens: $salida);
-        }
+        // Pass only the positional prefix the installed gateway supports. A judge or an
+        // explicit output budget requires the context slot even without a measured window.
+        $options = match (true) {
+            isset($judge), $salida !== null, $contexto > 0 && $this->orchestratorAdmitsContextTokens() => [
+                null, $tablero, $lazyTools, $sonda, $contexto,
+                ...(isset($judge) ? ['answerJudge' => $judge] : []),
+                ...($salida !== null ? ['outputTokens' => $salida] : []),
+            ],
+            $sonda !== null => [null, $tablero, $lazyTools, $sonda],
+            $lazyTools => [null, $tablero, true],
+            $tablero !== null => [null, $tablero],
+            default => [],
+        };
 
-        if ($contexto > 0 && $this->orchestratorAdmitsContextTokens()) {
-            return new AgentOrchestrator($modeloRemoto, $cliente, $pasos, new NullLogger(), null, $tablero, $lazyTools, $sonda, $contexto);
-        }
-        if ($sonda !== null) {
-            return new AgentOrchestrator($modeloRemoto, $cliente, $pasos, new NullLogger(), null, $tablero, $lazyTools, $sonda);
-        }
-        if ($lazyTools) {
-            return new AgentOrchestrator($modeloRemoto, $cliente, $pasos, new NullLogger(), null, $tablero, true);
-        }
-        if ($tablero !== null) {
-            return new AgentOrchestrator($modeloRemoto, $cliente, $pasos, new NullLogger(), null, $tablero);
-        }
-
-        return new AgentOrchestrator($modeloRemoto, $cliente, $pasos, new NullLogger());
+        return new AgentOrchestrator($modeloRemoto, $cliente, $pasos, new NullLogger(), ...$options);
     }
 
     /** Explicit generation profiles must be transmitted and observed, never silently ignored. */
@@ -3681,11 +3600,17 @@ class AgentOperations implements CommandProvider
         return (new \ReflectionClass(LlmService::class))->hasMethod('withOpenAiThinking');
     }
 
+    /** @param class-string $class */
+    private static function constructorAccepts(string $class, string $name): bool
+    {
+        $constructor = (new \ReflectionClass($class))->getConstructor();
+        return $constructor !== null && in_array($name, array_map(static fn ($p) => $p->getName(), $constructor->getParameters()), true);
+    }
+
     /** Whether the installed native loop can carry an explicitly declared output budget. */
     protected function orchestratorAdmitsOutputTokens(): bool
     {
-        $constructor = (new \ReflectionClass(AgentOrchestrator::class))->getConstructor();
-        return $constructor !== null && in_array('outputTokens', array_map(static fn ($p) => $p->getName(), $constructor->getParameters()), true);
+        return self::constructorAccepts(AgentOrchestrator::class, 'outputTokens');
     }
 
     /** Optional output must be both transmitted and durably observable before it can be requested. */
@@ -3699,8 +3624,7 @@ class AgentOperations implements CommandProvider
     /** Whether the installed loop can consume a typed answer judgment. */
     protected function orchestratorAdmitsAnswerJudge(): bool
     {
-        $constructor = (new \ReflectionClass(AgentOrchestrator::class))->getConstructor();
-        return $constructor !== null && in_array('answerJudge', array_map(static fn ($p) => $p->getName(), $constructor->getParameters()), true);
+        return self::constructorAccepts(AgentOrchestrator::class, 'answerJudge');
     }
 
     /**
@@ -3712,18 +3636,7 @@ class AgentOperations implements CommandProvider
      */
     protected function orchestratorAdmitsContextTokens(): bool
     {
-        $constructor = (new \ReflectionClass(AgentOrchestrator::class))->getConstructor();
-        if ($constructor === null) {
-            return false;
-        }
-
-        foreach ($constructor->getParameters() as $parametro) {
-            if ($parametro->getName() === 'contextTokens') {
-                return true;
-            }
-        }
-
-        return false;
+        return self::constructorAccepts(AgentOrchestrator::class, 'contextTokens');
     }
 
     /**
@@ -5131,18 +5044,7 @@ class AgentOperations implements CommandProvider
      */
     private function llmServiceAdmiteStreaming(): bool
     {
-        $constructor = (new \ReflectionClass(LlmService::class))->getConstructor();
-        if ($constructor === null) {
-            return false;
-        }
-
-        foreach ($constructor->getParameters() as $parametro) {
-            if ($parametro->getName() === 'onStreamChunk') {
-                return true;
-            }
-        }
-
-        return false;
+        return self::constructorAccepts(LlmService::class, 'onStreamChunk');
     }
 
     /** The house root whose secret values redaction matches, or null when no kernel is in the container. */

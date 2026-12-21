@@ -1054,29 +1054,27 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             [, $executionInput['path']] = $this->resolveScopedTestTarget($input, $context);
             unset($executionInput['plugin']);
         }
-        $run = $this->runner->run(
-            $plan->workspace,
-            $prepared === null ? $operation->name : 'implement',
-            $executionInput,
-            $this->writePaths($context, $name, $input)
-        );
-        if (!$run->ok()) {
-            return ['ok' => false, 'error' => $run->output['error'] ?? ($run->stderr !== '' ? $run->stderr : 'the trial did not succeed'),
-                'workspace' => $plan->workspace->id, 'output' => $run->output,
-                ...($prepared === null ? [] : ['repair' => $prepared['provenance']])];
+        try {
+            $run = $this->runner->run(
+                $plan->workspace,
+                $prepared === null ? $operation->name : 'implement',
+                $executionInput,
+                $this->writePaths($context, $name, $input)
+            );
+        } catch (TrialStagingRefusal $refusal) {
+            return $refusal->result();
         }
-        $data = ['ok' => true, 'ran_in_trial' => true, 'applied' => false, 'workspace' => $plan->workspace->id,
-            'changed' => array_map(static fn (array $entry): string => $entry['status'], $run->report), 'output' => $run->output];
-        if ($prepared !== null) {
-            $data['repair'] = $prepared['provenance'];
+        $state = TrialCallOutcome::state($plan, $run);
+        if ($state->name === 'pending_corrupt') {
+            return (new TrialStagingRefusal($state))->result();
         }
-        if ($run->report !== []) {
-            $data['to_apply'] = ['operation' => 'sandbox:promote', 'arguments' => ['workspace' => $plan->workspace->id]];
-            if (TrialRouter::composes($operation, $input) && TrialCallOutcome::isMultipartStage($operation, $input, $run, $data['changed'])) {
-                $data += TrialCallOutcome::openPart($plan->workspace->id, $run->output['staging'] ?? null);
-            }
-        }
-        return $data;
+        $data = ['workspace' => $plan->workspace->id, 'output' => $run->output,
+            ...($prepared === null ? [] : ['repair' => $prepared['provenance']])];
+        return $run->ok()
+            ? $data + ['ok' => true, 'ran_in_trial' => true, 'applied' => false,
+                'changed' => TrialCallOutcome::stepDelta([], $run->report)] + $state->project(TrialRouter::composes($operation, $input))
+            : $data + ['ok' => false, 'error' => $run->output['error'] ?? ($run->stderr !== '' ? $run->stderr : 'the trial did not succeed')]
+                + $state->feedback();
     }
 
     /**

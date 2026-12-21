@@ -17,10 +17,14 @@ namespace Milpa\AppRuntime\Tests\Operations;
 use Milpa\AppRuntime\Agent\TrialInputAttempt;
 use Milpa\DevTools\Operations\VerifiedStagingLanding;
 use Milpa\AppRuntime\Agent\TrialRun;
+use Milpa\AppRuntime\Agent\TrialRouter;
 use Milpa\AppRuntime\Agent\TrialStagingAttribution;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
 use Milpa\AppRuntime\Agent\TrialWriteBoundary;
 use Milpa\AppRuntime\Operations\TrialOperations;
+use Milpa\AppRuntime\Operations\TrialPromotionStagingGuard;
+use Milpa\AppRuntime\Agent\TrialStagingRefusal;
+use Milpa\AppRuntime\Agent\TrialStagingStep;
 use Milpa\AppRuntime\Tests\Fixtures\TinyHouse;
 use Milpa\Container\DIContainer;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -104,6 +108,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
     private function promote(): array
     {
         $op = (new TrialOperations(new DIContainer(), root: $this->root, bootProbe: null))->operations()[0];
+        self::assertIsCallable($op->handler);
         return ($op->handler)(['workspace' => $this->ws->id]);
     }
 
@@ -112,8 +117,12 @@ final class TrialPromotionStagingGuardTest extends TestCase
         $result = $this->promote();
         self::assertFalse($result['ok'], (string) json_encode($result));
         if ($staging) {
-            foreach (['.milpa-part', 'mode=reset', 'sandbox:discard', 'sandbox:undo', 'hash', 'permission', 'age'] as $word) {
-                self::assertStringContainsString($word, $result['error']);
+            self::assertSame('pending_corrupt', $result['staging_state'], $result['error']);
+            self::assertSame([['tool' => 'sandbox:discard', 'args' => ['workspace' => $this->ws->id]]], $result['allowed_next']);
+            self::assertArrayNotHasKey('to_apply', $result);
+            self::assertStringContainsString('workspace=new', $result['error']);
+            foreach (['mode=reset', 'mode=finish', 'sandbox:promote'] as $misleading) {
+                self::assertStringNotContainsString($misleading, $result['error']);
             }
         }
         self::assertDirectoryExists($this->ws->copy);
@@ -160,7 +169,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
     /** @return iterable<string, array{string}> */
     public static function partialClaims(): iterable
     {
-        foreach (['start', 'append', 'amend', 'reset', 'whole-copy', 'pending', 'exit', 'hash', 'verified', 'file', 'collateral', 'changed', 'bad-marker', 'linked-marker', 'manifest', 'scope', 'replay', 'wrong-content', 'bad-prefix', 'bad-suffix', 'wrong-starting-hash', 'wrong-reset', 'noisy', 'crash', 'marker-attempt', 'marker-digest', 'marker-before',
+        foreach (['start', 'append', 'amend', 'reset', 'whole-copy', 'pending', 'exit', 'hash', 'verified', 'file', 'collateral', 'changed', 'bad-marker', 'linked-marker', 'manifest', 'scope', 'replay', 'wrong-content', 'bad-prefix', 'bad-suffix', 'wrong-starting-hash', 'typed', 'staged', 'phase', 'limit', 'untyped', 'false-only', 'wrong-reset', 'noisy', 'crash', 'marker-attempt', 'marker-digest', 'marker-before',
             'marker-mode', 'marker-class', 'marker-extra'] as $case) {
             yield $case => [$case];
         }
@@ -183,7 +192,26 @@ final class TrialPromotionStagingGuardTest extends TestCase
                 'edits' => [['find' => 'old', 'replace' => self::LIVE]]],
             default => ['content' => self::LIVE],
         };
-        $step = $this->begin(self::INPUT + ['mode' => $mode] + $args, $scoped);
+        $input = self::INPUT + ['mode' => $mode] + $args;
+        if ($case === 'wrong-starting-hash') {
+            $target = TrialStagingStep::capture($this->ws, $input, self::PATHS);
+            self::assertNotNull($target);
+            try {
+                $this->begin($input);
+                self::fail('A stale amendment must stop before pending.');
+            } catch (TrialStagingRefusal $refusal) {
+                self::assertFileDoesNotExist($this->record());
+                self::assertSame('old', file_get_contents($this->copy(self::PART)));
+                $actions = array_column($refusal->state->feedback()['allowed_next'], 'args');
+                self::assertSame([hash('sha256', 'old')], array_column($actions, 'expected_sha256'));
+            }
+            file_put_contents($this->copy(self::PART), self::LIVE);
+            self::assertNull($target->witness($input, ['ok' => true, 'file' => self::FILE, 'staging' => self::PART,
+                'partial' => 'draft', 'sha256' => hash('sha256', self::LIVE)], [self::PART => 'modified']));
+            $this->refused();
+            return;
+        }
+        $step = $this->begin($input, $scoped);
         $bytes = match ($case) {
             'append' => 'old' . self::LIVE,
             'bad-prefix' => 'other' . self::LIVE,
@@ -198,6 +226,12 @@ final class TrialPromotionStagingGuardTest extends TestCase
             'hash' => $out['sha256'] = str_repeat('0', 64),
             'file' => $out['file'] = 'other.php',
             'verified' => $out['verified'] = null,
+            'false-only' => $out['verified'] = false,
+            'typed', 'staged', 'phase', 'limit', 'untyped' => $out += [
+                'staged' => $case === 'staged' ? null : true,
+                'phase' => $case === 'phase' ? 'finish' : $mode,
+                'max_inline_bytes' => $case === 'limit' ? '8192' : 8192,
+            ] + ($case === 'untyped' ? [] : ['verified' => false]),
             'collateral' => file_put_contents($this->copy('other.txt'), 'hidden'),
             default => null,
         };
@@ -237,7 +271,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
             copy($copy->baseDirectory() . '/staging-attribution.json', $this->record());
             file_put_contents($this->copy(self::PART), $bytes);
         }
-        if (!in_array($case, ['start', 'append', 'amend', 'reset', 'whole-copy'], true)) {
+        if (!in_array($case, ['start', 'append', 'amend', 'reset', 'whole-copy', 'typed', 'false-only'], true)) {
             $this->refused();
             return;
         }
@@ -311,6 +345,248 @@ final class TrialPromotionStagingGuardTest extends TestCase
             $this->refused();
         }
         self::assertSame($prior, file_get_contents($this->root . '/' . self::PART));
+    }
+
+    /**
+     * Independent oracle for the staging gate. Contents and human approval
+     * are separate checks. Each action gets a fresh, identical trial.
+     *
+     * @return iterable<string, array{string, string, bool}>
+     */
+    public static function transitions(): iterable
+    {
+        $draft = ['append', 'amend', 'finish', 'reset'];
+        $table = [
+            'active_composable' => $draft,
+            'active_standalone_part' => [...$draft, 'sandbox:promote'],
+            'clean_ready' => ['edit', 'implement', 'start', 'reset', 'sandbox:promote'],
+            'cleaned' => ['sandbox:promote'],
+            'pending_corrupt' => [],
+        ];
+        foreach ($table as $state => $actions) {
+            foreach (['edit', 'implement', 'start', 'append', 'amend', 'finish', 'reset', 'sandbox:promote', 'sandbox:discard'] as $action) {
+                yield $state . ' ' . $action => [$state, $action, in_array($action, [...$actions, 'sandbox:discard'], true)];
+            }
+        }
+    }
+
+    private function prepareState(string $state): void
+    {
+        $this->open();
+        if ($state === 'clean_ready') {
+            file_put_contents($this->copy(self::FILE), self::LIVE);
+            return;
+        }
+        $step = $this->begin(self::INPUT + ['mode' => 'start', 'content' => self::LIVE]);
+        file_put_contents($this->copy(self::PART), self::LIVE);
+        if ($state === 'pending_corrupt') {
+            return;
+        }
+        $this->complete($step, ['ok' => true, 'partial' => 'draft', 'staging' => self::PART,
+            'file' => self::FILE, 'sha256' => hash('sha256', self::LIVE)]);
+        if ($state === 'active_composable') {
+            file_put_contents($this->copy('tests/Plugins/Owned/ProbeTest.php'), '<?php');
+        }
+        if ($state === 'cleaned') {
+            $finish = $this->begin(self::INPUT + ['mode' => 'finish']);
+            unlink($this->copy(self::PART));
+            file_put_contents($this->copy(self::FILE), self::LIVE);
+            $this->complete($finish, self::landing(self::LIVE, self::LIVE, false));
+        }
+    }
+
+    #[DataProvider('transitions')]
+    public function testProjectedTransitionsAgreeWithRealGuards(string $state, string $action, bool $allowed): void
+    {
+        $this->prepareState($state);
+        $diff = $this->ws->diff();
+        $projection = TrialPromotionStagingGuard::state($this->ws, $diff)->project();
+        self::assertSame($state, $projection['staging_state']);
+        $actions = [];
+        foreach ($projection['allowed_next'] as $row) {
+            self::assertSame(['tool', 'args'], array_keys($row));
+            self::assertSame($this->ws->id, $row['args']['workspace']);
+            $key = $row['args']['mode'] ?? $row['tool'];
+            self::assertArrayNotHasKey($key, $actions);
+            $actions[$key] = $row;
+        }
+        self::assertSame($allowed, isset($actions[$action]), 'wrong public action set');
+        self::assertSame(isset($actions['sandbox:promote']), isset($projection['to_apply']));
+        if (isset($actions['sandbox:promote'])) {
+            self::assertSame($diff, $projection['diff'] ?? null);
+            self::assertSame(['workspace' => $this->ws->id], $actions['sandbox:promote']['args']);
+        }
+        $args = $actions[$action]['args'] ?? ['workspace' => $this->ws->id];
+        if ($action === 'sandbox:discard') {
+            $op = (new TrialOperations(new DIContainer(), root: $this->root, bootProbe: null))->operations()[2];
+            self::assertIsCallable($op->handler);
+            self::assertTrue(($op->handler)($args)['ok']);
+            self::assertDirectoryDoesNotExist($this->ws->copy);
+            return;
+        }
+        if ($action === 'sandbox:promote') {
+            $promotion = $this->promote();
+            self::assertSame($allowed, $promotion['ok'], (string) json_encode($promotion));
+            if (!$allowed) {
+                self::assertSame($projection['allowed_next'], $promotion['allowed_next']);
+                self::assertSame($state, $promotion['staging_state']);
+                self::assertSame($diff, $this->ws->diff());
+            }
+            return;
+        }
+        if ($action === 'amend' && $allowed) {
+            self::assertSame(hash('sha256', self::LIVE), $args['expected_sha256']);
+        }
+        $tool = $action === 'edit' ? 'edit' : 'implement';
+        $input = TrialRouter::stripWorkspace($args) + self::INPUT + match ($action) {
+            'implement' => ['content' => self::SOURCE],
+            'edit' => ['edits' => [['find' => 'Probe', 'replace' => 'Probe']]],
+            'amend' => ['mode' => 'amend', 'expected_sha256' => hash('sha256', self::LIVE),
+                'edits' => [['find' => 'final ', 'replace' => '']]],
+            'finish', 'reset' => ['mode' => $action],
+            default => ['mode' => $action, 'content' => 'one section'],
+        };
+        $attempt = new TrialInputAttempt(bin2hex(random_bytes(16)), $this->root, $this->ws->copy, $tool, $input);
+        $before = $this->ws->hostFile('staging-attribution.json')->read();
+        try {
+            TrialStagingAttribution::begin($this->ws, $attempt, self::PATHS);
+            self::assertTrue($allowed, 'the host admitted an unannounced transition');
+        } catch (TrialStagingRefusal $refusal) {
+            self::assertFalse($allowed, $refusal->getMessage());
+            self::assertSame($projection['allowed_next'], $refusal->state->project()['allowed_next']);
+            self::assertSame($before, $this->ws->hostFile('staging-attribution.json')->read());
+            self::assertSame($diff, $this->ws->diff());
+        }
+    }
+
+    public function testEachDraftHasOnlyItsOwnHashAndACleanedPairCannotReopenInAMixedTrial(): void
+    {
+        $this->prepareState('active_standalone_part');
+        $file = 'src/Plugins/Owned/Next.php';
+        $source = str_replace('Probe', 'Next', self::SOURCE);
+        $live = str_replace('Probe', 'Next', self::LIVE);
+        file_put_contents($this->copy($file), $source);
+        $step = $this->begin(['class' => 'Next', 'mode' => 'start', 'content' => $live] + self::INPUT);
+        file_put_contents($this->copy($file . '.milpa-part'), $live);
+        $this->complete($step, ['ok' => true, 'file' => $file, 'staging' => $file . '.milpa-part',
+            'partial' => 'draft', 'sha256' => hash('sha256', $live)]);
+        $projection = TrialPromotionStagingGuard::state($this->ws, $this->ws->diff())->project();
+        self::assertSame('active_composable', $projection['staging_state']);
+        self::assertArrayNotHasKey('to_apply', $projection);
+        $actions = array_column($projection['allowed_next'], 'args');
+        self::assertCount(9, $actions);
+        self::assertSame([hash('sha256', self::LIVE), hash('sha256', $live)], array_column($actions, 'expected_sha256'));
+        self::assertSame(['App\\Plugins\\Owned\\Probe', 'App\\Plugins\\Owned\\Next'], array_slice(array_column($actions, 'class'), 0, 2));
+        $finish = $this->begin(self::INPUT + ['mode' => 'finish']);
+        unlink($this->copy(self::PART));
+        file_put_contents($this->copy(self::FILE), self::LIVE);
+        $this->complete($finish, self::landing(self::LIVE, self::LIVE, false));
+        $receipt = file_get_contents($this->record());
+        try {
+            $this->begin(self::INPUT + ['mode' => 'reset']);
+            self::fail('The first draft is already cleaned.');
+        } catch (TrialStagingRefusal $refusal) {
+            self::assertSame($receipt, file_get_contents($this->record()));
+            $actions = $refusal->state->feedback()['allowed_next'];
+            self::assertSame(['App\\Plugins\\Owned\\Next'], array_unique(array_column(array_column($actions, 'args'), 'class')));
+            self::assertSame([hash('sha256', $live)], array_column(array_column($actions, 'args'), 'expected_sha256'));
+        }
+        $this->begin(['class' => 'Next', 'mode' => 'finish'] + self::INPUT);
+    }
+
+    public function testAnUnattributedSiblingCannotAcquireAReceiptByStartingOver(): void
+    {
+        $this->open();
+        file_put_contents($this->copy(self::PART), self::LIVE);
+        try {
+            $this->begin(self::INPUT + ['mode' => 'reset']);
+            self::fail('A fabricated sibling is corrupt before the child starts.');
+        } catch (TrialStagingRefusal $refusal) {
+            self::assertSame('pending_corrupt', $refusal->state->name);
+            self::assertSame(['sandbox:discard'], array_column($refusal->state->feedback()['allowed_next'], 'tool'));
+            self::assertFileDoesNotExist($this->record());
+            self::assertSame(self::LIVE, file_get_contents($this->copy(self::PART)));
+        }
+    }
+
+    public function testAnotherTargetRemainsWritableButAnAmbiguousSelectorOrStaleHashCannotChangeTheRecord(): void
+    {
+        $this->prepareState('active_composable');
+        $entry = $this->ws->hostFile('staging-attribution.json')->read();
+        file_put_contents($this->copy('tests/Plugins/Owned/Probe.php'), '<?php');
+        foreach (['Probe' => 'ambiguous', 'App\\Plugins\\Owned\\Probe' => 'wrong hash'] as $class => $case) {
+            $args = ['class' => $class, 'mode' => 'amend', 'expected_sha256' => str_repeat('0', 64)] + self::INPUT;
+            $attempt = new TrialInputAttempt(bin2hex(random_bytes(16)), $this->root, $this->ws->copy, 'implement', $args);
+            try {
+                TrialStagingAttribution::begin($this->ws, $attempt, self::PATHS);
+                self::fail($case);
+            } catch (TrialStagingRefusal) {
+                self::assertSame($entry, $this->ws->hostFile('staging-attribution.json')->read());
+            }
+        }
+        $other = $this->begin(['class' => 'ProbeTest'] + self::INPUT, operation: 'edit');
+        $this->complete($other, ['ok' => true]);
+        self::assertNotNull(TrialStagingAttribution::read($this->ws));
+    }
+
+    /** @return iterable<string, array{string, array<string, mixed>, bool}> */
+    public static function afterLanding(): iterable
+    {
+        foreach ([false, true] as $scoped) {
+            $scope = $scoped ? 'plugin' : 'whole copy';
+            yield 'O5 edit ' . $scope => ['edit', ['edits' => [['find' => 'final ', 'replace' => '']]], $scoped];
+            yield 'O8 reset ' . $scope => ['implement', ['mode' => 'reset'], $scoped];
+            yield 'replace ' . $scope => ['implement', ['content' => self::LIVE], $scoped];
+            yield 'qualified ' . $scope => ['edit', ['class' => ' \\App\\Plugins\\Owned\\Probe '], $scoped];
+            yield 'reopen ' . $scope => ['implement', ['mode' => 'start', 'content' => self::SOURCE], $scoped];
+        }
+    }
+
+    /** @param array<string, mixed> $args */
+    #[DataProvider('afterLanding')]
+    public function testASecondWriteCannotSpendTheProofOfLanding(string $tool, array $args, bool $scoped): void
+    {
+        $this->open(self::LIVE, $scoped);
+        $pending = $this->begin(self::INPUT + ['mode' => 'finish'], $scoped);
+        unlink($this->copy(self::PART));
+        file_put_contents($this->copy(self::FILE), self::LIVE);
+        $this->complete($pending, self::landing(self::LIVE, self::LIVE, false));
+        $record = file_get_contents($this->record());
+        $before = $this->ws->diff();
+        $attempt = new TrialInputAttempt(bin2hex(random_bytes(16)), $this->root, $this->ws->copy, $tool, $args + self::INPUT);
+        try {
+            TrialStagingAttribution::begin($this->ws, $attempt, $scoped ? self::PATHS : null);
+            self::fail('A cleaned pair must be refused before writing pending.');
+        } catch (\RuntimeException $error) {
+            foreach (['cleaned', 'approval', 'workspace=new'] as $word) {
+                self::assertStringContainsString($word, $error->getMessage());
+            }
+        }
+        self::assertSame($before, $this->ws->diff());
+        self::assertSame($record, file_get_contents($this->record()));
+        self::assertFileDoesNotExist($this->copy(self::PART));
+        self::assertSame(self::LIVE, file_get_contents($this->copy(self::FILE)));
+        $this->accepted(self::LIVE, self::LIVE);
+    }
+
+    public function testAMixedActiveTrialGetsTheHashButDamagedEvidenceHasNoInPlaceCure(): void
+    {
+        $this->open();
+        $step = $this->begin(self::INPUT + ['mode' => 'start', 'content' => self::LIVE]);
+        file_put_contents($this->copy(self::PART), self::LIVE);
+        $hash = hash('sha256', self::LIVE);
+        $this->complete($step, ['ok' => true, 'partial' => 'draft', 'staging' => self::PART, 'file' => self::FILE, 'sha256' => $hash]);
+        file_put_contents($this->copy('other.txt'), 'other');
+        $active = $this->promote();
+        self::assertFalse($active['ok']);
+        foreach (['mode=amend', 'expected_sha256=' . $hash, 'mode=finish', 'same workspace'] as $hint) {
+            self::assertStringContainsString($hint, $active['error']);
+        }
+        $this->begin([], operation: 'test');
+        $this->refused();
+        file_put_contents($this->record(), 'not JSON');
+        $this->refused();
+        self::assertSame(self::LIVE, file_get_contents($this->copy(self::PART)));
     }
 
     /** @param array<string, mixed> $out */
@@ -397,6 +673,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
             'marker-mode' => $entry['mode'] = 'finish',
             'marker-class' => $entry['class'] = 'App\\Plugins\\Owned\\Other',
             'marker-extra' => $entry['extra'] = 'ignored?',
+            default => self::fail('Unknown damage fixture.'),
         };
         $record['sha256'] = hash('sha256', json_encode($record, JSON_THROW_ON_ERROR));
         file_put_contents($this->record(), json_encode($record, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT));

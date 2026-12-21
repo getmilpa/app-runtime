@@ -6,6 +6,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\DevTools\Operations\ImplementationBody;
+use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\DevTools\Operations\StaticAnalysisFindings;
 use Milpa\DevTools\Operations\SyntaxFinding;
 
@@ -24,10 +25,12 @@ final readonly class AuthoringDiagnostic
      * @param array<string, mixed>       $arguments
      * @param array<string, string>|null $state
      * @param list<string>|null          $writePaths
+     * @param bool                       $observeFinish allow consultation only, never grant progress or write authority
      */
-    public static function prepare(string $tool, array $arguments, TrialWorkspace $workspace, ?array $state, ?array $writePaths): ?self
+    public static function prepare(string $tool, array $arguments, TrialWorkspace $workspace, ?array $state, ?array $writePaths, bool $observeFinish = false): ?self
     {
-        if ($tool !== 'implement' || $state === null || $writePaths === null
+        if ($tool !== 'implement' || $state === null
+            || ($writePaths === null && (!$observeFinish || ($arguments['mode'] ?? null) !== 'finish'))
             || !class_exists(ImplementationBody::class)) {
             return null;
         }
@@ -35,28 +38,24 @@ final readonly class AuthoringDiagnostic
         $class = $arguments['class'] ?? null;
         $mode = $arguments['mode'] ?? null;
         if (!is_string($plugin) || !is_string($class)
-            || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin)
-            || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $class)
-            || !in_array($mode, [null, 'finish'], true)
-            || !in_array('src/Plugins/' . $plugin, $writePaths, true)) {
+            || !in_array($mode, [null, 'finish'], true) || !class_exists(ImplementHandler::class)
+            || ($writePaths !== null && !in_array('src/Plugins/' . $plugin, $writePaths, true))) {
             return null;
         }
-        $find = static fn (string $tree, string $basename): array => array_values(array_filter(
+        // The host advertises fully qualified selectors. Observe the exact
+        // same scaffold as the producer, including tests and ambiguous names.
+        $file = ImplementHandler::scaffold($workspace->copy, $plugin, trim($class));
+        $subject = $file === null ? '' : substr($file, strlen($workspace->copy) + 1);
+        $tests = 'tests/Plugins/' . $plugin;
+        $judge = str_starts_with($subject, 'tests/');
+        if (!isset($state[$subject]) || ($judge && $writePaths !== null && !in_array($tests, $writePaths, true))) {
+            return null;
+        }
+        $name = basename($subject, '.php') . 'Test.php';
+        $selectors = $judge ? [] : array_values(array_filter(
             array_keys($state),
-            static fn (string $path): bool => str_starts_with($path, $tree . '/') && basename($path) === $basename,
+            static fn (string $path): bool => str_starts_with($path, $tests . '/') && basename($path) === $name
         ));
-        // The landing gate looks in the plugin's sources, then in its tests: a judge lands through the same
-        // gate (greenhouse decisions/0571). Nothing judges a judge's behavior, so it has no selector.
-        $subjects = $find('src/Plugins/' . $plugin, $class . '.php');
-        $selectors = $find('tests/Plugins/' . $plugin, $class . 'Test.php');
-        if ($subjects === [] && in_array('tests/Plugins/' . $plugin, $writePaths, true)) {
-            $subjects = $find('tests/Plugins/' . $plugin, $class . '.php');
-            $selectors = [];
-        }
-        if (count($subjects) !== 1) {
-            return null;
-        }
-        $subject = $subjects[0];
         $content = $arguments['content'] ?? null;
         if ($mode === 'finish') {
             $part = $subject . '.milpa-part';
@@ -110,57 +109,35 @@ final readonly class AuthoringDiagnostic
             || ($receipt['stable_subject'] ?? null) !== true) {
             return [];
         }
-        $syntax = ($receipt['phase'] ?? null) === 'syntax';
-        if ($syntax) {
-            if (($receipt['candidate_installed'] ?? null) !== false
-                || ($receipt['destination_preserved'] ?? null) !== true
-                || array_key_exists('rolled_back', $receipt) || array_key_exists('restored_sha256', $receipt)) {
-                return [];
-            }
-        } elseif (($receipt['rolled_back'] ?? null) !== true) {
-            return [];
-        }
-        foreach ($this->expected as $key => $value) {
-            if ($syntax && $key === 'restored_sha256') {
-                $key = 'preserved_sha256';
-            }
-            if (($receipt[$key] ?? null) !== $value) {
-                return [];
-            }
-        }
-        // The staged body has already been bound as the proposal. Its transport does not renew it.
+        $phase = $receipt['phase'] ?? null;
+        $result = $receipt['result'] ?? null;
+        // The staged body is bound as the proposal. Transport does not renew it.
         unset($before[$this->expected['subject'] . '.milpa-part']);
         ksort($before);
-        if ($syntax) {
-            $result = $receipt['result'] ?? null;
-            if ($this->syntax === null || !is_array($result) || count($result) !== count($this->syntax)) {
+        if ($phase === 'syntax') {
+            if (($receipt['candidate_installed'] ?? null) !== false
+                || ($receipt['destination_preserved'] ?? null) !== true
+                || array_key_exists('rolled_back', $receipt) || array_key_exists('restored_sha256', $receipt)
+                || $this->syntax === null || !is_array($result) || count($result) !== count($this->syntax)
+                || !self::agrees($result, $this->syntax)
+                || !self::agrees($receipt + ['restored_sha256' => $receipt['preserved_sha256'] ?? null], $this->expected)) {
                 return [];
-            }
-            foreach ($this->syntax as $key => $value) {
-                if (($result[$key] ?? null) !== $value) {
-                    return [];
-                }
             }
             return [hash('sha256', json_encode([
                 'native-syntax-diagnostic/v1', $this->expected['subject'], $this->syntax['fingerprint'], $before,
             ], JSON_THROW_ON_ERROR))];
         }
-        if (($receipt['phase'] ?? null) === 'static-analysis') {
-            return $this->staticIdentities($receipt['result'] ?? null, $before);
-        }
-        if (($receipt['phase'] ?? null) === 'container') {
-            return $this->constructionIdentities($receipt['result'] ?? null, $before);
-        }
-        if (($receipt['phase'] ?? null) !== 'behavior' || $this->behavior === null) {
+        if (($receipt['rolled_back'] ?? null) !== true || !self::agrees($receipt, $this->expected)) {
             return [];
         }
-        foreach ($this->behavior as $key => $value) {
-            if (($receipt[$key] ?? null) !== $value) {
-                return [];
-            }
+        if ($phase === 'static-analysis') {
+            return $this->staticIdentities($result, $before);
         }
-        $result = $receipt['result'] ?? null;
-        if (!is_array($result) || !in_array($result['exit'] ?? null, [1, 2], true)) {
+        if ($phase === 'container') {
+            return $this->constructionIdentities($result, $before);
+        }
+        if ($phase !== 'behavior' || $this->behavior === null || !self::agrees($receipt, $this->behavior)
+            || !is_array($result) || !in_array($result['exit'] ?? null, [1, 2], true)) {
             return [];
         }
         foreach (['tests', 'assertions', 'failures', 'errors'] as $count) {
@@ -176,6 +153,15 @@ final readonly class AuthoringDiagnostic
             'native-authoring-diagnostic/v1', $this->expected['subject'], $this->expected['judged_sha256'],
             $this->behavior['selector'], $before,
         ], JSON_THROW_ON_ERROR))];
+    }
+
+    /** Replacing the required fields changes nothing only if all match exactly, regardless of key order.
+     * @param array<array-key, mixed> $observed
+     * @param array<string, mixed>    $expected
+     */
+    private static function agrees(array $observed, array $expected): bool
+    {
+        return array_replace($observed, $expected) === $observed;
     }
 
     /** What the container said when a route asked for the class: the same answer on the same tree is not news.

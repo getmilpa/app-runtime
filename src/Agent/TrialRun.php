@@ -33,6 +33,9 @@ final readonly class TrialRun
         public array $bounds,
         public array $report,
         public ?TrialInputWitness $inputWitness = null,
+        public ?TrialInputAttempt $stagingAttempt = null,
+        public bool $stagingLost = false,
+        public ?TrialStagingStep $stagingStep = null,
     ) {
     }
 
@@ -42,7 +45,7 @@ final readonly class TrialRun
      */
     public function ok(): bool
     {
-        if ($this->exit !== 0) {
+        if ($this->exit !== 0 || $this->stagingLost) {
             return false;
         }
 

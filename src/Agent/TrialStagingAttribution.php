@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\AppRuntime\Operations\TrialPromotionStagingGuard;
 use Milpa\AppRuntime\Support\HouseFile;
 
 /**
@@ -36,7 +37,7 @@ final readonly class TrialStagingAttribution
     private function __construct(
         private TrialWorkspace $workspace,
         private TrialInputAttempt $attempt,
-        private ?TrialStagingStep $step,
+        public ?TrialStagingStep $step,
         private array $entries,
         private array $prior,
         private string $pending,
@@ -56,10 +57,15 @@ final readonly class TrialStagingAttribution
         $raw = $record->read();
         $entries = self::decode($ws, $raw) ?? [];
         $args = $attempt->arguments;
-        $step = $attempt->operation === 'implement' ? TrialStagingStep::capture($ws, $args, $paths) : null;
-        if ($step?->before === null && !isset($args['mode'])) {
-            $step = null;
+        $target = in_array($attempt->operation, ['implement', 'edit'], true)
+            ? TrialStagingStep::capture($ws, $args, $paths) : null;
+        $prior = $ws->diff();
+        try {
+            TrialPromotionStagingGuard::evaluate($ws, $prior, $entries)->select($target)->requireWrite($attempt, $target);
+        } catch (\DomainException) {
+            throw new TrialStagingRefusal(TrialStagingState::corrupt($ws->id));
         }
+        $step = $attempt->operation === 'implement' && (isset($args['mode']) || $target?->before !== null) ? $target : null;
         if ($step === null && $entries === []) {
             return null;
         }
@@ -67,7 +73,7 @@ final readonly class TrialStagingAttribution
         $manifest = self::manifest($ws);
         $pending = json_encode(['workspace_id' => $ws->id, 'pending' => $attempt->id], JSON_THROW_ON_ERROR);
         $record->replace(HouseFile::digest($raw), $pending);
-        return new self($ws, $attempt, $step, $entries, $ws->diff(), $pending, $manifest);
+        return new self($ws, $attempt, $step, $entries, $prior, $pending, $manifest);
     }
 
     /**
@@ -75,19 +81,20 @@ final readonly class TrialStagingAttribution
      * when the host observed a normal refusal and an unchanged copy.
      * Interrupted, malformed or collateral writes leave the pending barrier.
      */
-    public function complete(TrialRun $run): void
+    public function complete(TrialRun $run): bool
     {
         if (!in_array($run->exit, [0, 1], true) || !$this->intact($run)) {
-            return;
+            return false;
         }
         $entries = $this->updated($run);
         if ($entries === null || $this->manifest !== self::manifest($this->workspace) || !self::current($this->workspace, $entries)) {
-            return;
+            return false;
         }
         $this->workspace->hostFile(self::FILE)->replace(
             HouseFile::digest($this->pending),
             self::encode($this->workspace, $this->manifest, $entries),
         );
+        return true;
     }
 
     private function intact(TrialRun $run): bool
@@ -141,7 +148,7 @@ final readonly class TrialStagingAttribution
         }
         $entries = json_decode($raw, true)['entries'] ?? null;
         if (!is_array($entries) || self::encode($ws, self::manifest($ws), $entries) !== $raw || !self::current($ws, $entries)) {
-            throw new \RuntimeException('Missing, pending or stale staging attribution.');
+            throw new TrialStagingRefusal(TrialStagingState::corrupt($ws->id));
         }
         return $entries;
     }

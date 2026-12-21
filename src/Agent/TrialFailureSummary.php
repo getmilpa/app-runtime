@@ -38,7 +38,7 @@ final class TrialFailureSummary
      *
      * @return array<string, mixed>
      */
-    public static function from(string $operation, ?array $output, string $stderr, array $arguments, bool $recorded = false): array
+    public static function from(string $operation, ?array $output, string $stderr, array $arguments, bool $recorded = false, ?TrialStagingState $state = null): array
     {
         $diagnostic = \is_array($output['diagnostic'] ?? null) ? $output['diagnostic'] : [];
         $counts = \is_array($diagnostic['result'] ?? null) ? $diagnostic['result'] : [];
@@ -63,7 +63,9 @@ final class TrialFailureSummary
             'counts' => $counts === [] ? null : $counts,
             'error_excerpt' => \is_string($error) && $error !== '' ? self::excerpt($error) : null,
             'stderr' => $stderr === '' ? null : ['chars' => mb_strlen($stderr, 'UTF-8'), 'sha256' => hash('sha256', $stderr)],
-            'next' => self::next($operation, $mode, $diagnostic, $recorded),
+            ...($state?->feedback() ?? []),
+            'next' => $state !== null && ($state->manualOnly() || $mode === 'finish')
+                ? $state->project()['note'] : self::next($operation, $mode, $diagnostic, $recorded),
         ], static fn (mixed $value): bool => $value !== null);
     }
 
@@ -83,10 +85,7 @@ final class TrialFailureSummary
     private static function next(string $operation, ?string $mode, array $diagnostic, bool $recorded): string
     {
         if ($operation === 'implement' && $mode === 'finish') {
-            $sha = \is_string($diagnostic['submitted_sha256'] ?? null) ? $diagnostic['submitted_sha256'] : '<candidate_sha256>';
-
-            return 'Repair the staged file with implement mode=amend and expected_sha256=' . $sha
-                . '; promote the accepted amendment, then call finish again. Do not repeat finish unchanged.';
+            return 'Read the current host staging state before another attempt.';
         }
         if ($operation === 'implement') {
             // WHEN THE CURE IS NOT IN THE FILE, THE HINT DOES NOT SEND THE AGENT BACK TO THE FILE (greenhouse
@@ -96,12 +95,12 @@ final class TrialFailureSummary
             if ($phase === 'collaborators') {
                 return 'This file can be right as it is: what run() takes is handed by the entry that lists the '
                     . 'operation in its plugin, not by this class. Make the edit this refusal writes out on the plugin '
-                    . 'class — a plain edit with find and replace, and no source —, promote it, and send this same '
+                    . 'class — a plain edit with find and replace, and no source —, then send this same '
                     . 'implement again.';
             }
             if ($phase === 'behavior' && self::names($diagnostic['scaffolds'] ?? null)) {
                 return 'This file can be right as it is: its judge names operations that are still scaffolds, and no '
-                    . 'judge goes green over a scaffold. Fill and promote those first, in the order this refusal gives, '
+                    . 'judge goes green over a scaffold. Fill those first, in the order this refusal gives, '
                     . 'and send this same implement again.';
             }
             // The construction judge can be right about the class and the cure still be elsewhere: what the
@@ -126,15 +125,7 @@ final class TrialFailureSummary
     /** Whether the gate named at least one thing, and nothing that is not a name. */
     private static function names(mixed $named): bool
     {
-        if (!\is_array($named) || $named === [] || !array_is_list($named)) {
-            return false;
-        }
-        foreach ($named as $name) {
-            if (!\is_string($name) || $name === '') {
-                return false;
-            }
-        }
-
-        return true;
+        return \is_array($named) && $named !== [] && array_is_list($named)
+            && array_filter($named, static fn (mixed $name): bool => \is_string($name) && $name !== '') === $named;
     }
 }

@@ -42,7 +42,10 @@ final class ProgressWiringTest extends TestCase
     private InMemoryEventStore $events;
     private SessionStore $store;
 
-    /** @param array<string, mixed> $input @return array<string, mixed> */
+    /** @param array<string, mixed> $input
+     *
+     * @return array<string, mixed>
+     */
     private function runAgent(AgentOperations $operations, array $input): array
     {
         $previousOpenAi = getenv('OPENAI_API_KEY');
@@ -53,6 +56,7 @@ final class ProgressWiringTest extends TestCase
         try {
             foreach ($operations->operations() as $operation) {
                 if ($operation->name === 'agent') {
+                    self::assertIsCallable($operation->handler);
                     return ($operation->handler)($input);
                 }
             }
@@ -64,7 +68,7 @@ final class ProgressWiringTest extends TestCase
         self::fail('the agent operation was not offered');
     }
 
-    private function operationsAnswering(string $respuesta, ?string $root = null, ?\Milpa\Agent\Principal $by = null, string $goal = 'close the deadlock'): AgentOperations
+    private function operationsAnswering(string $respuesta, ?string $root = null, ?\Milpa\Agent\Principal $by = null, string $goal = 'close the deadlock'): ScriptedAnswerAgentOperations
     {
         $this->events = new InMemoryEventStore();
         $this->store = new SessionStore($this->events);
@@ -118,6 +122,11 @@ final class ProgressWiringTest extends TestCase
         $result = $this->runAgent($operations, ['prompt' => 'continue', 'session' => 's1']);
         self::assertFalse($result['ok']);
         self::assertTrue($result['truncated'] ?? false);
+        self::assertSame('retry_exhausted', $result['truncationReason'] ?? null);
+        self::assertArrayHasKey('lastStep', $result);
+        self::assertNull($result['lastStep']);
+        self::assertStringContainsString('authorization', $result['hint']);
+        self::assertStringContainsString('prior effects', $result['hint']);
         self::assertSame('openai', $result['provider']);
         self::assertSame(4096, $result['outputLimit']);
         self::assertSame('length', $result['stopReason']);
@@ -130,6 +139,34 @@ final class ProgressWiringTest extends TestCase
                 self::assertNotSame('assistant', $event->payload['role']);
             }
         }
+    }
+
+    /** @return iterable<string, array{int}> */
+    public static function budgets(): iterable
+    {
+        yield 'only step' => [1];
+        yield 'eleven complete reads and the terminal cut' => [12];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('budgets')]
+    public function testLastStepRequiresAnExplicitGatewayMarker(int $budget): void
+    {
+        $operations = $this->operationsAnswering('discarded');
+        $operations->failure = new OutputTruncatedException('openai', 4096);
+        $operations->readsBeforeAnswer = $budget - 1;
+        $result = $this->runAgent($operations, ['prompt' => 'continue', 'session' => 's1', 'steps' => $budget]);
+        $marked = property_exists(OutputTruncatedException::class, 'lastStep');
+        self::assertSame($marked ? 'last_step' : 'unknown', $result['truncationReason'] ?? null);
+        self::assertArrayHasKey('lastStep', $result);
+        self::assertSame($marked ? $budget : null, $result['lastStep']);
+        if ($marked) {
+            self::assertStringContainsString($budget . '/' . $budget, $result['error']);
+        }
+        self::assertStringContainsString('authorization', $result['hint']);
+        self::assertSame('output_truncated', $result['termination']['reason']);
+        self::assertSame('s1', $result['session']);
+        self::assertFalse($result['ok']);
+        self::assertArrayNotHasKey('closure', $result);
     }
 
     /**
@@ -159,7 +196,7 @@ final class ProgressWiringTest extends TestCase
         self::assertSame('the judge cannot verify a target that boots the judge', $summary, 'first line only: a digest, never the prose');
         self::assertContains($declaration, array_map(
             static fn (array $turn): string => $turn['content'],
-            array_filter($this->store->load('s1')?->turns ?? [], static fn (array $turn): bool => $turn['role'] === 'assistant'),
+            array_filter($this->store->load('s1')->turns ?? [], static fn (array $turn): bool => $turn['role'] === 'assistant'),
         ), 'HOUSE_DEBT remains model-authored evidence even though runtime notices do not');
     }
 
@@ -258,7 +295,9 @@ final class ProgressWiringTest extends TestCase
 final class ScriptedAnswerAgentOperations extends AgentOperations
 {
     public string $respuesta = '';
+    public int $readsBeforeAnswer = 0;
     public ?\Throwable $failure = null;
+    /** @var array<string, mixed>|null */
     public ?array $progressReceipt = null;
 
     protected function orchestrator(
@@ -269,18 +308,18 @@ final class ScriptedAnswerAgentOperations extends AgentOperations
         bool $lazyTools,
         ?SessionProgressProbe $sonda,
     ): AgentOrchestrator {
-        $llm = new class ($this->respuesta, $this->failure, $this->progressReceipt !== null) extends LlmService {
-            public function __construct(private string $answer, private ?\Throwable $failure, private bool $callFirst)
+        $llm = new class ($this->respuesta, $this->failure, $this->progressReceipt === null ? $this->readsBeforeAnswer : 1) extends LlmService {
+            public function __construct(private string $answer, private ?\Throwable $failure, private int $reads)
             {
             }
             public function generateResponse(string $prompt, array $tools = [], array $messages = [], int $maxTokens = 4096): array
             {
+                if ($this->reads > 0) {
+                    $id = 'read-' . $this->reads--;
+                    return ['role' => 'assistant', 'tool_calls' => [['id' => $id, 'function' => ['name' => 'read', 'arguments' => '{}']]]];
+                }
                 if ($this->failure !== null) {
                     throw $this->failure;
-                }
-                if ($this->callFirst) {
-                    $this->callFirst = false;
-                    return ['role' => 'assistant', 'tool_calls' => [['id' => 'fixture', 'function' => ['name' => 'read', 'arguments' => '{}']]]];
                 }
                 return ['role' => 'assistant', 'content' => $this->answer];
             }
@@ -288,14 +327,15 @@ final class ScriptedAnswerAgentOperations extends AgentOperations
         $registry = new ToolRegistry(new NullLogger());
         $registry->register('read', 'Read fixture', ['type' => 'object'], static fn (): string => 'Fixture read');
         $probe = $this->progressReceipt === null ? null : new class ($this->progressReceipt) implements ProgressProbe {
+            /** @param array<string, mixed> $receipt */
             public function __construct(private array $receipt)
             {
             }
-            public function afterStep(int $step): ?array
+            public function afterStep(int $step): array
             {
                 return ['stalled' => true, 'notice' => 'Choose the next step.', 'receipt' => $this->receipt];
             }
         };
-        return new AgentOrchestrator($llm, new GatedToolCalls($registry), progressProbe: $probe);
+        return new AgentOrchestrator($llm, new GatedToolCalls($registry), maxSteps: $pasos, progressProbe: $probe);
     }
 }

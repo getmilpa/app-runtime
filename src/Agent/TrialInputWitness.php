@@ -15,11 +15,14 @@ abstract readonly class TrialInputWitness
     public const SCOPE = 'copied-app-file-content-presence-and-directory-members/v1';
     private const EXCLUDED = ['vendor', 'var', '.phpunit.cache', '.env', 'trial-run.php'];
 
-    /** @param array<string, array{facets: list<string>, before: array<string, mixed>}> $inputs */
+    /** @param array<string, array{facets: list<string>, before: array<string, mixed>}> $inputs
+     * @param (\Closure(): ?bool)|null $compareDraft host-only comparison in the selected copy
+     */
     final protected function __construct(
         public TrialInputAttempt $attempt,
         public string $status,
         public array $inputs = [],
+        private ?\Closure $compareDraft = null,
     ) {
     }
 
@@ -118,6 +121,9 @@ abstract readonly class TrialInputWitness
     {
         if ($this->status !== 'known') {
             return null;
+        }
+        if ($this->compareDraft !== null) {
+            return ($this->compareDraft)();
         }
         $changed = false;
         foreach ($this->inputs as $relative => $entry) {

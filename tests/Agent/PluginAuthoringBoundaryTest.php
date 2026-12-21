@@ -61,6 +61,11 @@ final class PluginAuthoringBoundaryTest extends TestCase
         rmdir($this->root);
     }
 
+    /**
+     * @param array<string, mixed> $extra
+     *
+     * @return array<string, mixed>
+     */
     private function make(array $extra = []): array
     {
         return $this->policy->execute(
@@ -113,7 +118,7 @@ final class PluginAuthoringBoundaryTest extends TestCase
         self::assertTrue($empty['ok']);
         self::assertSame([], $empty['changed']);
         self::assertArrayNotHasKey('to_apply', $empty);
-        $read = new Operation('read', '', static fn (): string => 'read');
+        $read = new Operation('read', 'Read the fixture', static fn (): string => 'read');
         self::assertSame('read', $this->policy->execute($read, [], $this->context, static fn (): string => 'read'));
         self::assertSame('local', $this->policy->execute($read, [], null, static fn (): string => 'local'));
     }
@@ -142,9 +147,17 @@ PHP);
 
         $head = "<?php\ndeclare(strict_types=1);\nnamespace App\\Plugins\\Owned;\nfinal class PartsProbe {\n/* ";
         $started = $invoke(['mode' => 'start', 'content' => $head]);
-        self::assertTrue($started['ok'], json_encode($started));
+        self::assertTrue($started['ok'], json_encode($started, JSON_THROW_ON_ERROR));
         self::assertSame(['src/Plugins/Owned/PartsProbe.php.milpa-part' => 'added'], $started['changed']);
-        self::assertArrayNotHasKey('verified', $started['output']);
+        self::assertSame('active_standalone_part', $started['staging_state']);
+        if (array_key_exists('verified', $started['output'])) {
+            self::assertFalse($started['output']['verified']);
+            self::assertTrue($started['output']['staged']);
+            self::assertSame('start', $started['output']['phase']);
+            self::assertSame(8192, $started['output']['max_inline_bytes']);
+        } else {
+            self::assertArrayNotHasKey('staged', $started['output']);
+        }
         self::assertSame($initial, file_get_contents($file));
         self::assertFileDoesNotExist($file . '.milpa-part');
         try {
@@ -166,25 +179,28 @@ PHP);
         $tail = str_repeat('comment ', 600) . "*/\npublic function answer(): int { return 42; }\n}\n";
         foreach (str_split($tail, 2000) as $section) {
             $appended = $invoke(['mode' => 'append', 'content' => $section]);
-            self::assertTrue($appended['ok'], json_encode($appended));
+            self::assertTrue($appended['ok'], json_encode($appended, JSON_THROW_ON_ERROR));
             self::assertTrue($runner->run($promote, ['workspace' => $appended['workspace']], 'cli', authority: \Milpa\AppRuntime\Tests\Fixtures\ApprovedPromotion::of($this->context, $this->root, $appended['workspace']))['ok']);
             self::assertSame($initial, file_get_contents($file));
         }
         self::assertGreaterThan(4000, strlen((string) file_get_contents($file . '.milpa-part')));
         $finished = $invoke(['mode' => 'finish']);
-        self::assertTrue($finished['ok'], json_encode($finished));
+        self::assertTrue($finished['ok'], json_encode($finished, JSON_THROW_ON_ERROR));
         self::assertSame($initial, file_get_contents($file));
         self::assertTrue($runner->run($promote, ['workspace' => $finished['workspace']], 'cli', authority: \Milpa\AppRuntime\Tests\Fixtures\ApprovedPromotion::of($this->context, $this->root, $finished['workspace']))['ok']);
         self::assertFileDoesNotExist($file . '.milpa-part');
         self::assertSame($head . $tail, file_get_contents($file));
         require $file;
         $class = 'App\\Plugins\\Owned\\PartsProbe';
-        self::assertSame(42, (new $class())->answer());
+        self::assertTrue(class_exists($class, false));
+        $answer = [new $class(), 'answer'];
+        self::assertIsCallable($answer);
+        self::assertSame(42, $answer());
     }
 
     public function testAPermittedButUnconfineableOperationCannotFallBackToTheHost(): void
     {
-        $operation = new Operation('make', '', static fn () => self::fail('no fallback'), mutating: true, requiresConfirmation: true);
+        $operation = new Operation('make', 'Build the fixture', static fn () => self::fail('no fallback'), mutating: true, requiresConfirmation: true);
         $this->expectExceptionMessage('cannot run in a confined trial');
         $this->policy->execute($operation, ['plugin' => 'Owned'], $this->context, static fn () => self::fail('no fallback'));
     }
@@ -283,7 +299,7 @@ PHP);
         self::assertTrue($amended['ok'], (string) json_encode($amended));
         self::assertSame(hash('sha256', $proposal), $entry()['staging_sha256']);
         $finished = $run(['workspace' => $workspace, 'mode' => 'finish']);
-        self::assertTrue($finished['ok'], (string) json_encode($finished));
+        self::assertTrue($finished['ok'], (string) json_encode($finished, JSON_THROW_ON_ERROR));
         self::assertSame('cleaned', $entry()['state']);
         self::assertSame(hash('sha256', $proposal), $entry()['landed_sha256']);
         self::assertSame($initial, file_get_contents($this->root . '/' . $path));

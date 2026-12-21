@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\AppRuntime\Operations\TrialPromotionStagingGuard;
 use Milpa\Command\Operation;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 use Milpa\ToolRuntime\ToolDefinition;
@@ -29,7 +30,23 @@ final class TrialCallOutcome
 {
     private const JSON_FLAGS = \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR;
 
-    private const STAGING_MODES = ['start', 'append', 'amend', 'reset'];
+    /** Project the checked host evidence, even if the process exited zero. */
+    public static function state(TrialPlan $plan, TrialRun $run): TrialStagingState
+    {
+        return $run->stagingLost ? TrialStagingState::corrupt($plan->workspace->id)
+            : TrialPromotionStagingGuard::state($plan->workspace, $run->report)->select($run->stagingStep);
+    }
+
+    /**
+     * Carry the host veto and its recovery actions through both tool result channels.
+     *
+     * @param array<string, mixed> $meta
+     */
+    public static function refused(TrialStagingRefusal $refusal, array $meta = []): ToolResult
+    {
+        $result = $refusal->result();
+        return ToolResult::error(json_encode($result, self::JSON_FLAGS), $result, $meta);
+    }
 
     /**
      * Formats a failed trial run, preserving structured diagnostics and stripping success-only guidance.
@@ -47,19 +64,23 @@ final class TrialCallOutcome
         ?array $prepared,
         bool $recorded,
         array $meta,
+        ?TrialStagingState $state = null,
     ): ToolResult {
+        $state ??= self::state($plan, $run);
+        $flow = $state->feedback();
+        $direct = $state->name === 'clean_ready' ? $run->output : $flow + ($run->output ?? []);
         if ($operation->name === 'test' || ($executionName === 'implement' && \is_array($run->output['diagnostic'] ?? null))) {
-            return ToolResult::error(self::structuredFailure($operation, $executionName, $executionInput, $plan, $run, $prepared, $recorded), $run->output, $meta);
+            return ToolResult::error(self::structuredFailure($operation, $executionName, $executionInput, $plan, $run, $prepared, $recorded, $state), $direct, $meta);
         }
 
         $output = array_diff_key(\is_array($run->output) ? $run->output : [], array_flip(['partial', 'note', 'to_apply', 'to_discard']));
-        if (array_diff(array_keys($output), ['ok', 'error']) !== []) {
-            $payload = ['ok' => false, 'ran_in_trial' => true, 'applied' => false, 'workspace' => $plan->workspace->id, ...$output];
+        if ($state->manualOnly() || array_diff(array_keys($output), ['ok', 'error']) !== []) {
+            $payload = ['ok' => false, 'ran_in_trial' => true, 'applied' => false, 'workspace' => $plan->workspace->id] + $flow + $output;
 
-            return ToolResult::error(json_encode($payload, self::JSON_FLAGS), $run->output, $meta);
+            return ToolResult::error(json_encode($payload, self::JSON_FLAGS), $flow + $output, $meta);
         }
 
-        return ToolResult::error(self::plainFailureMessage($run), $run->output, $meta);
+        return ToolResult::error(self::plainFailureMessage($run), $direct, $meta);
     }
 
     /**
@@ -110,66 +131,6 @@ final class TrialCallOutcome
             ...($diffBefore !== [] ? ['workspace_changed' => $workspaceChanged] : []),
             'output' => $output,
             ...($prepared === null ? [] : ['repair' => $prepared['provenance']]),
-        ];
-    }
-
-    /**
-     * Whether this step staged a single `.milpa-part` file during a multipart `implement` operation.
-     *
-     * @param array<string, mixed>  $args
-     * @param array<string, string> $changed
-     */
-    public static function isMultipartStage(Operation $operation, array $args, TrialRun $run, array $changed): bool
-    {
-        $file = $run->output['file'] ?? null;
-        $staging = $run->output['staging'] ?? null;
-
-        return self::isStagingMode($operation->name, $args) && \is_string($file)
-            && $staging === $file . '.milpa-part' && array_keys($changed) === [$staging];
-    }
-
-    /**
-     * Builds the guidance note for a trial that produced file changes in `$workspaceId`.
-     */
-    public static function changeNote(string $workspaceId, bool $explicitWorkspace, bool $isMultipartStage, mixed $staging): string
-    {
-        return match (true) {
-            !$explicitWorkspace => sprintf(
-                'This ran in a disposable TRIAL and is NOT applied to the app yet. To apply the change, '
-                    . 'call sandbox:promote with {"workspace":"%s"}. To throw it away, call sandbox:discard.',
-                $workspaceId,
-            ),
-            $isMultipartStage => sprintf(
-                'The accepted part is staged inside open trial workspace "%s" (%s). '
-                    . 'Continue directly with implement (mode=append, mode=amend, or mode=finish) passing workspace="%s" — '
-                    . 'do NOT call sandbox:promote until mode=finish verifies the complete PHP class. To abandon this trial, call sandbox:discard.',
-                $workspaceId,
-                \is_string($staging) ? $staging : '',
-                $workspaceId,
-            ),
-            default => sprintf(
-                'This ran inside open trial workspace "%s" and is NOT applied to the app yet. '
-                    . 'Keep passing workspace="%s" on follow-up authoring, registration, and test calls for this plugin, '
-                    . 'then call sandbox:promote with {"workspace":"%s"} ONCE when the whole slice is tested and ready.',
-                $workspaceId,
-                $workspaceId,
-                $workspaceId,
-            ),
-        };
-    }
-
-    /**
-     * Keep the individual handoff available for manual use. A new agent
-     * invocation reads this explicit evidence instead of inferring it from prose.
-     *
-     * @return array{composable: true, to_discard: array{operation: string, arguments: array{workspace: string}}, note: string}
-     */
-    public static function openPart(string $id, mixed $staging): array
-    {
-        return [
-            'composable' => true,
-            'to_discard' => ['operation' => 'sandbox:discard', 'arguments' => ['workspace' => $id]],
-            'note' => self::changeNote($id, true, true, $staging),
         ];
     }
 
@@ -238,20 +199,6 @@ final class TrialCallOutcome
     }
 
     /**
-     * Builds the guidance note for an open workspace step that added no new file changes.
-     */
-    public static function pendingOpenNote(string $workspaceId): string
-    {
-        return sprintf(
-            'This ran inside open trial workspace "%s" and added no new file changes; the workspace still holds pending changes not yet applied to the app. '
-            . 'Keep passing workspace="%s" for further steps, or call sandbox:promote with {"workspace":"%s"} once the slice is ready.',
-            $workspaceId,
-            $workspaceId,
-            $workspaceId,
-        );
-    }
-
-    /**
      * Builds the guidance note for an admitted operation whose verified trial the house applies next.
      */
     public static function autoApplyNote(string $contract): string
@@ -262,27 +209,6 @@ final class TrialCallOutcome
             . 'and its result follows. Do not call it yourself.',
             $contract,
         );
-    }
-
-    /**
-     * Describe an unverified part only when one producer hash matches the whole diff.
-     *
-     * @param array<string, mixed>                $input
-     * @param array<string, mixed>|null           $output
-     * @param array<string, array<string, mixed>> $report
-     */
-    public static function partialTrialNote(string $operation, array $input, ?array $output, array $report): ?string
-    {
-        if (!self::isStagingMode($operation, $input) || \count($report) !== 1
-            || !self::hasVerifiedPartialOutput($output) || !self::matchesSingleDiffEntry($output, $report)) {
-            return null;
-        }
-
-        return 'The accepted part exists only in this trial. Before another reset, append, amend or finish, '
-            . 'call the returned to_apply operation and check that its domain result succeeded. '
-            . 'That promotion transfers staging only: the PHP class remains unchanged and unverified. '
-            . 'candidate:state describes producer-verified candidates, so it cannot verify this partial. '
-            . 'The producer output describes work inside the trial, not a change already applied to the app.';
     }
 
     /**
@@ -297,6 +223,7 @@ final class TrialCallOutcome
         TrialRun $run,
         ?array $prepared,
         bool $recorded,
+        TrialStagingState $state,
     ): string {
         return json_encode([
             'schema' => $operation->name === 'test' ? 'milpa.trial-test-failure/v1' : 'milpa.trial-authoring-failure/v1',
@@ -305,7 +232,8 @@ final class TrialCallOutcome
             'applied' => false,
             'workspace' => $plan->workspace->id,
             'trial_exit' => $run->exit,
-            'summary' => TrialFailureSummary::from($executionName, $run->output, $run->stderr, $executionInput, $recorded),
+            'summary' => TrialFailureSummary::from($executionName, $run->output, $run->stderr, $executionInput, $recorded, $state),
+            ...$state->feedback(),
             'output' => $run->output,
             'stderr' => $run->stderr,
             ...($prepared === null ? [] : ['repair' => $prepared['provenance']]),
@@ -319,14 +247,6 @@ final class TrialCallOutcome
     }
 
     /**
-     * @param array<string, mixed> $input
-     */
-    private static function isStagingMode(string $operation, array $input): bool
-    {
-        return $operation === 'implement' && \in_array($input['mode'] ?? null, self::STAGING_MODES, true);
-    }
-
-    /**
      * Recognize a partial declaration only if it carries no verification claim.
      *
      * @param array<string, mixed>|null $output
@@ -337,7 +257,7 @@ final class TrialCallOutcome
     {
         $partial = $output['partial'] ?? null;
 
-        return ($output['ok'] ?? null) === true && !array_key_exists('verified', $output)
+        return ($output['ok'] ?? null) === true && (!array_key_exists('verified', $output) || $output['verified'] === false)
             && \is_string($partial) && trim($partial) !== '' && self::hasValidStagingFile($output);
     }
 
@@ -352,17 +272,5 @@ final class TrialCallOutcome
         return \is_string($file) && str_ends_with($file, '.php')
             && ($output['staging'] ?? null) === $file . '.milpa-part'
             && \is_string($sha) && preg_match('/^[a-f0-9]{64}$/D', $sha) === 1;
-    }
-
-    /**
-     * @param array{staging: string, sha256: string} $output
-     * @param array<string, array<string, mixed>>    $report
-     */
-    private static function matchesSingleDiffEntry(array $output, array $report): bool
-    {
-        $entry = $report[$output['staging']] ?? null;
-
-        return \is_array($entry) && \in_array($entry['status'] ?? null, ['added', 'modified'], true)
-            && $entry === ['status' => $entry['status'], 'sha256' => $output['sha256']];
     }
 }
