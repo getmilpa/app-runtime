@@ -346,6 +346,40 @@ return $loader;
         self::assertArrayNotHasKey('observed', $receipt, 'the house asks what a promotion landed, not everything it serves');
     }
 
+    #[\PHPUnit\Framework\Attributes\RequiresMethod(\Milpa\Http\Routing\Route::class, 'withHost')]
+    public function testALocalhostProbeNeverCertifiesAHostBoundRouteOnTheSamePath(): void
+    {
+        $this->plugin('Blog', [
+            "Route::get('/blog', [Controller::class, 'index'])",
+            "Route::get('/blog', [Controller::class, 'index'])->withHost('{site}.blogs.example')",
+            "Route::get('/blog', [Controller::class, 'index'])->withHost('editorial.cliente.test')",
+            "Route::get('/admin', [Controller::class, 'index'])->withHost('admin.blogs.example')",
+        ]);
+
+        $result = (new HouseRouteObserver())->observe($this->root, ['src/Plugins/Blog/Blog.php']);
+
+        self::assertSame(3, $result['unobserved'] ?? 0);
+        self::assertSame(['GET /blog'], array_column($result['observed'], 'route'));
+        self::assertSame(['served'], array_column($result['observed'], 'predicate'));
+    }
+
+    #[\PHPUnit\Framework\Attributes\RequiresMethod(\Milpa\Http\Routing\Route::class, 'withHost')]
+    public function testThePromotionNamesTheUnobservedCountEvenWhenEveryTargetRequiresAHost(): void
+    {
+        $this->plugin('Blog', [
+            "Route::get('/', [Controller::class, 'index'])->withHost('{site}.blogs.example')",
+            "Route::get('/', [Controller::class, 'index'])->withHost('admin.blogs.example')",
+        ]);
+
+        $receipt = $this->promote(['src/Plugins/Blog/Controller.php' => $this->controller('blog')]);
+
+        self::assertTrue($receipt['ok'] ?? false);
+        self::assertArrayNotHasKey('observed', $receipt);
+        self::assertSame(2, $receipt['unobserved'] ?? 0);
+        self::assertStringContainsString('2', (string) $receipt['note']);
+        self::assertStringContainsString('host', (string) $receipt['note']);
+    }
+
     public function testARouteThatLandedTwiceOverIsAskedOnce(): void
     {
         $this->withTheLiveDoor();
@@ -399,11 +433,11 @@ return $loader;
             file_put_contents($ws->copy . '/' . $path, $contents);
         }
         foreach ((new TrialOperations(new DIContainer(), null, $this->root))->operations() as $op) {
-            if ($op->name === 'sandbox:promote') {
+            if ($op->name === 'sandbox:promote' && \is_callable($op->handler)) {
                 return ($op->handler)(['workspace' => 'w1']);
             }
         }
-        self::fail('no sandbox:promote');
+        self::fail('no callable sandbox:promote');
     }
 
     /** @param list<string> $routes */

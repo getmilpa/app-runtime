@@ -14,7 +14,6 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Support;
 
-use Milpa\Http\HttpMethod;
 use Milpa\Http\Routing\Route;
 use Milpa\Http\Routing\RouterInterface;
 use Milpa\Runtime\Http\RouteProviderInterface;
@@ -51,23 +50,54 @@ final class Routes
      * Both house views count declarations. Startup collapses the sorted paths for display.
      * Context preserves every entry in the order the router will try it.
      *
+     * A mixed table needs every target, including global routes, to distinguish equal paths.
+     * Hostless tables keep their original wire shape.
+     *
      * @internal
      *
-     * @param list<Route>|list<array{path: string, ...}> $routes
+     * @param list<Route>|list<array{method: string, path: string, host?: string, ...}> $routes
      *
-     * @return array{count: int, paths: list<string>}
+     * @return array{count: int, paths: list<string>, targets?: list<array{method: string, path: string, host?: string}>}
      */
     public static function summary(array $routes, bool $unique = false): array
     {
-        $paths = array_column($routes, 'path');
+        $targets = array_map(
+            static fn (Route|array $route): array => $route instanceof Route
+                ? self::target($route)
+                : array_intersect_key($route, ['method' => true, 'path' => true, 'host' => true]),
+            $routes,
+        );
+        $paths = array_column($targets, 'path');
 
-        return ['count' => \count($paths), 'paths' => $unique ? array_values(array_unique($paths)) : $paths];
+        return [
+            'count' => \count($paths),
+            'paths' => $unique ? array_values(array_unique($paths)) : $paths,
+            ...(array_column($targets, 'host') === [] ? [] : ['targets' => $targets]),
+        ];
+    }
+
+    /**
+     * Project the routing coordinates once. Older HTTP releases have no host property.
+     *
+     * @internal
+     *
+     * @return array{method: string, path: string, host?: string}
+     */
+    public static function target(Route $route): array
+    {
+        $host = get_object_vars($route)['host'] ?? null;
+
+        return [
+            'method' => implode(' ', array_column($route->methods, 'value')),
+            'path' => $route->path,
+            ...($host === null ? [] : ['host' => $host]),
+        ];
     }
 
     /**
      * The table, one row per declared route, attributed to the plugin that declared it.
      *
-     * @return list<array{method: string, path: string, name: string, handler: string, middleware: list<string>, plugin: string}>
+     * @return list<array{method: string, path: string, host?: string, name: string, handler: string, middleware: list<string>, plugin: string}>
      */
     public static function table(Kernel $kernel): array
     {
@@ -83,15 +113,14 @@ final class Routes
     }
 
     /**
-     * @return array{method: string, path: string, name: string, handler: string, middleware: list<string>, plugin: string}
+     * @return array{method: string, path: string, host?: string, name: string, handler: string, middleware: list<string>, plugin: string}
      */
     private static function row(Route $route, string $plugin): array
     {
         $handler = $route->handler;
 
         return [
-            'method' => implode(' ', array_map(static fn (HttpMethod $method): string => $method->value, $route->methods)),
-            'path' => $route->path,
+            ...self::target($route),
             'name' => (string) ($route->name ?? ''),
             'handler' => $handler === null ? '' : self::shortName($handler->controller) . '::' . $handler->method,
             'middleware' => array_map(self::shortName(...), array_values(array_filter($route->middleware, 'is_string'))),

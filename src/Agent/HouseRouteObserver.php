@@ -19,6 +19,7 @@ use Milpa\AppRuntime\Entity\SeedDeclarations;
 use Milpa\AppRuntime\Support\BootedPlugins;
 use Milpa\AppRuntime\Support\ChildProcess;
 use Milpa\AppRuntime\Support\PhpBinary;
+use Milpa\AppRuntime\Support\Routes;
 use Milpa\Attributes\PluginMetadata;
 use Milpa\Command\CommandProvider;
 use Milpa\Http\HttpMethod;
@@ -139,7 +140,7 @@ final class HouseRouteObserver
      *
      * @param list<string> $dirs
      *
-     * @return list<array{path: string, name: string, plugin: string}>
+     * @return list<array{path: string, name: string, plugin: string, host?: string}>
      */
     public static function routesOf(Kernel $kernel, string $root, array $dirs): array
     {
@@ -149,7 +150,14 @@ final class HouseRouteObserver
                 if (!\in_array(HttpMethod::GET, $route->methods, true) || str_contains($route->path, '{')) {
                     continue;
                 }
-                $rows[$route->path] = ['path' => $route->path, 'name' => (string) ($route->name ?? ''), 'plugin' => $class->getShortName()];
+                // A DNS pattern cannot contain NUL. Preserve equal paths on distinct hosts.
+                $host = Routes::target($route)['host'] ?? null;
+                $rows[$route->path . "\0" . $host] = [
+                    'path' => $route->path,
+                    'name' => (string) ($route->name ?? ''),
+                    'plugin' => $class->getShortName(),
+                    ...($host === null ? [] : ['host' => $host]),
+                ];
             }
         }
         ksort($rows);
@@ -426,19 +434,26 @@ final class HouseRouteObserver
             return ['observed' => [], 'asked' => true] + $declares;
         }
 
+        // The probe sends localhost. It cannot certify a scoped route, even when another
+        // plugin or a mounted screen happens to answer on the same path.
         $routes = [];
+        $unobserved = 0;
         foreach ([...$listed['routes'], ...array_map(static fn (string $path): array => ['path' => $path], $mounted)] as $route) {
             if (\is_array($route) && \is_string($route['path'] ?? null)) {
-                $routes[$route['path']] ??= $route;
+                if (isset($route['host'])) {
+                    ++$unobserved;
+                } else {
+                    $routes[$route['path']] ??= $route;
+                }
             }
         }
-        $routes = array_values($routes);
-        $observed = [];
-        foreach (\array_slice($routes, 0, self::MAX_ROUTES) as $route) {
-            $observed[] = $this->request($root, $route['path'], 0, 'GET', null, null, $confined, $secretsRoot)['entry'];
-        }
+        $observed = array_map(
+            fn (string $path): array => $this->request($root, $path, 0, 'GET', null, null, $confined, $secretsRoot)['entry'],
+            \array_slice(array_column($routes, 'path'), 0, self::MAX_ROUTES),
+        );
+        $unobserved += \count($routes) - \count($observed);
 
-        return ['observed' => $observed, 'asked' => true] + $declares + (\count($routes) > self::MAX_ROUTES ? ['unobserved' => \count($routes) - self::MAX_ROUTES] : []);
+        return ['observed' => $observed, 'asked' => true] + $declares + ($unobserved > 0 ? ['unobserved' => $unobserved] : []);
     }
 
     /**

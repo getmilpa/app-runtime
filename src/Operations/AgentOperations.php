@@ -475,7 +475,7 @@ class AgentOperations implements CommandProvider
             ),
             new Operation(
                 name: 'routes:list',
-                description: 'The route table this app exposes, route by route: method, path, name, handler, middleware and the plugin that declared it — the same fold the admin panel shows',
+                description: 'List each route with its method, path, optional host, name, handler, middleware and declaring plugin',
                 handler: fn (array $input): array => $this->routesList(),
                 inputSchema: ['type' => 'object', 'properties' => [], 'required' => []],
                 outputSchema: [
@@ -483,14 +483,14 @@ class AgentOperations implements CommandProvider
                     'properties' => [
                         'ok' => ['type' => 'boolean'],
                         'count' => ['type' => 'integer'],
-                        'routes' => ['type' => 'array', 'items' => ['type' => 'object'], 'description' => 'Each {method, path, name, handler, middleware, plugin}, sorted by path then method'],
+                        'routes' => ['type' => 'array', 'items' => ['type' => 'object'], 'description' => 'Each {method, path, host?, name, handler, middleware, plugin}, sorted by path then method'],
                         'error' => ['type' => 'string'],
                     ],
                     'required' => ['ok'],
                 ],
                 effects: EffectProfile::readOnly(),
                 surfaces: ['cli', 'tui', 'mcp'],
-                observableEvidence: 'the rows equal, one by one, what the admin panel\'s Routes section shows — both fold the same plugins\' declarations',
+                observableEvidence: 'the rows preserve each booted provider declaration, including distinct hosts for the same method and path',
             ),
             // THE EVENT TABLE (greenhouse decisions/0228): the dispatcher is the one place every dispatch
             // passes through, so it is the one authority on what events exist — emitters declare to it, it
@@ -572,7 +572,7 @@ class AgentOperations implements CommandProvider
                         'app' => ['type' => 'object', 'description' => 'name (config `app.name`), root (the kernel\'s), and foundation — Foundation\'s own answer'],
                         'plugins' => ['type' => 'array', 'items' => ['type' => 'object'], 'description' => 'Each {class, name, provides?} in the exact order the kernel holds them'],
                         'storage' => ['type' => 'object', 'description' => 'The effective storage: driver and where entities are kept, source (config, or the default generated code falls back to when config/app.php declares none) and configuration_required — never credentials'],
-                        'routes' => ['type' => 'object', 'description' => 'count and paths of the route table the kernel\'s router holds'],
+                        'routes' => ['type' => 'object', 'description' => 'Router count and paths in registration order, plus targets with method, path and optional host for a scoped table'],
                         'surfaces' => ['type' => 'object', 'description' => 'The pages this house serves from a declaration — pages: each {route, screen, type, lists?} — and the convention for making one. A page written by hand is not listed: the house learns of it when it observes it'],
                         'events' => ['type' => 'object', 'description' => 'The event table\'s own summary, as events:catalogue folds it: the dispatcher, counts {declared, dispatched, undeclared}, the names and the same warnings for manifests that could not be resolved — or ok:false naming what the dispatcher lacks'],
                         'capabilities' => ['type' => 'object', 'description' => 'The capability registry\'s own answer: installed, available, ports'],

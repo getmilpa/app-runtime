@@ -14,6 +14,19 @@
 What an agent is allowed to do inside your app, what your app knows how to do, and the two surfaces
 you drive it from — the CLI and the agent screen. All of it arrives by version.
 
+## Routes on more than one host
+
+With host-aware `milpa/http`, `routes:list` includes `host` on each scoped
+row. When at least one declaration is scoped, `house:start` and
+`house:context` also return `routes.targets` with the method, path and
+optional host of every declaration. Existing `count` and `paths` keep their
+meaning. Tables made entirely of global routes keep the same shape.
+
+A screen mounts globally. A conflicting GET on one host prevents that mount
+and the refusal names the host. The automatic localhost probe leaves scoped
+GETs unobserved and counts them in `unobserved`. Verify those endpoints with
+their actual hosts before treating them as served.
+
 ## Declared screen pages
 
 With `LivePlugin` enabled and `live.secret` configured, `GET /live/page?component=<name>` returns a

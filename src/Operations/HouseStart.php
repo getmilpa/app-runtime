@@ -65,7 +65,19 @@ final class HouseStart
             ],
             'routes' => [
                 'type' => 'object',
-                'properties' => ['count' => ['type' => 'integer'], 'paths' => ['type' => 'array', 'items' => self::TEXT]],
+                'properties' => [
+                    'count' => ['type' => 'integer'],
+                    'paths' => ['type' => 'array', 'items' => self::TEXT],
+                    'targets' => [
+                        'type' => 'array',
+                        'description' => 'All declarations when at least one route names a host',
+                        'items' => [
+                            'type' => 'object',
+                            'properties' => ['method' => self::TEXT, 'path' => self::TEXT, 'host' => self::TEXT],
+                            'required' => ['method', 'path'],
+                        ],
+                    ],
+                ],
                 'required' => ['count', 'paths'],
             ],
             'next' => [
