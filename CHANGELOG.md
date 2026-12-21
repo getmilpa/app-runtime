@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.246.0](https://github.com/getmilpa/app-runtime/compare/v0.245.5...v0.246.0) (2026-12-21)
+
+
+### Features
+
+* **routes:** expose host scopes and count unobserved targets ([#957](https://github.com/getmilpa/app-runtime/issues/957)) ([f7ae64c](https://github.com/getmilpa/app-runtime/commit/f7ae64c0884886756866aa0251a28d1a3d42bf5b))
+
 ## [0.245.5](https://github.com/getmilpa/app-runtime/compare/v0.245.4...v0.245.5) (2026-12-21)
 
 
