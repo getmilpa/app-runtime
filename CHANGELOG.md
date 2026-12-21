@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.245.3](https://github.com/getmilpa/app-runtime/compare/v0.245.2...v0.245.3) (2026-12-21)
+
+
+### Bug Fixes
+
+* **app-runtime:** detect only active capability declarations ([#948](https://github.com/getmilpa/app-runtime/issues/948)) ([06832a5](https://github.com/getmilpa/app-runtime/commit/06832a57df575dfe22ad61fd3a36fe30f27e5bfc))
+
 ## [0.245.2](https://github.com/getmilpa/app-runtime/compare/v0.245.1...v0.245.2) (2026-12-20)
 
 
