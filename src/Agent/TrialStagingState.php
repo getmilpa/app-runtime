@@ -5,6 +5,9 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\DevTools\Operations\MakeHandler;
+use Milpa\DevTools\Support\RootResolver;
+
 /**
  * The staging gate and the resident see the same transitions (0661).
  * Write modes concern one resolved pair. Promotion concerns the entire diff.
@@ -89,6 +92,7 @@ final readonly class TrialStagingState
             throw new TrialStagingRefusal($this);
         }
         if (!in_array($attempt->operation, ['implement', 'edit'], true)) {
+            $this->requireIndependentMake($attempt);
             return;
         }
         if ($target === null && $this->entries !== []) {
@@ -100,6 +104,51 @@ final readonly class TrialStagingState
         if (!$this->writable($entry, $target, $action, $args)) {
             throw new TrialStagingRefusal($this, 'The selected pair cannot take that change. The copy is intact.');
         }
+    }
+
+    /** A new artifact can also merge into an already attributed plugin (0662). */
+    private function requireIndependentMake(TrialInputAttempt $attempt): void
+    {
+        if ($attempt->operation !== 'make' || $this->entries === [] || ($attempt->arguments['dry_run'] ?? null) === true) {
+            return;
+        }
+
+        try {
+            // Ask the installed generator about this copy. Even a preview would
+            // boot the house to discover mounted screens without the last callback.
+            $roots = new RootResolver($attempt->copy);
+            $make = new MakeHandler($roots, static fn (): null => null, static fn (): array => []);
+            $plan = $make->handle(['dry_run' => true] + $attempt->arguments);
+            if ($plan['ok'] === true && $this->independentWrites($roots->resolve(), $plan['files'])) {
+                return;
+            }
+        } catch (\Throwable) {
+            // An unavailable generator or an invalid path cannot authorize a write.
+        }
+        throw new TrialStagingRefusal($this, 'Cannot confirm that make leaves all staged files intact. Retry in workspace=new.');
+    }
+
+    /**
+     * A test path can be relative to the copy, while a source path can be
+     * absolute. The receipt keys both halves of a pair by the sibling path.
+     *
+     * @param array<array-key, mixed> $files
+     */
+    private function independentWrites(string $root, array $files): bool
+    {
+        if (!array_is_list($files)) {
+            return false;
+        }
+        foreach ($files as $file) {
+            $path = $file['path'] ?? '';
+            $relative = str_starts_with($path, $root . '/') ? substr($path, strlen($root) + 1) : $path;
+            CandidateTreeInspector::regularPath($root, $relative);
+            if (($file['action'] ?? null) !== 'would-create'
+                || isset($this->entries[$relative . '.milpa-part']) || isset($this->entries[$relative])) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

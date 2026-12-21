@@ -170,12 +170,13 @@ final class ArchitectureSummaryProjector
      */
     public function section(?ResolutionReport $report, array $provistas = []): string
     {
-        $lineas = $this->project($report, $provistas);
-        if ($lineas === []) {
-            return '';
-        }
+        return self::format($this->project($report, $provistas));
+    }
 
-        return "Arquitectura de esta app, derivada del resolver:\n" . implode("\n", $lineas);
+    /** @param list<string> $lines */
+    private static function format(array $lines): string
+    {
+        return $lines === [] ? '' : "Arquitectura de esta app, derivada del resolver:\n" . implode("\n", $lines);
     }
 
     /**
@@ -210,16 +211,7 @@ final class ArchitectureSummaryProjector
      */
     public function stateOnly(?ResolutionReport $report, array $provistas = []): string
     {
-        $lineas = array_values(array_filter(
-            $this->project($report, $provistas),
-            static fn (string $l): bool => $l !== self::PUNTERO,
-        ));
-
-        if ($lineas === []) {
-            return '';
-        }
-
-        return "Arquitectura de esta app, derivada del resolver:\n" . implode("\n", $lineas);
+        return self::format(array_slice($this->project($report, $provistas), 0, -1));
     }
 
     /**
@@ -246,14 +238,7 @@ final class ArchitectureSummaryProjector
      */
     private function sinConsumidor(array $provistas, array $resueltas): array
     {
-        $out = [];
-        foreach ($provistas as $id) {
-            if (!\in_array($id, $resueltas, true) && !\in_array($id, $out, true)) {
-                $out[] = $id;
-            }
-        }
-
-        return $out;
+        return array_values(array_unique(array_diff($provistas, $resueltas)));
     }
 
     /**
@@ -265,18 +250,7 @@ final class ArchitectureSummaryProjector
      */
     private function soloCapacidades(array $entradas): array
     {
-        $ids = [];
-        foreach ($entradas as $entrada) {
-            if (($entrada['kind'] ?? null) !== 'capability') {
-                continue;
-            }
-            $id = $entrada['id'] ?? null;
-            if (\is_string($id) && $id !== '' && !\in_array($id, $ids, true)) {
-                $ids[] = $id;
-            }
-        }
-
-        return $ids;
+        return self::ids($entradas, 'kind', 'capability');
     }
 
     /**
@@ -288,17 +262,21 @@ final class ArchitectureSummaryProjector
      */
     private function cardinalidadSinDeclarar(array $avisos): array
     {
-        $ids = [];
-        foreach ($avisos as $aviso) {
-            if (($aviso['code'] ?? null) !== 'MILPA_CAPABILITY_CARDINALITY_UNDECLARED') {
-                continue;
-            }
-            $id = $aviso['id'] ?? null;
-            if (\is_string($id) && $id !== '' && !\in_array($id, $ids, true)) {
-                $ids[] = $id;
-            }
-        }
+        return array_slice(self::ids($avisos, 'code', 'MILPA_CAPABILITY_CARDINALITY_UNDECLARED'), 0, 2);
+    }
 
-        return \array_slice($ids, 0, 2);
+    /**
+     * Keep the first occurrence of each nonempty string, including "0".
+     *
+     * @param list<array<string, mixed>> $rows
+     *
+     * @return list<string>
+     */
+    private static function ids(array $rows, string $field, string $value): array
+    {
+        $matches = array_filter($rows, static fn (array $row): bool => ($row[$field] ?? null) === $value);
+        $ids = array_filter(array_column($matches, 'id'), static fn (mixed $id): bool => \is_string($id) && $id !== '');
+
+        return array_values(array_unique($ids));
     }
 }
