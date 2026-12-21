@@ -21,6 +21,7 @@ use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\SessionStores;
 use Milpa\AppRuntime\Agent\HouseRouteObserver;
 use Milpa\AppRuntime\Agent\RouteRegression;
+use Milpa\AppRuntime\Agent\TrialStagingRefusal;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
 use Milpa\AppRuntime\Agent\WhatAPromotionLands;
 use Milpa\AppRuntime\Support\BootProbe;
@@ -81,6 +82,8 @@ final readonly class TrialPromotionExecutor
             foreach (array_keys($diff) as $relative) {
                 CandidateTreeInspector::regularPath($this->root, $relative);
             }
+        } catch (TrialStagingRefusal $refused) {
+            return $refused->result();
         } catch (\RuntimeException $failure) {
             return ['ok' => false, 'error' => $failure->getMessage()];
         }

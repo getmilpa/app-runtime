@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Operations\TrialPromotionStagingGuard;
 
 /**
  * Carry a staged part between registry invocations (decisions/0371, 0452).
@@ -25,9 +26,11 @@ use Milpa\Agent\SessionStore;
 final class MultipartTrialContinuation
 {
     private ?string $pending = null;
+    private readonly ?TrialPromotionSession $history;
 
     public function __construct(private readonly TrialRouter $router, ?SessionStore $sessions, ?string $session)
     {
+        $this->history = TrialPromotionSession::select(null, ['session' => $session], static fn (): ?SessionStore => $sessions);
         if ($sessions !== null && $session !== null) {
             $this->recover($sessions, $session);
         }
@@ -82,8 +85,8 @@ final class MultipartTrialContinuation
      */
     public function offer(array $tools): array
     {
-        $this->refresh();
-        if ($this->pending === null) {
+        if ($this->pending === null || !$this->actionable($this->pending)) {
+            $this->pending = null;
             return $tools;
         }
 
@@ -92,10 +95,15 @@ final class MultipartTrialContinuation
         return \count($matches) === 1 ? [$tools[$matches[0]]] : $tools;
     }
 
-    private function refresh(): void
+    /** A recorded offer cannot keep a changed or corrupt copy locked on promotion. */
+    private function actionable(string $id): bool
     {
-        if ($this->pending !== null && $this->router->workspace($this->pending)?->stale() !== []) {
-            $this->pending = null;
+        try {
+            $ws = $this->router->workspace($id);
+            return $ws !== null && $ws->stale() === []
+                && TrialPromotionStagingGuard::state($ws, $ws->diff(), fn () => $this->history)->name === 'active_standalone_part';
+        } catch (\RuntimeException | \JsonException | \TypeError) {
+            return false;
         }
     }
 
@@ -120,7 +128,6 @@ final class MultipartTrialContinuation
                 $this->accept($call, $result);
             }
         }
-        $this->refresh();
     }
 
     /**
@@ -164,13 +171,6 @@ final class MultipartTrialContinuation
         $id = $next['arguments']['workspace'] ?? null;
 
         return ($result['composable'] ?? false) !== true && is_string($id) && ($next['operation'] ?? null) === 'sandbox:promote'
-            && self::partial($result['output'] ?? null) ? $id : null;
-    }
-
-    private static function partial(mixed $output): bool
-    {
-        return is_array($output) && is_string($output['file'] ?? null)
-            && ($output['staging'] ?? null) === $output['file'] . '.milpa-part'
-            && is_string($output['partial'] ?? null) && trim($output['partial']) !== '';
+            && is_array($result['output'] ?? null) && TrialCallOutcome::hasVerifiedPartialOutput($result['output']) ? $id : null;
     }
 }

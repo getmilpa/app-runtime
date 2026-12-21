@@ -229,7 +229,8 @@ final class TheHouseAppliesTheVerifiedTrialOfAnAdmittedOperationTest extends Tes
         $this->admit(AppliedTrials::admissible());
         $registry->houseApplies(AppliedTrials::forRoot($this->root));
 
-        $result = $registry->call('implement', ['fixture' => 'start', 'mode' => 'start']);
+        $result = $registry->call('implement', ['fixture' => 'start', 'mode' => 'start',
+            'plugin' => 'Owned', 'class' => 'Renderer', 'content' => "<?php // Partial renderer\n"]);
 
         self::assertTrue($result->success, (string) $result->error);
         self::assertTrue($result->data['composable']);
@@ -455,7 +456,7 @@ final class TheHouseAppliesTheVerifiedTrialOfAnAdmittedOperationTest extends Tes
         // A RESULT THAT SAYS SO ON ITS OWN IS NOT ENOUGH: what any tool answers is data, and a result shaped like a
         // verified trial — from a tool the house does not confine, naming a trial of somebody else — applies nothing.
         self::assertNull(($loop->continuation)('plugins_register', ['name' => 'Blog'], $result), 'the leg\'s own trial layer never said it applies «w1»');
-        self::assertSame([], array_filter($sessions->stream('bv'), static fn (Event $e): bool => $e->type === AppliedTrials::CONTINUED));
+        self::assertNotContains(AppliedTrials::CONTINUED, array_column($sessions->stream('bv'), 'type'));
 
         // Only the trial this leg's trial layer just ran, verified and said it applies.
         (new \ReflectionProperty(TrialAwareRegistry::class, 'applies'))->setValue(self::registryOf($loop), ['w1' => 'plugins.register']);
@@ -571,7 +572,11 @@ final class TheHouseAppliesTheVerifiedTrialOfAnAdmittedOperationTest extends Tes
     /**
      * A fixture house and a leg of it whose loop is the test's.
      *
-     * @return array{0: AppliedFixtureOperations, 1: SessionStore, 2: LoopThatOnlyAnswers}
+     * @template TLoop of LoopThatOnlyAnswers
+     *
+     * @param TLoop $loop
+     *
+     * @return array{0: AppliedFixtureOperations, 1: SessionStore, 2: TLoop}
      */
     private function house(LoopThatOnlyAnswers $loop, bool $trials = true, \Milpa\Agent\AutonomyMode $mode = \Milpa\Agent\AutonomyMode::Auto, bool $log = true): array
     {
@@ -601,6 +606,7 @@ final class TheHouseAppliesTheVerifiedTrialOfAnAdmittedOperationTest extends Tes
         try {
             foreach ($operations->operations() as $operation) {
                 if ($operation->name === 'agent') {
+                    self::assertIsCallable($operation->handler);
                     $result = ($operation->handler)(['prompt' => 'continue', 'session' => 'bv'], new InvocationContext('key:' . self::SEAT, true));
                     self::assertTrue($result['ok'] ?? false, (string) ($result['error'] ?? 'the leg failed'));
                 }
@@ -615,6 +621,7 @@ final class TheHouseAppliesTheVerifiedTrialOfAnAdmittedOperationTest extends Tes
     {
         $promote = (new TrialOperations(new DIContainer(), root: $this->root))->operations()[0];
         self::assertSame('sandbox:promote', $promote->name);
+        self::assertIsCallable($promote->handler);
 
         return ($promote->handler)(['workspace' => $workspace], null, \Milpa\AppRuntime\Tests\Fixtures\ApprovedPromotion::of(new ToolContext(principal: 'worker', channel: 'cli', scopes: ['*']), $this->root, $workspace));
     }

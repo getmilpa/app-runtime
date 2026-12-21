@@ -9,11 +9,11 @@ $input = json_decode($argv[2] ?? '{}', true, flags: JSON_THROW_ON_ERROR);
 $case = $input['fixture'] ?? 'start';
 $file = 'src/Plugins/Owned/Services/Renderer.php';
 $staging = $file . '.milpa-part';
-$bytes = "<?php // Partial renderer\n";
+$bytes = $case === 'reset' ? '<?php // Live source' : "<?php // Partial renderer\n";
 $output = ['ok' => true, 'file' => $file, 'staging' => $staging,
     'sha256' => hash('sha256', $bytes), 'partial' => 'Producer says append next'];
 
-if ($case !== 'no-change') {
+if (!in_array($case, ['no-change', 'failed'], true)) {
     file_put_contents(__DIR__ . '/' . $staging, $bytes);
 }
 if ($case === 'extra-change') {
@@ -56,7 +56,7 @@ if ($case === 'failed') {
 if ($case === 'missing-output') {
     echo "null\n";
 } else {
-    echo json_encode($output, JSON_THROW_ON_ERROR), "\n";
+    echo json_encode($output, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES), "\n";
 }
 if ($case === 'failed') {
     exit(1);

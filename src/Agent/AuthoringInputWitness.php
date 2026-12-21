@@ -13,6 +13,71 @@ namespace Milpa\AppRuntime\Agent;
  */
 final readonly class AuthoringInputWitness extends TrialInputWitness
 {
+    /**
+     * Bind the pre-image, native judgment and router-owned workspace to one
+     * execution. Never infer a consultation from an arbitrary file delta.
+     *
+     * @param array<string, mixed>       $arguments
+     * @param array<string, string>|null $before
+     * @param array<string, string>|null $after
+     */
+    public static function finish(
+        TrialWorkspace $ws,
+        TrialRun $run,
+        array $arguments,
+        ?AuthoringDiagnostic $judge,
+        ?array $before,
+        ?array $after,
+    ): ?self {
+        $call = $run->stagingAttempt;
+        if ($call === null || !self::bound($ws, $call, $arguments)
+            || $judge === null || $judge->identities($before, $after, $run->output, $run->exit) === []) {
+            return null;
+        }
+        $receipt = $run->output['diagnostic'] ?? null;
+        if (!is_array($receipt)) {
+            return null;
+        }
+        $part = $receipt['subject'] . '.milpa-part';
+        $sha = self::active($ws, $call, $part);
+        if ($sha === null || $sha !== $receipt['submitted_sha256']) {
+            return null;
+        }
+        $attempt = new TrialInputAttempt($call->id, $call->root, $call->copy, $call->operation, $arguments);
+
+        return new self($attempt, 'known', [
+            $part => ['facets' => ['content', 'presence'], 'before' => ['kind' => 'file', 'sha256' => $sha]],
+        ], static function () use ($ws, $call, $part, $sha): ?bool {
+            $current = self::active($ws, $call, $part);
+            return $current === null ? null : $current === $sha;
+        });
+    }
+
+    /** @param array<string, mixed> $arguments */
+    private static function bound(TrialWorkspace $ws, TrialInputAttempt $call, array $arguments): bool
+    {
+        return $call->operation === 'implement' && ($arguments['mode'] ?? null) === 'finish'
+            && $call->copy === $ws->copy && $call->root === $ws->root && ($arguments['workspace'] ?? null) === $ws->id
+            && $call->arguments === TrialRouter::stripWorkspace($arguments);
+    }
+
+    /** Recheck both the selected target and its intact host attribution. */
+    private static function active(TrialWorkspace $ws, TrialInputAttempt $attempt, string $part): ?string
+    {
+        try {
+            $entry = TrialStagingAttribution::read($ws)[$part] ?? null;
+            $plugin = $entry['plugin'] ?? null;
+            if (!is_string($plugin) || ($entry['state'] ?? null) !== 'active') {
+                return null;
+            }
+            $paths = $entry['scope'] === 'plugin' ? ['src/Plugins/' . $plugin, 'tests/Plugins/' . $plugin] : null;
+            $step = TrialStagingStep::capture($ws, $attempt->arguments, $paths);
+            return $step?->part === $part && $step->before === $entry['staging_sha256'] ? $step->before : null;
+        } catch (\RuntimeException | \JsonException | \TypeError) {
+            return null;
+        }
+    }
+
     /** Limit observation admission to operations whose result depends on multipart state. */
     protected static function supports(TrialInputAttempt $attempt): bool
     {

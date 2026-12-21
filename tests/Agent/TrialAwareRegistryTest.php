@@ -170,9 +170,9 @@ final class TrialAwareRegistryTest extends TestCase
         $offer = new ConsentBridge($door);
 
         self::assertSame(['implement', 'sandbox_promote', 'source_read'], array_column($offer->getToolSummaries(), 'name'));
-        $part = $door->call('implement', ['plugin' => 'Owned', 'class' => 'TodoItemRenderer', 'mode' => 'append']);
+        $part = $door->call('implement', $this->stage($root, 'append'));
         self::assertTrue($part->success, (string) $part->error);
-        self::assertSame(['src/Plugins/Owned/Services/TodoItemRenderer.php.milpa-part' => 'added'], $part->data['changed']);
+        self::assertSame(['src/Plugins/Owned/Services/TodoItemRenderer.php.milpa-part' => 'modified'], $part->data['changed']);
         self::assertSame(['sandbox_promote'], array_column($offer->getToolSummaries(), 'name'));
 
         $workspace = $part->data['to_apply']['arguments']['workspace'];
@@ -225,7 +225,7 @@ final class TrialAwareRegistryTest extends TestCase
         $door = new TrialAwareRegistry($inner, $router, [$implement, $promote], $sessions, 's-1');
         $offer = new ConsentBridge($door);
 
-        $part = $door->call('implement', ['plugin' => 'Owned', 'class' => 'TodoItemRenderer', 'mode' => 'start', 'workspace' => 'new']);
+        $part = $door->call('implement', $this->stage($root, 'start') + ['workspace' => 'new']);
         self::assertTrue($part->success, (string) $part->error);
         self::assertSame(['src/Plugins/Owned/Services/TodoItemRenderer.php.milpa-part' => 'added'], $part->data['changed']);
         self::assertSame(
@@ -233,7 +233,10 @@ final class TrialAwareRegistryTest extends TestCase
             array_column($offer->getToolSummaries(), 'name'),
             'explicit composable workspace stays open for append/finish without forcing sandbox:promote',
         );
-        self::assertStringContainsString('do NOT call sandbox:promote until mode=finish', (string) $part->data['note']);
+        self::assertSame('active_standalone_part', $part->data['staging_state']);
+        self::assertSame(['append', 'amend', 'finish', 'reset'], array_column(array_column($part->data['allowed_next'], 'args'), 'mode'));
+        self::assertSame('sandbox:promote', $part->data['to_apply']['operation']);
+        self::assertArrayNotHasKey('applies', $part->data);
     }
 
     public function testAnImplicitStartSurvivesReopeningWithoutForcingPromotionAndKeepsTheOriginalDigest(): void
@@ -265,7 +268,7 @@ final class TrialAwareRegistryTest extends TestCase
         );
         $open = static fn () => new TrialAwareRegistry($inner, $router, [$implement], $sessions, 's-1');
         $first = $open();
-        $arguments = ['plugin' => 'Owned', 'class' => 'TodoItemRenderer', 'mode' => 'start'];
+        $arguments = $this->stage($root, 'start');
         $all = ['implement', 'sandbox_promote', 'sandbox_discard'];
         $result = $first->call('implement', $arguments);
         self::assertTrue($result->success, (string) $result->error);
@@ -289,6 +292,19 @@ final class TrialAwareRegistryTest extends TestCase
         $legacy = json_encode($data, JSON_THROW_ON_ERROR);
         $sessions->recordToolCall('s-1', 'implement', $arguments, $legacy, true, true, strlen($legacy), false);
         self::assertSame(['sandbox_promote'], array_column($open()->getToolSummaries(), 'name'));
+
+        // A past offer is not a current transition. Neither a mixed diff
+        // nor a broken marker can trap the catalogue on an impossible call.
+        $ws = $router->workspace($data['workspace']);
+        self::assertNotNull($ws);
+        $sameLeg = $open();
+        file_put_contents($ws->copy . '/other.txt', 'mixed');
+        self::assertSame($all, array_column($sameLeg->getToolSummaries(), 'name'));
+        self::assertSame($all, array_column($open()->getToolSummaries(), 'name'));
+        unlink($ws->copy . '/other.txt');
+        self::assertSame(['sandbox_promote'], array_column($open()->getToolSummaries(), 'name'));
+        file_put_contents($ws->baseDirectory() . '/staging-attribution.json', '{"pending":true}');
+        self::assertSame($all, array_column($open()->getToolSummaries(), 'name'));
     }
 
     /** @return iterable<string, array{string}> */
@@ -341,7 +357,7 @@ final class TrialAwareRegistryTest extends TestCase
             dirname(__DIR__) . '/Fixtures/trial-staged-part-runner.php'
         );
         $first = new TrialAwareRegistry($inner, $router, [$implement, $promote, $discard], $sessions, 's-1');
-        $arguments = ['plugin' => 'Owned', 'class' => 'TodoItemRenderer', 'mode' => $mode];
+        $arguments = $this->stage($root, $mode);
         $part = $first->call('implement', $arguments);
         self::assertTrue($part->success, (string) $part->error);
         self::assertSame(
@@ -369,7 +385,8 @@ final class TrialAwareRegistryTest extends TestCase
         unlink($root . '/unrelated.txt');
 
         $staging = $root . '/src/Plugins/Owned/Services/TodoItemRenderer.php.milpa-part';
-        mkdir(dirname($staging), 0o777, true);
+        $original = file_get_contents($staging);
+        self::assertIsString($original);
         file_put_contents($staging, "<?php // independently changed\n");
         $stale = new TrialAwareRegistry($inner, $router, [$implement, $promote, $discard], $sessions, 's-1');
         self::assertSame(
@@ -377,7 +394,7 @@ final class TrialAwareRegistryTest extends TestCase
             array_column($stale->getToolSummaries(), 'name'),
             'a stale workspace cannot monopolize the offer'
         );
-        unlink($staging);
+        file_put_contents($staging, $original);
 
         $workspace = $part->data['to_apply']['arguments']['workspace'];
         $failed = json_encode(['ok' => false, 'promoted' => []], JSON_THROW_ON_ERROR);
@@ -429,21 +446,21 @@ final class TrialAwareRegistryTest extends TestCase
         self::assertCount(2, $registro->getToolDefinitions());
         self::assertCount(2, $registro->getToolSummaries());
         self::assertNotEmpty($registro->getToolsByScopes([]));
-        self::assertIsArray($registro->getToolsByPrefix('config'));
-        self::assertIsArray($registro->getToolsWithinBudget('gpt-4'));
-        self::assertIsString($registro->getTokenUsageReport('gpt-4'));
-        self::assertIsArray($registro->estimateTokens());
-        self::assertIsArray($registro->checkTokenBudget('gpt-4'));
+        self::assertSame(['config_set'], array_column($registro->getToolsByPrefix('config'), 'name'));
+        self::assertCount(2, $registro->getToolsWithinBudget('gpt-4')['tools']);
+        self::assertNotEmpty($registro->getTokenUsageReport('gpt-4'));
+        self::assertGreaterThan(0, $registro->estimateTokens()['total']);
+        self::assertTrue($registro->checkTokenBudget('gpt-4')['fits']);
         self::assertInstanceOf(\Milpa\ToolRuntime\TokenEstimator::class, $registro->getTokenEstimator());
-        self::assertIsBool($registro->hasRateLimiter());
-        self::assertIsBool($registro->hasDispatcher());
+        self::assertFalse($registro->hasRateLimiter());
+        self::assertFalse($registro->hasDispatcher());
         self::assertInstanceOf(\Milpa\ToolRuntime\PolicyGate::class, $registro->getPolicyGate());
         self::assertInstanceOf(\Milpa\ToolRuntime\ConfirmationTokenStore::class, $registro->getConfirmationStore());
 
         $limiter = new class () implements \Milpa\ToolRuntime\RateLimiting\RateLimiterInterface {
             public function consume(string $key, int $cost = 1, int $windowSeconds = 60, int $maxTokens = 100): \Milpa\ToolRuntime\RateLimiting\RateLimitResult
             {
-                return new \Milpa\ToolRuntime\RateLimiting\RateLimitResult(true, $maxTokens, 0, 0);
+                return \Milpa\ToolRuntime\RateLimiting\RateLimitResult::allowed($maxTokens);
             }
 
             public function getUsage(string $key): int
@@ -529,6 +546,25 @@ final class TrialAwareRegistryTest extends TestCase
         $router = new TrialRouter($root, $runner, \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
 
         return new TrialAwareRegistry($interno, $router, [$op], $almacen, $almacen === null ? null : 's-1');
+    }
+
+    /** @return array<string, mixed> */
+    private function stage(string $root, string $mode): array
+    {
+        $file = $root . '/src/Plugins/Owned/Services/TodoItemRenderer.php';
+        mkdir(dirname($file), 0o700, true);
+        $bytes = "<?php // staged only\n";
+        file_put_contents($file, $bytes);
+        if ($mode !== 'start') {
+            file_put_contents($file . '.milpa-part', '<?php // ');
+        }
+        return ['plugin' => 'Owned', 'class' => 'TodoItemRenderer', 'mode' => $mode] + match ($mode) {
+            'reset' => [],
+            'append' => ['content' => "staged only\n"],
+            'amend' => ['expected_sha256' => hash('sha256', '<?php // '),
+                'edits' => [['find' => '<?php // ', 'replace' => $bytes]]],
+            default => ['content' => $bytes],
+        };
     }
 
     private function root(): string

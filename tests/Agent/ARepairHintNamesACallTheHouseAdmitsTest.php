@@ -130,9 +130,12 @@ final class ARepairHintNamesACallTheHouseAdmitsTest extends TestCase
         [$class] = self::SUBJECTS[$subject];
         $repair = [['find' => self::defect($phase), 'replace' => self::REPAIRS[$phase]]];
 
-        if (preg_match('/with implement mode=amend and expected_sha256=([a-f0-9]{64})/', $hint, $named) === 1) {
-            $followed = $house['door']->call('implement', ['plugin' => 'Blog', 'class' => $class, 'mode' => 'amend',
-                'expected_sha256' => $named[1], 'edits' => $repair], $house['caller']);
+        if ($door === 'finish') {
+            $amend = $rejection['amend'];
+            self::assertIsArray($amend);
+            self::assertSame(hash('sha256', self::proposal($phase, $subject)), $amend['expected_sha256']);
+            self::assertStringContainsString('expected_sha256=' . $amend['expected_sha256'], $hint);
+            $followed = $house['door']->call('implement', $amend + ['edits' => $repair], $house['caller']);
         } elseif (preg_match('/with edit\b.*source\.sha256=([a-f0-9]{64})/s', $hint, $named) === 1) {
             self::assertStringContainsString('source.seq=', $hint);
             $followed = $house['door']->call('edit', ['plugin' => 'Blog', 'class' => $class,
@@ -210,7 +213,7 @@ final class ARepairHintNamesACallTheHouseAdmitsTest extends TestCase
      *
      * @param array{door: TrialAwareRegistry, sessions: SessionStore, root: string, caller: ToolContext} $house
      *
-     * @return array{phase: string, next: string, seq: int}|null null when no judge rejected the proposal
+     * @return array{phase: string, next: string, seq: int, amend: array<string, mixed>|null}|null null when no judge rejected the proposal
      */
     private function reject(array $house, string $phase, string $subject, string $door): ?array
     {
@@ -227,7 +230,7 @@ final class ARepairHintNamesACallTheHouseAdmitsTest extends TestCase
         }
         $failure = json_decode((string) $result->error, true);
         self::assertIsArray($failure, 'a judged rejection travels as its receipt: ' . (string) $result->error);
-        self::assertSame('milpa.trial-authoring-failure/v1', $failure['schema']);
+        self::assertSame('milpa.trial-authoring-failure/v1', $failure['schema'] ?? null, (string) $result->error);
         $witness = null;
         foreach ($house['sessions']->stream(self::SESSION) as $event) {
             $witness = $event->type === 'session.effect_observed' ? $event->seq : $witness;
@@ -244,7 +247,13 @@ final class ARepairHintNamesACallTheHouseAdmitsTest extends TestCase
             effectObservationSeq: $witness
         );
 
-        return ['phase' => $failure['summary']['phase'], 'next' => $failure['summary']['next'], 'seq' => $seq];
+        $amend = null;
+        foreach ($failure['summary']['allowed_next'] as $row) {
+            if ($row['tool'] === 'implement' && ($row['args']['mode'] ?? null) === 'amend') {
+                $amend = $row['args'];
+            }
+        }
+        return ['phase' => $failure['summary']['phase'], 'next' => $failure['summary']['next'], 'seq' => $seq, 'amend' => $amend];
     }
 
     /**
@@ -316,7 +325,7 @@ final class ARepairHintNamesACallTheHouseAdmitsTest extends TestCase
             );
             $input = json_decode($argv[2], true);
             $result = $argv[1] === "edit" ? $gate->edit($input) : $gate->handle($input);
-            echo json_encode($result, JSON_UNESCAPED_SLASHES), "\n";
+            echo json_encode($result, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), "\n";
             exit(($result["ok"] ?? false) === true ? 0 : 1);
         ');
         $bwrap = $judges . '/bwrap';

@@ -30,12 +30,12 @@ use Milpa\DevTools\Operations\VerifiedStagingLanding;
 final readonly class TrialStagingStep
 {
     public string $part;
-    private string $class;
+    public string $class;
 
     private function __construct(
         private TrialWorkspace $workspace,
         private string $file,
-        private string $plugin,
+        public string $plugin,
         private bool $scoped,
         private string $php,
         public ?string $before,
@@ -175,7 +175,7 @@ final readonly class TrialStagingStep
     private function partial(array $args, array $output, ?string $sha): bool
     {
         if (array_key_exists('staging_cleanup', $output) || !TrialCallOutcome::hasVerifiedPartialOutput($output)
-            || $output['sha256'] !== $sha || array_key_exists('replace_staging_sha256', $args)) {
+            || !self::facts($output, $args['mode']) || $output['sha256'] !== $sha || array_key_exists('replace_staging_sha256', $args)) {
             return false;
         }
 
@@ -184,6 +184,16 @@ final readonly class TrialStagingStep
             'amend' => isset($args['expected_sha256']) && $args['expected_sha256'] === $this->before,
             default => $this->section($args['mode'], $args['content'] ?? null, $sha),
         };
+    }
+
+    /** Legacy partials omit local facts. A new claim must match the executed mode.
+     * @param array<string, mixed> $output
+     */
+    private static function facts(array $output, string $mode): bool
+    {
+        return !array_intersect_key($output, ['staged' => true, 'phase' => true, 'max_inline_bytes' => true])
+            || (($output['verified'] ?? null) === false && ($output['staged'] ?? null) === true
+                && ($output['phase'] ?? null) === $mode && ($output['max_inline_bytes'] ?? null) === ImplementHandler::MAX_INLINE_BYTES);
     }
 
     private function section(string $mode, mixed $content, string $sha): bool

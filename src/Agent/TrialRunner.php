@@ -360,7 +360,13 @@ final class TrialRunner
         $cmd = $this->command($command, $temporary, [$workspace->runnerPath(), $operation, $json]);
 
         $attempt = new TrialInputAttempt(bin2hex(random_bytes(16)), $workspace->root, $workspace->copy, $operation, $input);
-        $staging = TrialStagingAttribution::begin($workspace, $attempt, $writePaths);
+        try {
+            $staging = TrialStagingAttribution::begin($workspace, $attempt, $writePaths);
+        } catch (TrialStagingRefusal $refusal) {
+            throw $refusal;
+        } catch (\RuntimeException | \JsonException | \TypeError) {
+            throw new TrialStagingRefusal(TrialStagingState::corrupt($workspace->id));
+        }
         [$exit, $stdout, $stderr, $witness] = $this->executeTrial($cmd, $attempt);
 
         $run = new TrialRun(
@@ -371,10 +377,18 @@ final class TrialRunner
             bounds: $writePaths === null ? $this->bounds() : TrialWriteBoundary::PLUGIN_BOUNDS,
             report: $workspace->diff(),
             inputWitness: $witness,
+            stagingAttempt: $staging === null ? null : $attempt,
+            stagingStep: $exit === 1 ? $staging?->step : null,
         );
-        $staging?->complete($run);
+        try {
+            if ($staging === null || $staging->complete($run)) {
+                return $run;
+            }
+        } catch (\RuntimeException | \JsonException | \TypeError) {
+            // A missing host receipt vetoes this result even on a zero exit.
+        }
 
-        return $run;
+        return new TrialRun($exit, $run->output, $stdout, $run->stderr, $run->bounds, $run->report, stagingLost: true);
     }
 
     /**

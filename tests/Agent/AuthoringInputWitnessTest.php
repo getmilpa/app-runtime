@@ -23,6 +23,7 @@ final class AuthoringInputWitnessTest extends TestCase
 {
     private string $root;
     private string $part = 'src/Plugins/Owned/Services/Body.php.milpa-part';
+    /** @var array<string, string> */
     private array $args = ['plugin' => 'Owned', 'class' => 'Renderer', 'mode' => 'append', 'content' => 'next section'];
 
     protected function setUp(): void
@@ -232,10 +233,14 @@ final class AuthoringInputWitnessTest extends TestCase
             self::markTestSkipped('Native trial confinement required.');
         }
         $stub = $this->root . '/runner.php';
-        file_put_contents($stub, '<?php echo json_encode(["ok"=>false,"error"=>"fixture missing","input_witness"=>["status"=>"known"]]);exit(1);');
+        file_put_contents($stub, '<?php echo json_encode(["ok"=>false,"error"=>"fixture missing","input_witness"=>["status"=>"known"]]), "\n";exit(1);');
+        $file = $this->root . '/src/Plugins/Owned/Services/Renderer.php';
+        file_put_contents($file, '<?php');
+        file_put_contents($file . '.milpa-part', 'earlier section');
         $workspace = TrialWorkspace::materialize($this->root, 'observed', $stub);
         $observer = new class ($this) implements TrialInputObserver {
             public string $mode = 'known';
+            /** @var array<string, mixed> */
             private array $record = [];
 
             public function __construct(private AuthoringInputWitnessTest $owner)
@@ -275,7 +280,9 @@ final class AuthoringInputWitnessTest extends TestCase
         self::assertNull($runner->run($workspace, 'unrelated', $this->args)->inputWitness);
     }
 
-    /** Host-supplied fixture observations test transport and admission, not discovery of consultations. */
+    /** Host-supplied fixture observations test transport and admission.
+     * @return array<string, mixed>
+     */
     public function observation(TrialInputAttempt $attempt): array
     {
         $state = is_file($this->root . '/' . $this->part) ? ['kind' => 'file'] : ['kind' => 'missing'];
@@ -286,6 +293,7 @@ final class AuthoringInputWitnessTest extends TestCase
             'inputs' => [$this->part => ['facets' => ['presence'], 'before' => $state]]];
     }
 
+    /** @param array<string, mixed>|null $arguments */
     private function attempt(?array $arguments = null): TrialInputAttempt
     {
         return new TrialInputAttempt(bin2hex(random_bytes(8)), $this->root, $this->root . '/copy', 'implement', $arguments ?? $this->args);

@@ -68,7 +68,7 @@ SH
         $file = 'src/Plugins/Owned/Services/Renderer.php';
         $staging = $file . '.milpa-part';
         if (in_array($case, ['append', 'amend', 'reset', 'deleted'], true)) {
-            file_put_contents($this->root . '/' . $staging, 'Earlier part');
+            file_put_contents($this->root . '/' . $staging, $case === 'append' ? '<?php // ' : 'Earlier part');
         }
         $before = is_file($this->root . '/' . $staging) ? file_get_contents($this->root . '/' . $staging) : null;
         $operation = $case === 'other-operation' ? 'edit' : 'implement';
@@ -76,41 +76,59 @@ SH
         if ($case === 'inline') {
             unset($input['mode']);
         }
+        $input += ['plugin' => 'Owned', 'class' => 'Renderer'] + match ($case) {
+            'reset' => [],
+            'amend' => ['expected_sha256' => hash('sha256', 'Earlier part'),
+                'edits' => [['find' => 'Earlier part', 'replace' => "<?php // Partial renderer\n"]]],
+            'append' => ['content' => "Partial renderer\n"],
+            default => ['content' => "<?php // Partial renderer\n"],
+        };
         $registry = $this->registry($operation);
         $result = $registry->call($operation, $input);
 
+        self::assertSame('<?php // Live source', file_get_contents($this->root . '/' . $file));
+        self::assertSame($before, is_file($this->root . '/' . $staging) ? file_get_contents($this->root . '/' . $staging) : null);
+        if (!$expected) {
+            self::assertFalse($result->success);
+            if (in_array($case, ['finish', 'deleted'], true)) {
+                self::assertSame('clean_ready', $result->data['staging_state']);
+                self::assertArrayNotHasKey('trial', $result->meta);
+                return;
+            }
+            self::assertSame('pending_corrupt', $result->data['staging_state']);
+            self::assertStringContainsString('workspace=new', (string) $result->error);
+            self::assertStringNotContainsString('mode=finish', (string) $result->error);
+            self::assertArrayNotHasKey('to_apply', $result->data);
+            self::assertArrayNotHasKey('applies', $result->data);
+            self::assertSame(0, $result->meta['trial']['exit']);
+            return;
+        }
         self::assertTrue($result->success, (string) $result->error);
         self::assertTrue($result->data['ran_in_trial']);
         self::assertFalse($result->data['applied']);
         $note = $result->data['note'];
-        self::assertSame($expected && $case !== 'start', str_starts_with($note, 'The accepted part exists only in this trial.'));
-        self::assertSame('<?php // Live source', file_get_contents($this->root . '/' . $file));
-        self::assertSame($before, is_file($this->root . '/' . $staging) ? file_get_contents($this->root . '/' . $staging) : null);
-        if ($case !== 'no-change') {
-            self::assertSame(['operation' => 'sandbox:promote', 'arguments' => ['workspace' => $result->data['workspace']]], $result->data['to_apply']);
-            self::assertSame('sandbox:discard', $result->data['to_discard']['operation']);
+        self::assertSame('active_standalone_part', $result->data['staging_state']);
+        self::assertStringStartsWith('The accepted part exists only in this trial.', $note);
+        self::assertSame(['append', 'amend', 'finish', 'reset'], array_column(array_column($result->data['allowed_next'], 'args'), 'mode'));
+        self::assertSame(['operation' => 'sandbox:promote', 'arguments' => ['workspace' => $result->data['workspace']]], $result->data['to_apply']);
+        self::assertSame('sandbox:discard', $result->data['to_discard']['operation']);
+        self::assertSame(['ok' => true, 'file' => $file, 'staging' => $staging,
+            'sha256' => hash('sha256', $case === 'reset' ? '<?php // Live source' : "<?php // Partial renderer\n"), 'partial' => 'Producer says append next'], $result->data['output']);
+        if ($case === 'start') {
+            self::assertTrue($result->data['composable']);
+            self::assertStringContainsString('mode=append', $note);
+            self::assertStringContainsString('mode=finish', $note);
+            self::assertStringContainsString('sandbox:discard', $note);
+            self::assertArrayNotHasKey('applies', $result->data);
         } else {
-            self::assertArrayNotHasKey('to_apply', $result->data);
+            self::assertStringContainsString('manual handoff', $note);
+            self::assertStringContainsString('check that its domain result succeeded', $note);
+            self::assertStringContainsString('unchanged and unverified', $note);
+            self::assertStringContainsString('expected_sha256=' . $result->data['output']['sha256'], $note);
         }
-        if ($expected) {
-            self::assertSame(['ok' => true, 'file' => $file, 'staging' => $staging,
-                'sha256' => hash('sha256', "<?php // Partial renderer\n"), 'partial' => 'Producer says append next'], $result->data['output']);
-            if ($case === 'start') {
-                self::assertTrue($result->data['composable']);
-                self::assertStringContainsString('mode=append', $note);
-                self::assertStringContainsString('mode=finish', $note);
-                self::assertStringContainsString('sandbox:discard', $note);
-                self::assertArrayNotHasKey('applies', $result->data);
-            } else {
-                self::assertStringContainsString('Before another reset, append, amend or finish', $note);
-                self::assertStringContainsString('check that its domain result succeeded', $note);
-                self::assertStringContainsString('unchanged and unverified', $note);
-                self::assertStringContainsString('producer-verified candidates', $note);
-            }
-            self::assertArrayNotHasKey('verified', $result->data['output']);
-            self::assertArrayNotHasKey('authorization', $result->data);
-            self::assertSame($result->data['output']['sha256'], $result->meta['trial']['report'][$staging]['sha256']);
-        }
+        self::assertArrayNotHasKey('verified', $result->data['output']);
+        self::assertArrayNotHasKey('authorization', $result->data);
+        self::assertSame($result->data['output']['sha256'], $result->meta['trial']['report'][$staging]['sha256']);
     }
 
     public function testAFailedProducerNeverReceivesTheSuccessfulPartialNote(): void

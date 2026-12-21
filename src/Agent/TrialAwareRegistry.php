@@ -153,7 +153,8 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
      *
      * @return T
      *
-     * @throws NotAbsorbed the judge's refusal: nothing ran
+     * @throws NotAbsorbed         the judge's refusal: nothing ran
+     * @throws TrialStagingRefusal the trial refused a write before starting the child
      */
     private function acrossTheJudge(?ToolContext $ctx, Operation $operation, array $args, \Closure $run, \Closure $answered): mixed
     {
@@ -315,8 +316,10 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
     ): ToolResult {
         $definition = $this->inner->getDefinition($name);
         $dispatchArgs = TrialCallOutcome::validationArgs($definition, $this->router->isComposable($operation), $args);
+        // A strict schema excludes the router selector. Preserve its original
+        // position for the one-use witness when validation changed nothing.
         $invoke = static fn (ToolDefinition $tool, array $validated, ToolContext $resolvedCtx): ToolResult =>
-            $executor($validated + array_intersect_key($args, ['workspace' => true]), $resolvedCtx);
+            $executor($validated === $dispatchArgs ? $args : $validated + array_intersect_key($args, ['workspace' => true]), $resolvedCtx);
 
         return $rehearsal !== null && $definition !== null
             ? $rehearsal->dispatch($definition, $args, $dispatchArgs, $ctx ?? ToolContext::cli(), $invoke)
@@ -443,20 +446,23 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
                 return ToolResult::error($error->getMessage());
             }
         }
-        $authoring = AuthoringDiagnostic::prepare($executionName, $executionInput, $plan->workspace, $before, $paths);
+        $explicit = ($args['workspace'] ?? null) === $plan->workspace->id;
+        $authoring = AuthoringDiagnostic::prepare($executionName, $executionInput, $plan->workspace, $before, $paths, $explicit);
         try {
             $run = $this->acrossTheJudge(
                 $ctx,
                 $operation,
                 $args,
                 fn (): TrialRun => $this->router->runner()->run($plan->workspace, $executionName, $executionInput, $paths),
-                static fn (TrialRun $run): mixed => $run->output,
+                static fn (TrialRun $run): mixed => $run->stagingLost ? ['ok' => false] : $run->output,
             );
+        } catch (TrialStagingRefusal $refused) {
+            return TrialCallOutcome::refused($refused);
         } catch (NotAbsorbed $refused) {
             return ToolResult::error($refused->getMessage());
         }
 
-        return $this->finalizeTrialOutcome($name, $operation, $plan, $args, $observedArgs, $executionName, $executionInput, $prepared, $before, $diffBefore, $authoring, $run);
+        return $this->finalizeTrialOutcome($name, $operation, $plan, $args, $observedArgs, $executionName, $executionInput, $prepared, $before, $diffBefore, $authoring, $paths !== null, $run);
     }
 
     /**
@@ -489,22 +495,31 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         ?array $before,
         array $diffBefore,
         ?AuthoringDiagnostic $authoring,
+        bool $scoped,
         TrialRun $run,
     ): ToolResult {
-        if ($this->sessionId !== null) {
-            $this->router->recordInputCall($this->sessionId, $name, $args, $run->inputWitness);
-        }
+        $meta = ['trial' => ['workspace' => $plan->workspace->id, 'exit' => $run->exit, 'bounds' => $run->bounds, 'report' => $run->report]];
+        $state = TrialCallOutcome::state($plan, $run);
         $execution = $prepared === null ? null : ['operation' => $executionName,
             'arguments_digest' => EffectObservation::argumentsDigest($executionInput), 'repair' => $prepared['provenance']];
-        $this->record($plan, $operation->name, $args, $run, $execution);
-        $recorded = $this->observeTrialEffect($name, $args, $observedArgs, $executionName, $executionInput, $plan->workspace, $before, $authoring, $run);
+        if ($state->name === 'pending_corrupt') {
+            $this->record($plan, $operation->name, null, $run, $execution);
+            return TrialCallOutcome::refused(new TrialStagingRefusal($state), $meta);
+        }
+        $after = $before === null ? null : FileEffectObserver::trialSnapshot($plan->workspace);
+        $witness = $run->inputWitness ?? AuthoringInputWitness::finish($plan->workspace, $run, $args, $authoring, $before, $after);
+        if ($this->sessionId !== null) {
+            $this->router->recordInputCall($this->sessionId, $name, $args, $witness);
+        }
+        $this->record($plan, $operation->name, $witness, $run, $execution);
+        // Observing a draft in a whole copy does not earn scoped progress or unlock a recorded edit.
+        $recorded = $this->observeTrialEffect($name, $args, $observedArgs, $executionName, $executionInput, $before, $after, $scoped ? $authoring : null, $run);
 
-        $meta = ['trial' => ['workspace' => $plan->workspace->id, 'exit' => $run->exit, 'bounds' => $run->bounds, 'report' => $run->report]];
         if (!$run->ok()) {
-            return TrialCallOutcome::failure($operation, $executionName, $executionInput, $plan, $run, $prepared, $recorded, $meta);
+            return TrialCallOutcome::failure($operation, $executionName, $executionInput, $plan, $run, $prepared, $recorded, $meta, $state);
         }
 
-        return $this->formatTrialSuccess($operation, $plan, $args, $executionName, $executionInput, $prepared, $diffBefore, $run, $meta);
+        return $this->formatTrialSuccess($operation, $plan, $args, $prepared, $diffBefore, $run, $meta, $state);
     }
 
     /**
@@ -512,6 +527,7 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
      * @param array<string, mixed>       $observedArgs
      * @param array<string, mixed>       $executionInput
      * @param array<string, string>|null $before
+     * @param array<string, string>|null $after
      */
     private function observeTrialEffect(
         string $name,
@@ -519,15 +535,14 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         array $observedArgs,
         string $executionName,
         array $executionInput,
-        TrialWorkspace $workspace,
         ?array $before,
+        ?array $after,
         ?AuthoringDiagnostic $authoring,
         TrialRun $run,
     ): bool {
         if ($this->sessions === null || $this->sessionId === null) {
             return false;
         }
-        $after = FileEffectObserver::trialSnapshot($workspace);
         $evidence = FileEffectObserver::testEvidence($name, $observedArgs, $after, $run->output);
         $diagnostics = $run->exit === 1 && $before !== null && $before === $after
             ? FileEffectObserver::testDiagnostics($name, $observedArgs, $after, $run->output) : [];
@@ -539,7 +554,6 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
 
     /**
      * @param array<string, mixed>                                  $args
-     * @param array<string, mixed>                                  $executionInput
      * @param array<string, mixed>|null                             $prepared
      * @param array<string, array{status: string, sha256: ?string}> $diffBefore
      * @param array<string, mixed>                                  $meta
@@ -548,80 +562,43 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         Operation $operation,
         TrialPlan $plan,
         array $args,
-        string $executionName,
-        array $executionInput,
         ?array $prepared,
         array $diffBefore,
         TrialRun $run,
         array $meta,
+        TrialStagingState $state,
     ): ToolResult {
         $composing = TrialRouter::composes($operation, $args);
-        if ($operation->name === 'implement' && $composing) {
-            $this->multipart->completed($plan->workspace->id, true);
-        }
-        $workspaceChanged = array_map(static fn (array $info): string => $info['status'], $run->report);
-        $changed = TrialCallOutcome::stepDelta($diffBefore, $run->report);
         $ws = $plan->workspace->id;
-
-        $data = TrialCallOutcome::baseSuccessPayload($ws, $run, $diffBefore, $changed, $workspaceChanged, $prepared);
-        if ($workspaceChanged === []) {
-            $data['note'] = 'This ran in a disposable trial and changed nothing on disk; there is nothing to apply.';
-
-            return ToolResult::success($data, 'ran in a trial; it changed nothing', $meta);
+        if ($operation->name === 'implement' && $composing) {
+            $this->multipart->completed($ws, true);
         }
-
-        $data['to_apply'] = ['operation' => 'sandbox:promote', 'arguments' => ['workspace' => $ws]];
-        $data['to_discard'] = ['operation' => 'sandbox:discard', 'arguments' => ['workspace' => $ws]];
-        if ($changed === []) {
-            $data['note'] = TrialCallOutcome::pendingOpenNote($ws);
-
-            return ToolResult::success($data, 'ran inside open trial workspace; pending changes remain unpromoted', $meta);
+        $changed = TrialCallOutcome::stepDelta($diffBefore, $run->report);
+        $data = TrialCallOutcome::baseSuccessPayload(
+            $ws,
+            $run,
+            $diffBefore,
+            $changed,
+            TrialCallOutcome::stepDelta([], $run->report),
+            $prepared
+        ) + $state->project($composing);
+        if ($state->manualOnly()) {
+            if (!$composing && $state->promotable() && $operation->name === 'implement') {
+                $this->multipart->stage($ws);
+            }
+            return ToolResult::success($data, $data['note'], $meta);
         }
-        $isMultipartStage = TrialCallOutcome::isMultipartStage($operation, $args, $run, $changed);
-        if ($isMultipartStage && $composing) {
-            $data = TrialCallOutcome::openPart($ws, $run->output['staging'] ?? null) + $data;
-            return ToolResult::success($data, 'continue implement in the same workspace or call sandbox:discard', $meta);
-        }
-        if ($isMultipartStage) {
-            $this->multipart->stage($ws);
-        }
-        $data['note'] = TrialCallOutcome::changeNote($ws, $composing, $isMultipartStage, $run->output['staging'] ?? null);
-
-        return $this->completeChangedTrial($operation, $ws, $args, $executionName, $executionInput, $composing, $data, $run, $meta);
-    }
-
-    /**
-     * @param array<string, mixed> $args
-     * @param array<string, mixed> $executionInput
-     * @param array<string, mixed> $data
-     * @param array<string, mixed> $meta
-     */
-    private function completeChangedTrial(
-        Operation $operation,
-        string $ws,
-        array $args,
-        string $executionName,
-        array $executionInput,
-        bool $composing,
-        array $data,
-        TrialRun $run,
-        array $meta,
-    ): ToolResult {
-        $contract = !$composing && AppliedTrials::verified($data) ? $this->admittedCall($operation->name, $args) : null;
+        $contract = $changed !== [] && !$composing && isset($data['to_apply']) && AppliedTrials::verified($data)
+            ? $this->admittedCall($operation->name, $args) : null;
         if ($contract !== null) {
             $data['applies'] = $data['to_apply'];
             unset($data['to_apply'], $data['to_discard']);
             $this->applies[$ws] = $contract;
             $data['note'] = TrialCallOutcome::autoApplyNote($contract);
-
             return ToolResult::success($data, 'ran in a trial and verified — the house applies it next', $meta);
         }
-        $partial = $composing ? null : TrialCallOutcome::partialTrialNote($executionName, $executionInput, $run->output, $run->report);
-        if ($partial !== null) {
-            $data['note'] = $partial . ' ' . $data['note'];
-        }
 
-        return ToolResult::success($data, 'ran in a trial — call sandbox:promote to apply it, or sandbox:discard to throw it away', $meta);
+        return ToolResult::success($data, $data['note'], $meta);
     }
 
     /**
@@ -664,10 +641,8 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         }
     }
 
-    /** @param array<string, mixed> $args
-     * @param array<string, mixed>|null $execution
-     */
-    private function record(TrialPlan $plan, string $operation, array $args, TrialRun $run, ?array $execution = null): void
+    /** @param array<string, mixed>|null $execution */
+    private function record(TrialPlan $plan, string $operation, ?TrialInputWitness $witness, TrialRun $run, ?array $execution = null): void
     {
         if ($this->sessions === null || $this->sessionId === null) {
             return;
@@ -682,11 +657,11 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
             'report' => $run->report,
             'output_digest' => hash('sha256', $run->stdout),
             ...($execution === null ? [] : ['execution' => $execution]),
-            ...($run->inputWitness === null ? [] : ['input_witness' => [
-                'attempt' => $run->inputWitness->attempt->id,
+            ...($witness === null ? [] : ['input_witness' => [
+                'attempt' => $witness->attempt->id,
                 'scope' => TrialInputWitness::SCOPE,
-                'status' => $run->inputWitness->status,
-                'identity' => $run->inputWitness->status === 'known' ? $run->inputWitness->identity() : null,
+                'status' => $witness->status,
+                'identity' => $witness->status === 'known' ? $witness->identity() : null,
                 'complete_execution_inputs' => false,
             ]]),
         ]);

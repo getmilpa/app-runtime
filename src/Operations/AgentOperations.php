@@ -2991,18 +2991,11 @@ class AgentOperations implements CommandProvider
                 'hint' => 'tell it what changed and ask it to continue',
             ];
         } catch (OutputTruncatedException $e) {
-            // Earlier effects and usage remain in the session; this incomplete message is not
-            // a final answer and cannot acquire a closure verdict (greenhouse decision 0334).
-            return [
-                'ok' => false,
-                'error' => $e->getMessage(),
-                'truncated' => true,
-                'termination' => $this->terminationObservation(),
-                'provider' => $e->provider,
-                'outputLimit' => $e->maxTokens,
-                'stopReason' => $e->stopReason,
-                'session' => ($sessionId !== '' && $store !== null) ? $sessionId : null,
-            ];
+            return \Milpa\AppRuntime\Agent\TruncatedOutput::report(
+                $e,
+                $this->terminationObservation(),
+                $sessionId !== '' && $store !== null ? $sessionId : null,
+            );
         } catch (\Throwable $e) {
             // El motivo se devuelve tal cual: viene del proveedor —una llave inválida, un modelo que
             // no existe, la red— y quien lo lee necesita esa frase, no una reformulación.

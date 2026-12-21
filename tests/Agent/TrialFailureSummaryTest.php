@@ -10,7 +10,7 @@ use PHPUnit\Framework\TestCase;
 
 final class TrialFailureSummaryTest extends TestCase
 {
-    public function testFinishFailureNamesTheCandidateJudgeCountsAndAmendTransitionBeforeDetailRecovery(): void
+    public function testFinishFailureNamesTheCandidateAndJudgeButCannotInventADraft(): void
     {
         $sha = str_repeat('a', 64);
         $output = [
@@ -34,9 +34,10 @@ final class TrialFailureSummaryTest extends TestCase
         self::assertSame($output['diagnostic']['result'], $summary['counts']);
         self::assertSame($output['error'], $summary['error_excerpt']);
         self::assertSame($sha, $summary['candidate_sha256']);
-        self::assertStringContainsString('mode=amend', $summary['next']);
-        self::assertStringContainsString($sha, $summary['next']);
-        self::assertStringContainsString('Do not repeat finish unchanged', $summary['next']);
+        self::assertArrayNotHasKey('allowed_next', $summary);
+        self::assertStringNotContainsString('mode=amend', $summary['next']);
+        self::assertStringNotContainsString($sha, $summary['next']);
+        self::assertStringNotContainsString('promote', $summary['next']);
         self::assertSame(25000, $summary['stderr']['chars']);
         self::assertSame(hash('sha256', str_repeat('stack', 5000)), $summary['stderr']['sha256']);
     }
@@ -114,7 +115,7 @@ final class TrialFailureSummaryTest extends TestCase
             self::assertStringContainsString('what run() takes is handed by the entry that lists the operation in its plugin', $next);
             self::assertStringContainsString('Make the edit this refusal writes out on the plugin class', $next);
             self::assertStringContainsString('with find and replace, and no source', $next);
-            self::assertStringContainsString('promote it, and send this same implement again', $next);
+            self::assertStringContainsString('then send this same implement again', $next);
             self::assertStringNotContainsString('Resubmit the complete corrected file', $next);
             self::assertStringNotContainsString('Repair the recorded proposal', $next);
             self::assertStringNotContainsString('would be refused', $next);
@@ -132,7 +133,7 @@ final class TrialFailureSummaryTest extends TestCase
 
             self::assertStringStartsWith('This file can be right as it is', $next);
             self::assertStringContainsString('its judge names operations that are still scaffolds', $next);
-            self::assertStringContainsString('Fill and promote those first, in the order this refusal gives', $next);
+            self::assertStringContainsString('Fill those first, in the order this refusal gives', $next);
             self::assertStringContainsString('send this same implement again', $next);
             self::assertStringNotContainsString('Repair the recorded proposal', $next);
             self::assertStringNotContainsString('Resubmit the complete corrected file', $next);
@@ -155,13 +156,13 @@ final class TrialFailureSummaryTest extends TestCase
         self::assertStringStartsWith('Resubmit the complete corrected file', TrialFailureSummary::from('implement', $syntax, '', [])['next']);
     }
 
-    /** The parts door keeps its own hint: a staged file is amended, whatever phase refused it. */
-    public function testAFinishRefusedForTheSameReasonsKeepsTheAmendHint(): void
+    /** Only the host can say which sibling survived the refusal. */
+    public function testAFinishWithoutHostStateDefersToTheHost(): void
     {
         foreach ([['phase' => 'collaborators'], ['phase' => 'behavior', 'scaffolds' => ['GuardarCaja']]] as $diagnostic) {
             $next = TrialFailureSummary::from('implement', ['diagnostic' => $diagnostic], '', ['mode' => 'finish'])['next'];
 
-            self::assertStringStartsWith('Repair the staged file with implement mode=amend', $next);
+            self::assertSame('Read the current host staging state before another attempt.', $next);
         }
     }
 }

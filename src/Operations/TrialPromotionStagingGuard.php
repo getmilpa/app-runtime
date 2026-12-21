@@ -16,6 +16,8 @@ namespace Milpa\AppRuntime\Operations;
 
 use Milpa\AppRuntime\Agent\TrialPromotionSession;
 use Milpa\AppRuntime\Agent\TrialStagingAttribution;
+use Milpa\AppRuntime\Agent\TrialStagingRefusal;
+use Milpa\AppRuntime\Agent\TrialStagingState;
 use Milpa\AppRuntime\Agent\TrialStagingStep;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
 
@@ -31,10 +33,6 @@ use Milpa\AppRuntime\Agent\TrialWorkspace;
 final class TrialPromotionStagingGuard
 {
     private const PART = '.milpa-part';
-    private const GUIDANCE = 'Continue implement in the same workspace through mode=finish. '
-        . 'mode=reset rebuilds a draft from current PHP. Use sandbox:discard to discard an open trial. '
-        . 'For a promoted .milpa-part use sandbox:undo while the base still matches, or explicitly '
-        . 'remove or replace that exact file with its hash and permission. Never sweep by age.';
 
     /**
      * Return read-only host preconditions checked again during application.
@@ -46,19 +44,43 @@ final class TrialPromotionStagingGuard
      */
     public static function inspect(TrialWorkspace $ws, array $diff, \Closure $session): array
     {
-        try {
-            $parts = array_filter($diff, static fn (string $path): bool =>
-                str_ends_with(strtolower($path), self::PART), ARRAY_FILTER_USE_KEY);
-            if (count($diff) > 1 && array_filter($parts, static fn (array $entry): bool => $entry['status'] !== 'deleted')) {
-                throw new \DomainException('Unfinished staging must be the only change.');
-            }
-            $entries = TrialStagingAttribution::read($ws);
-            $source = $parts === [] ? null : $session();
-            return self::check($ws, $diff, $parts, $entries ?? $source?->evidence($ws, $diff) ?? []);
-        } catch (\DomainException | \RuntimeException | \JsonException | \TypeError $failure) {
-            $reason = $failure instanceof \DomainException ? $failure->getMessage() : 'The trial has no intact staging evidence.';
-            throw new \RuntimeException($reason . ' ' . self::GUIDANCE, previous: $failure);
+        $state = self::state($ws, $diff, $session);
+        if (!$state->promotable()) {
+            throw new TrialStagingRefusal($state);
         }
+        return $state->watch;
+    }
+
+    /**
+     * Compute the same checked state for a result and a promotion. Only
+     * the latter may reconstruct a legacy receipt from its bound session.
+     *
+     * @param Report                                    $diff
+     * @param (\Closure(): ?TrialPromotionSession)|null $session
+     */
+    public static function state(TrialWorkspace $ws, array $diff, ?\Closure $session = null): TrialStagingState
+    {
+        try {
+            return self::evaluate($ws, $diff, TrialStagingAttribution::read($ws), $session);
+        } catch (\DomainException | \RuntimeException | \JsonException | \TypeError) {
+            return TrialStagingState::corrupt($ws->id);
+        }
+    }
+
+    /**
+     * Bind admission to the same receipt that the writer will replace.
+     *
+     * @param Report                                    $diff
+     * @param array<string, array<string, mixed>>|null  $entries
+     * @param (\Closure(): ?TrialPromotionSession)|null $session
+     */
+    public static function evaluate(TrialWorkspace $ws, array $diff, ?array $entries, ?\Closure $session = null): TrialStagingState
+    {
+        $parts = array_filter($diff, static fn (string $path): bool =>
+            str_ends_with(strtolower($path), self::PART), ARRAY_FILTER_USE_KEY);
+        $entries ??= $parts === [] || $session === null ? [] : ($session()?->evidence($ws, $diff) ?? []);
+        $watch = self::check($ws, $diff, $parts, $entries);
+        return TrialStagingState::checked($ws->id, $diff, $entries, $watch);
     }
 
     /**
@@ -71,12 +93,18 @@ final class TrialPromotionStagingGuard
     private static function check(TrialWorkspace $ws, array $diff, array $parts, array $entries): array
     {
         $watch = [];
+        $drafts = [];
         foreach ($parts as $part => $change) {
             $file = substr($part, 0, -strlen(self::PART));
             $watch[$file] = self::verified($change, $entries[$part] ?? []);
+            if ($change['sha256'] !== null) {
+                $drafts[$part] = $change['sha256'];
+            }
         }
         foreach ($diff as $file => $entry) {
-            if ($entry['status'] !== 'deleted' && str_ends_with(strtolower($file), '.php')) {
+            // A changed scaffold beside its attributed draft is already a
+            // mandatory mixed-trial veto. It can still be finished in place.
+            if ($entry['status'] !== 'deleted' && str_ends_with(strtolower($file), '.php') && !isset($drafts[$file . self::PART])) {
                 self::absent($ws, $file . self::PART);
                 $watch[$file . self::PART] = null;
             }

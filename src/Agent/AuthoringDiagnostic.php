@@ -6,6 +6,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\DevTools\Operations\ImplementationBody;
+use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\DevTools\Operations\StaticAnalysisFindings;
 use Milpa\DevTools\Operations\SyntaxFinding;
 
@@ -24,10 +25,12 @@ final readonly class AuthoringDiagnostic
      * @param array<string, mixed>       $arguments
      * @param array<string, string>|null $state
      * @param list<string>|null          $writePaths
+     * @param bool                       $observeFinish allow consultation only, never grant progress or write authority
      */
-    public static function prepare(string $tool, array $arguments, TrialWorkspace $workspace, ?array $state, ?array $writePaths): ?self
+    public static function prepare(string $tool, array $arguments, TrialWorkspace $workspace, ?array $state, ?array $writePaths, bool $observeFinish = false): ?self
     {
-        if ($tool !== 'implement' || $state === null || $writePaths === null
+        if ($tool !== 'implement' || $state === null
+            || ($writePaths === null && (!$observeFinish || ($arguments['mode'] ?? null) !== 'finish'))
             || !class_exists(ImplementationBody::class)) {
             return null;
         }
@@ -35,28 +38,24 @@ final readonly class AuthoringDiagnostic
         $class = $arguments['class'] ?? null;
         $mode = $arguments['mode'] ?? null;
         if (!is_string($plugin) || !is_string($class)
-            || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin)
-            || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $class)
-            || !in_array($mode, [null, 'finish'], true)
-            || !in_array('src/Plugins/' . $plugin, $writePaths, true)) {
+            || !in_array($mode, [null, 'finish'], true) || !class_exists(ImplementHandler::class)
+            || ($writePaths !== null && !in_array('src/Plugins/' . $plugin, $writePaths, true))) {
             return null;
         }
-        $find = static fn (string $tree, string $basename): array => array_values(array_filter(
+        // The host advertises fully qualified selectors. Observe the exact
+        // same scaffold as the producer, including tests and ambiguous names.
+        $file = ImplementHandler::scaffold($workspace->copy, $plugin, trim($class));
+        $subject = $file === null ? '' : substr($file, strlen($workspace->copy) + 1);
+        $tests = 'tests/Plugins/' . $plugin;
+        $judge = str_starts_with($subject, 'tests/');
+        if (!isset($state[$subject]) || ($judge && $writePaths !== null && !in_array($tests, $writePaths, true))) {
+            return null;
+        }
+        $name = basename($subject, '.php') . 'Test.php';
+        $selectors = $judge ? [] : array_values(array_filter(
             array_keys($state),
-            static fn (string $path): bool => str_starts_with($path, $tree . '/') && basename($path) === $basename,
+            static fn (string $path): bool => str_starts_with($path, $tests . '/') && basename($path) === $name
         ));
-        // The landing gate looks in the plugin's sources, then in its tests: a judge lands through the same
-        // gate (greenhouse decisions/0571). Nothing judges a judge's behavior, so it has no selector.
-        $subjects = $find('src/Plugins/' . $plugin, $class . '.php');
-        $selectors = $find('tests/Plugins/' . $plugin, $class . 'Test.php');
-        if ($subjects === [] && in_array('tests/Plugins/' . $plugin, $writePaths, true)) {
-            $subjects = $find('tests/Plugins/' . $plugin, $class . '.php');
-            $selectors = [];
-        }
-        if (count($subjects) !== 1) {
-            return null;
-        }
-        $subject = $subjects[0];
         $content = $arguments['content'] ?? null;
         if ($mode === 'finish') {
             $part = $subject . '.milpa-part';
