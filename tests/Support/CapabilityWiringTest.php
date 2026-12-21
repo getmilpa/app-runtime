@@ -19,6 +19,7 @@ use Milpa\AppRuntime\Support\Capabilities;
 use Milpa\AppRuntime\Web\PasskeyPlugin;
 use Milpa\Console\Rendering\JsonCliRenderer;
 use Milpa\Console\Rendering\PlainTextCliRenderer;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class CapabilityWiringTest extends TestCase
@@ -167,6 +168,235 @@ final class CapabilityWiringTest extends TestCase
         self::assertFalse($row['wired']);
         self::assertSame([self::DB], $row['unwired']);
         self::assertArrayNotHasKey('enable_command', $row);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function declarations(): iterable
+    {
+        $db = self::DB;
+        $escaped = addslashes($db);
+        yield 'fully qualified' => ["return [\\{$db}::class];"];
+        yield 'qualified with trivia' => ["return [{$db} /* provider */ :: CLASS, ];"];
+        yield 'short imported name' => ["use {$db}; return [DbOperations::class];"];
+        yield 'alias in long array' => ["use \\{$db} as Store; return array(Store::class);"];
+        yield 'multiple imports' => ["use Other\\Thing, {$db} as Store; return [Thing::class, Store::class];"];
+        yield 'group name' => ['use Milpa\Sql\Operations\{DbOperations, Other as O}; return [O::class, DbOperations::class];'];
+        yield 'group alias' => ['use Milpa\Sql\Operations\{Other, DbOperations as Store,}; return [store::class];'];
+        yield 'namespace alias' => ['use Milpa\Sql\Operations as Ops; return [Ops\DbOperations::class];'];
+        yield 'local namespace' => ['namespace Milpa\Sql\Operations; return [DbOperations::class];'];
+        yield 'single quotes' => ["return ['{$db}'];"];
+        yield 'escaped backslashes' => ["return ['{$escaped}'];"];
+        yield 'double quotes' => ["return [\"{$escaped}\"];"];
+        yield 'leading separator' => ["return array('\\\\{$escaped}');"];
+        yield 'group import with functions' => ['use Milpa\Sql\Operations\{function noop, DbOperations as Store, const FLAG}; return [Store::class];'];
+        yield 'import with comments' => ["use /* one */ {$db} as /* two */ Store; return [Store::class];"];
+        yield 'closing tag' => ["return [{$db}::class] ?>"];
+        yield 'between other expressions' => ["return [helper(1, 2), {$db}::class, ['nested']];"];
+    }
+
+    #[DataProvider('declarations')]
+    public function testDeclarationsAreRecognizedWithoutRewritingTheFile(string $statement): void
+    {
+        $this->install(['milpa/sql' => self::SQL]);
+        mkdir($this->root . '/config');
+        $file = $this->root . '/config/operations.php';
+        $source = "<?php\ndeclare(strict_types=1);\n{$statement}\n";
+        file_put_contents($file, $source);
+
+        self::assertWired($this->first());
+        self::assertSame([], Capabilities::registerOperations($this->root, [self::DB]));
+        self::assertSame($source, file_get_contents($file));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function mentions(): iterable
+    {
+        $db = self::DB;
+        yield 'line comment' => ["return [\n    // \\{$db}::class,\n];"];
+        yield 'hash comment' => ["return [# {$db}::class\n];"];
+        yield 'block comment' => ["return [/* {$db}::class */];"];
+        yield 'doc comment' => ["/** @return list<{$db}> */ return [];"];
+        yield 'unused import' => ["use {$db}; return [];"];
+        yield 'unused alias' => ["use {$db} as Store; return [DbOperations::class];"];
+        yield 'different class' => ["return [{$db}Extra::class];"];
+        yield 'different literal' => ["return ['{$db}Extra'];"];
+        yield 'literal containing PHP' => ["return ['{$db}::class'];"];
+        yield 'different namespace' => ["namespace Other; return [{$db}::class];"];
+        yield 'shadowed prefix' => ["use Example\\Other as Milpa; return [{$db}::class];"];
+        yield 'constant import' => ["use const {$db}; return [DbOperations::class];"];
+        yield 'function import' => ["use function {$db}; return [DbOperations::class];"];
+        yield 'literal namespace separator twice' => ["return ['\\\\\\\\{$db}'];"];
+        yield 'quoted delimiters' => ['return ["$a]{$b},{$c}", nested(' . $db . '::class)];'];
+        yield 'unrelated closure' => ["\$other = function () { return [{$db}::class]; }; return [];"];
+        yield 'unused expression' => ["\$earlier = [{$db}::class]; return [];"];
+        yield 'nested array' => ["return [[{$db}::class]];"];
+        yield 'function argument' => ["return [helper(1, {$db}::class)];"];
+        yield 'other function return' => ["function fixture() { return [{$db}::class]; } return [];"];
+        yield 'key' => ["return [{$db}::class => 'Another'];"];
+        yield 'conditional expression' => ["return [false ? {$db}::class : 'Another'];"];
+        yield 'concatenation' => ["return ['{$db}' . 'Extra'];"];
+    }
+
+    #[DataProvider('mentions')]
+    public function testMentionsNeverSuppressTheRepair(string $statement): void
+    {
+        $this->install(['milpa/sql' => self::SQL]);
+        mkdir($this->root . '/config');
+        $file = $this->root . '/config/operations.php';
+        $source = "<?php\n{$statement}\n";
+        file_put_contents($file, $source);
+
+        $missing = $this->first();
+        self::assertFalse($missing['wired']);
+        self::assertSame([self::DB], $missing['unwired']);
+        self::assertSame('php bin/coa capabilities:enable milpa/sql --sign', $missing['enable_command']);
+        self::assertSame([self::DB], Capabilities::registerOperations($this->root, [self::DB, '\\' . self::DB]));
+        $updated = (string) file_get_contents($file);
+        self::assertSame(substr_count($source, self::DB) + 1, substr_count($updated, self::DB));
+        self::assertNotEmpty(\PhpToken::tokenize($updated, \TOKEN_PARSE));
+        self::assertWired($this->first());
+        self::assertSame([], Capabilities::registerOperations($this->root, [self::DB]));
+    }
+
+    public function testListInsertionUsesTheReturnedCloseAndPreservesTrailingComments(): void
+    {
+        mkdir($this->root . '/config');
+        $file = $this->root . '/config/operations.php';
+        foreach (['[' => ']', 'array(' => ')'] as $open => $close) {
+            $prefix = "<?php\nreturn {$open}\n    Existing::class";
+            $comment = " // keep this comment\n";
+            $suffix = "{$close} ;\n// ];\n";
+            file_put_contents($file, $prefix . $comment . $suffix);
+            self::assertSame([self::DB], Capabilities::registerOperations($this->root, [self::DB]));
+            self::assertSame($prefix . ',' . $comment . '    \\' . self::DB . "::class,\n" . $suffix, file_get_contents($file));
+        }
+    }
+
+    public function testBrokenOrComputedListsStayUnwiredAndAreNeverExecutedOrEdited(): void
+    {
+        $this->install(['milpa/sql' => self::SQL]);
+        mkdir($this->root . '/config');
+        $file = $this->root . '/config/operations.php';
+        $db = self::DB;
+        foreach ([
+            "return [{$db}::class, ???];",
+            "\$entries = [{$db}::class]; return \$entries;",
+            "return first([{$db}::class]);",
+            "return [{$db}::class] + [];",
+            "return []; // {$db}\nthis is broken",
+            "if (false) return [{$db}::class]; return [];",
+            "if (true) { return []; } return [{$db}::class];",
+            "return [{$db}::class,,];",
+            "return [{$db}::class][0];",
+            "use {$db} ?>",
+        ] as $statement) {
+            $source = "<?php throw new RuntimeException('never execute'); {$statement}\n";
+            file_put_contents($file, $source);
+            self::assertSame([self::DB], $this->first()['unwired']);
+            self::assertSame([], Capabilities::registerOperations($this->root, [self::DB]));
+            self::assertSame($source, file_get_contents($file));
+        }
+    }
+
+    public function testClassStringsAreComparedAfterDecodingSeparatorsAndEscapes(): void
+    {
+        mkdir($this->root . '/config');
+        $file = $this->root . '/config/operations.php';
+        $class = 'Acme\tools\Provider';
+        $manifest = ['operations' => ['\\' . $class]];
+        file_put_contents($file, '<?php return ["Acme\tools\Provider"];');
+        self::assertSame($manifest['operations'], Capabilities::unwired($this->root, $manifest));
+        file_put_contents($file, '<?php return ["Acme\\\\tools\\\\Provider"];');
+        self::assertSame([], Capabilities::unwired($this->root, $manifest));
+        self::assertSame([], Capabilities::registerOperations($this->root, [$class]));
+    }
+
+    public function testPluginsShareTheDeclarationReaderAndTheWriterWithoutExecutingTheList(): void
+    {
+        $this->install(['example/plugin' => ['id' => 'plug', 'plugins' => [PasskeyPlugin::class]]]);
+        mkdir($this->root . '/config');
+        $file = $this->root . '/config/plugins.php';
+        $plugin = PasskeyPlugin::class;
+        $prefix = "<?php use {$plugin} as Door;\nthrow new RuntimeException('do not execute');\n";
+        file_put_contents($file, $prefix . "return [/* {$plugin}::class */];");
+        self::assertSame([$plugin], $this->first()['unwired']);
+        self::assertSame([$plugin], Capabilities::registerPlugins($this->root, [$plugin]));
+        self::assertWired($this->first());
+        file_put_contents($file, $prefix . 'return array(Door::class);');
+        self::assertWired($this->first());
+        self::assertSame([], Capabilities::registerPlugins($this->root, [$plugin]));
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function extensions(): iterable
+    {
+        $path = 'vendor/example/rules/extension.neon';
+        yield 'commented include' => ["includes:\n    # - {$path}\n", false];
+        yield 'inline comment' => ["includes:\n    - unrelated.neon # - {$path}\n", false];
+        yield 'header comment' => ["includes: # {$path}\n    - unrelated.neon\n", false];
+        yield 'name collision' => ["includes:\n    - {$path}.dist\n", false];
+        yield 'unrelated list' => ["parameters:\n    paths:\n        - {$path}\n", false];
+        yield 'outside includes' => ["includes:\n    - a.neon\nparameters:\n    paths:\n        - {$path}\n", false];
+        yield 'bare' => ["includes:\n    - {$path}  # selected\n", true];
+        yield 'single quoted' => ["includes: # rules\n  - '{$path}' # selected\n", true];
+        yield 'double quoted' => ["includes:\r\n\t- \"{$path}\" # selected\r\n", true];
+        yield 'relative' => ["includes:\n    - ./{$path}", true];
+        yield 'commented entry and tabs' => ["includes: # keep\r\n\t# - {$path}\r\n\t- other.neon\r\n", false];
+        yield 'double quoted hash' => ["includes:\n  - \"other#{$path}\" # {$path}\n", false];
+        yield 'flow entry' => ["includes: ['a,b', \"{$path}\"] # enabled\n", true];
+        yield 'commented header' => ["# includes:\n#     - {$path}\n", false];
+    }
+
+    #[DataProvider('extensions')]
+    public function testExtensionWiringUsesOnlyActiveIncludes(string $source, bool $wired): void
+    {
+        $path = 'vendor/example/rules/extension.neon';
+        $file = $this->root . '/phpstan.neon';
+        file_put_contents($file, $source);
+        $this->install(['example/rules' => ['id' => 'rules', 'phpstan_extensions' => [$path]]]);
+        self::assertSame($wired, $this->first()['wired']);
+        self::assertSame($wired ? [] : [$path], Capabilities::registerPhpstanExtensions($this->root, [$path]));
+        $updated = (string) file_get_contents($file);
+        self::assertSame(1, preg_match_all('/^includes:/m', $updated));
+        if ($wired) {
+            self::assertSame($source, $updated);
+        } elseif (str_starts_with($source, 'includes:')) {
+            $entry = match (true) {
+                str_contains($source, "\t") => "\t- {$path}\r\n",
+                str_contains($source, "\n  - ") => "  - {$path}\n",
+                default => "    - {$path}\n",
+            };
+            self::assertStringContainsString($entry, $updated);
+            self::assertSame($source, preg_replace('/^' . preg_quote($entry, '/') . '/m', '', $updated, 1));
+        } else {
+            self::assertSame("includes:\n    - {$path}\n\n" . $source, $updated);
+        }
+        self::assertWired($this->first());
+        self::assertSame([], Capabilities::registerPhpstanExtensions($this->root, [$path]));
+        self::assertSame($updated, file_get_contents($file));
+    }
+
+    public function testInlineIncludesKeepTheirShapeAndComments(): void
+    {
+        $path = 'vendor/example/rules/extension.neon';
+        $file = $this->root . '/phpstan.neon';
+        foreach (['' => '', "'other#file.neon'" => ', '] as $other => $separator) {
+            file_put_contents($file, "includes: [{$other}] # {$path}\n");
+            self::assertSame([$path], Capabilities::registerPhpstanExtensions($this->root, [$path]));
+            self::assertSame("includes: [{$path}{$separator}{$other}] # {$path}\n", file_get_contents($file));
+            self::assertSame([], Capabilities::registerPhpstanExtensions($this->root, [$path]));
+        }
+    }
+
+    public function testHashInsideAQuotedIncludeIsPartOfThePath(): void
+    {
+        $path = 'vendor/example/rules/with#hash.neon';
+        $file = $this->root . '/phpstan.neon';
+        file_put_contents($file, "includes:\n  - other.neon # {$path}\n");
+        self::assertSame([$path], Capabilities::registerPhpstanExtensions($this->root, [$path]));
+        self::assertSame("includes:\n  - '{$path}'\n  - other.neon # {$path}\n", file_get_contents($file));
+        self::assertSame([], Capabilities::registerPhpstanExtensions($this->root, [$path]));
+        self::assertSame([], Capabilities::unwired($this->root, ['phpstan_extensions' => [$path]], 'example/rules'));
     }
 
     /** @param array<string, array<string, mixed>> $contracts */

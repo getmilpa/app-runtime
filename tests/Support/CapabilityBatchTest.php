@@ -75,7 +75,11 @@ final class CapabilityBatchTest extends TestCase
     {
         $files = [];
         foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($this->root, \FilesystemIterator::SKIP_DOTS)) as $file) {
-            $files[$file->getPathname()] = hash_file('sha256', $file->getPathname());
+            $digest = hash_file('sha256', $file->getPathname());
+            if ($digest === false) {
+                self::fail('Could not fingerprint the batch fixture.');
+            }
+            $files[$file->getPathname()] = $digest;
         }
         ksort($files);
 
@@ -205,9 +209,29 @@ final class CapabilityBatchTest extends TestCase
         self::assertFalse($this->install(['milpa/sql'])['ok']);
         self::assertSame($before, $this->snapshot());
 
-        file_put_contents($this->root . '/config/operations.php', '<?php return array();');
+        file_put_contents($this->root . '/config/operations.php', '<?php $providers = []; return $providers;');
         $before = $this->snapshot();
         self::assertFalse($this->install()['ok']);
+        self::assertSame($before, $this->snapshot());
+    }
+
+    public function testBatchRepairsCommentedEntriesInLongArraysAndAnalysisIncludesOnlyOnce(): void
+    {
+        $list = $this->root . '/config/operations.php';
+        $neon = $this->root . '/phpstan.neon';
+        $extension = 'vendor/milpa/phpstan-rules/extension.neon';
+        $prefix = "<?php\nreturn array(\n    // \\Lab\\Database::class,\n";
+        $suffix = ");\n// ];\n";
+        file_put_contents($list, $prefix . $suffix);
+        file_put_contents($neon, "includes:\n    # - {$extension}\n");
+
+        $packages = ['milpa/sql', 'milpa/phpstan-rules'];
+        self::assertTrue($this->install($packages)['ok']);
+        self::assertSame($prefix . "    \\Lab\\Database::class,\n" . $suffix, file_get_contents($list));
+        self::assertSame("includes:\n    - {$extension}\n    # - {$extension}\n", file_get_contents($neon));
+
+        $before = $this->snapshot();
+        self::assertSame(0, $this->install($packages)['composer_runs']);
         self::assertSame($before, $this->snapshot());
     }
 

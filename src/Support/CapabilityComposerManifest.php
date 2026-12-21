@@ -21,6 +21,9 @@ namespace Milpa\AppRuntime\Support;
  */
 final class CapabilityComposerManifest
 {
+    /** Top-level header, optional horizontal list and an optional trailing comment. */
+    private const string INCLUDES = '~^includes:\h*(?:\[(?<flow>(?:[^\]#\'"\r\n]++|"[^"\r\n]*"|\'[^\'\r\n]*\')*)\]\h*)?(?:#[^\r\n]*)?(?=\r?$)~m';
+
     /**
      * PHPStan extension NEON paths a capability contributes (relative to app root, under `vendor/`).
      *
@@ -40,6 +43,30 @@ final class CapabilityComposerManifest
     }
 
     /**
+     * Match complete list entries in the top-level includes block. A hash inside a
+     * quoted path belongs to the path. A comment after the closing quote does not.
+     *
+     * @param list<string> $extensions
+     *
+     * @return list<string>
+     */
+    public static function missingExtensions(string $source, array $extensions): array
+    {
+        if (!preg_match(self::INCLUDES, $source, $header, \PREG_OFFSET_CAPTURE)) {
+            return $extensions;
+        }
+
+        // Present each inline item as a list entry, leaving commas inside quotes alone.
+        $lines = isset($header['flow'])
+            ? '- ' . preg_replace('~(?:\'[^\']*\'|"[^"]*")(*SKIP)(*F)|,~', "\n- ", $header['flow'][0])
+            : (preg_split('/^(?=[^\s#-])/m', substr($source, $header[0][1] + \strlen($header[0][0])), 2) ?: [''])[0];
+        preg_match_all('~^\h*-\h+(?|"([^"\r\n]*)"|\'([^\'\r\n]*)\'|([^\'"#\r\n]*?))\h*(?:#[^\r\n]*)?\r?$~m', $lines, $matches);
+        $paths = array_map(static fn (string $path): string => str_starts_with($path, './') ? substr($path, 2) : $path, $matches[1]);
+
+        return array_values(array_diff($extensions, $paths));
+    }
+
+    /**
      * Idempotently includes static-analysis NEON extensions in the app's `phpstan.neon` when that file exists.
      *
      * Never invents `phpstan.neon` when the house does not carry one, and never duplicates an entry already included.
@@ -56,15 +83,24 @@ final class CapabilityComposerManifest
         }
 
         $src = (string) file_get_contents($file);
-        $toAdd = array_values(array_filter($extensions, static fn (string $ext): bool => !str_contains($src, $ext)));
+        $toAdd = self::missingExtensions($src, array_values(array_unique($extensions)));
         if ($toAdd === []) {
             return [];
         }
 
-        $lines = implode('', array_map(static fn (string $ext): string => "    - {$ext}\n", $toAdd));
-        $updated = preg_match('/^includes:[ \t]*\r?\n/m', $src, $match, \PREG_OFFSET_CAPTURE) === 1
-            ? substr($src, 0, $match[0][1] + \strlen($match[0][0])) . $lines . substr($src, $match[0][1] + \strlen($match[0][0]))
-            : "includes:\n{$lines}\n" . $src;
+        $paths = array_map(static fn (string $ext): string => str_contains($ext, '#') ? "'{$ext}'" : $ext, $toAdd);
+        $eol = str_contains($src, "\r\n") ? "\r\n" : "\n";
+        if (!preg_match(self::INCLUDES, $src, $header, \PREG_OFFSET_CAPTURE)) {
+            $updated = 'includes:' . $eol . '    - ' . implode($eol . '    - ', $paths) . $eol . $eol . $src;
+        } elseif (isset($header['flow'])) {
+            $items = implode(', ', $paths) . (trim($header['flow'][0]) === '' ? '' : ', ');
+            $updated = substr_replace($src, $items, $header['flow'][1], 0);
+        } else {
+            $offset = $header[0][1] + \strlen($header[0][0]);
+            preg_match('~\A(?:\r?\n\h*(?:#[^\r\n]*)?)*\r?\n(\h*)-\h~', substr($src, $offset), $indent);
+            $bullet = $eol . ($indent[1] ?? '    ') . '- ';
+            $updated = substr_replace($src, $bullet . implode($bullet, $paths), $offset, 0);
+        }
 
         file_put_contents($file, $updated);
 

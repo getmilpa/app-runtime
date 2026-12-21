@@ -426,7 +426,7 @@ final class Capabilities
      * (greenhouse evidence/0993): `make` did not exist as an operation, and a recipe that required
      * `milpa/devtools` skipped enabling it because the package was installed.
      *
-     * Pure: it reads, never writes. The same presence rule as the two writers ({@see self::names()}),
+     * Pure: it reads, never writes. The same declaration lists as the writers ({@see CapabilityList}),
      * so «is it declared» cannot be answered two ways.
      *
      * @param array<string, mixed> $manifest the package's `extra.milpa.capability`
@@ -439,29 +439,23 @@ final class Capabilities
     {
         $root = rtrim($root, '/');
         $missing = [];
-        foreach ([
+        foreach (array_filter([
             '/config/operations.php' => CapabilityRequirementPlanner::providersFor($manifest),
             '/config/plugins.php' => CapabilityRequirementPlanner::pluginsFor($manifest),
             '/phpstan.neon' => $package === null ? [] : self::phpstanExtensionsFor($package, $manifest),
-        ] as $file => $names) {
+        ]) as $file => $names) {
             // A batch needs a real provider list. PHPStan stays optional in a house without it.
-            if ($names !== [] && (is_file($root . $file) || ($package !== null && $file !== '/phpstan.neon'))) {
-                $source = is_file($root . $file) ? (string) file_get_contents($root . $file) : '';
-                array_push($missing, ...array_filter($names, static fn (string $name): bool => !self::names($source, $name)));
+            $exists = is_file($root . $file);
+            if ($exists || ($package !== null && $file !== '/phpstan.neon')) {
+                $source = $exists ? (string) file_get_contents($root . $file) : '';
+                array_push($missing, ...($file === '/phpstan.neon'
+                    ? CapabilityComposerManifest::missingExtensions($source, $names)
+                    : (CapabilityList::read($source)?->missing($names) ?? $names)));
             }
         }
         $party = CapabilityRelyingParty::missing($root, $manifest);
 
         return $party === null ? $missing : [...$missing, $party];
-    }
-
-    /**
-     * Whether a config list already names a class. The ONE rule — both writers and {@see self::unwired()}
-     * ask it, so the answer to «is it declared» has a single author.
-     */
-    private static function names(string $source, string $class): bool
-    {
-        return str_contains($source, trim($class, " \\"));
     }
 
     /**
@@ -500,31 +494,11 @@ final class Capabilities
     private static function registerInConfigList(string $root, string $relativeFile, array $classes): array
     {
         $file = rtrim($root, '/') . '/' . $relativeFile;
-        $src = is_file($file) ? (string) file_get_contents($file) : '';
-        $end = strrpos($src, '];');
-        if ($end === false) {
-            return [];
-        }
-
-        $written = [];
-        $lines = '';
-        foreach ($classes as $class) {
-            $class = trim((string) $class, " \\");
-            if ($class !== '' && !self::names($src . $lines, $class)) {
-                $lines .= '    \\' . $class . "::class,\n";
-                $written[] = $class;
-            }
-        }
-        if ($lines !== '') {
-            // A valid PHP list may omit the last comma. Insert it at the last value,
-            // before any trailing comments, without changing a single existing byte.
-            $values = array_filter(\PhpToken::tokenize($src, \TOKEN_PARSE), static fn (\PhpToken $token): bool => $token->pos < $end && !$token->isIgnorable());
-            $last = end($values);
-            $updated = substr_replace($src, $lines, $end, 0);
-            if ($last instanceof \PhpToken && !$last->is(['[', ','])) {
-                $updated = substr_replace($updated, ',', $last->pos + \strlen($last->text), 0);
-            }
-            file_put_contents($file, $updated);
+        $list = is_file($file) ? CapabilityList::read((string) file_get_contents($file)) : null;
+        $names = array_map(static fn (string $class): string => trim($class, " \\"), $classes);
+        $written = $list?->missing(array_values(array_diff(array_unique($names), ['']))) ?? [];
+        if ($list !== null && $written !== []) {
+            file_put_contents($file, $list->append($written));
         }
 
         return $written;
