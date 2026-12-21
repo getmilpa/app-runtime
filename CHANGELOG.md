@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.245.4](https://github.com/getmilpa/app-runtime/compare/v0.245.3...v0.245.4) (2026-12-21)
+
+
+### Bug Fixes
+
+* **app-runtime:** derive trial recovery from the staging guard ([#951](https://github.com/getmilpa/app-runtime/issues/951)) ([7b8e5d8](https://github.com/getmilpa/app-runtime/commit/7b8e5d8c86b3afece9b273bd995dccca2bfc2dea))
+
 ## [0.245.3](https://github.com/getmilpa/app-runtime/compare/v0.245.2...v0.245.3) (2026-12-21)
 
 
