@@ -51,24 +51,42 @@ final class DeclarationLedger
      */
     public static function around(string $root, callable $write): mixed
     {
-        $read = static function () use ($root): array {
-            $bytes = [];
-            foreach (self::LISTS as $list) {
-                $file = rtrim($root, '/') . '/' . $list;
-                $bytes[$list] = is_file($file) ? (string) file_get_contents($file) : null;
-            }
-
-            return $bytes;
-        };
-        $before = $read();
+        $before = self::snapshot($root);
         $result = $write();
-        foreach ($read() as $list => $after) {
-            if ($after !== null && $before[$list] !== null && $after !== $before[$list]) {
+        foreach (self::changes($before, $root) as $list => $after) {
+            if (isset($before[$list])) {
                 self::wrote($root, $list, $before[$list], $after);
             }
         }
 
         return $result;
+    }
+
+    /**
+     * Read the declaration lists in a house or in its rehearsal directory.
+     *
+     * @internal
+     *
+     * @return array<string, string|null> A missing list is distinct from an empty file.
+     */
+    public static function snapshot(string $root): array
+    {
+        return CapabilityInstallPolicy::snapshotFiles($root, self::LISTS);
+    }
+
+    /**
+     * Compare the lists after a write with the original bytes.
+     *
+     * @internal
+     *
+     * @param array<string, string|null> $before
+     *
+     * @return array<string, string> New or changed lists, excluding deletions.
+     */
+    public static function changes(array $before, string $root): array
+    {
+        return array_filter(self::snapshot($root), static fn (?string $bytes, string $path): bool =>
+            $bytes !== null && $bytes !== $before[$path], \ARRAY_FILTER_USE_BOTH);
     }
 
     /**
@@ -108,11 +126,8 @@ final class DeclarationLedger
             return false;
         }
         $entry = self::read($root)['files'][$relative] ?? [];
-        if (($entry['broken'] ?? false) === true) {
-            return false;
-        }
 
-        return self::isExpected($root, $relative, (string) hash_file('sha256', $file), $entry);
+        return ($entry['broken'] ?? false) !== true && self::isExpected($root, $relative, (string) hash_file('sha256', $file), $entry);
     }
 
     /**
@@ -122,22 +137,16 @@ final class DeclarationLedger
      */
     private static function isExpected(string $root, string $relative, string $sha256, array $entry): bool
     {
-        if (\is_string($entry['last'] ?? null)) {
-            return hash_equals($entry['last'], $sha256);
-        }
-        $baseline = FrameworkStamp::baseline($root)['files'][$relative] ?? null;
+        $expected = \is_string($entry['last'] ?? null) ? $entry['last'] : (FrameworkStamp::baseline($root)['files'][$relative] ?? null);
 
-        return \is_string($baseline) && hash_equals($baseline, $sha256);
+        return \is_string($expected) && hash_equals($expected, $sha256);
     }
 
     /** @return array{files: array<string, array<string, mixed>>} */
     private static function read(string $root): array
     {
-        $file = rtrim($root, '/') . '/' . self::PATH;
-        $data = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
-        $files = \is_array($data) && \is_array($data['files'] ?? null) ? $data['files'] : [];
+        $files = CapabilityComposerManifest::read(rtrim($root, '/') . '/' . self::PATH)['files'] ?? [];
 
-        /** @var array<string, array<string, mixed>> $files */
-        return ['files' => array_filter($files, '\\is_array')];
+        return ['files' => \is_array($files) ? array_filter($files, 'is_array') : []];
     }
 }

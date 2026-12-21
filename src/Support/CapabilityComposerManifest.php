@@ -21,6 +21,9 @@ namespace Milpa\AppRuntime\Support;
  */
 final class CapabilityComposerManifest
 {
+    /** Top-level header, optional horizontal list and an optional trailing comment. */
+    private const string INCLUDES = '~^includes:\h*(?:\[(?<flow>(?:[^\]#\'"\r\n]++|"[^"\r\n]*"|\'[^\'\r\n]*\')*)\]\h*)?(?:#[^\r\n]*)?(?=\r?$)~m';
+
     /**
      * PHPStan extension NEON paths a capability contributes (relative to app root, under `vendor/`).
      *
@@ -34,14 +37,33 @@ final class CapabilityComposerManifest
             ? $manifest['phpstan_extensions']
             : ($package === 'milpa/phpstan-rules' ? ['vendor/milpa/phpstan-rules/extension.neon'] : []);
 
-        $valid = [];
-        foreach ($declared as $path) {
-            if (\is_string($path) && self::isSafeVendorNeonPath($path)) {
-                $valid[] = ltrim(trim($path), './');
-            }
+        $paths = array_map(static fn (string $path): string => ltrim(trim($path), './'), array_filter($declared, 'is_string'));
+
+        return array_values(array_unique(array_filter($paths, self::isSafeVendorNeonPath(...))));
+    }
+
+    /**
+     * Match complete list entries in the top-level includes block. A hash inside a
+     * quoted path belongs to the path. A comment after the closing quote does not.
+     *
+     * @param list<string> $extensions
+     *
+     * @return list<string>
+     */
+    public static function missingExtensions(string $source, array $extensions): array
+    {
+        if (!preg_match(self::INCLUDES, $source, $header, \PREG_OFFSET_CAPTURE)) {
+            return $extensions;
         }
 
-        return array_values(array_unique($valid));
+        // Present each inline item as a list entry, leaving commas inside quotes alone.
+        $lines = isset($header['flow'])
+            ? '- ' . preg_replace('~(?:\'[^\']*\'|"[^"]*")(*SKIP)(*F)|,~', "\n- ", $header['flow'][0])
+            : (preg_split('/^(?=[^\s#-])/m', substr($source, $header[0][1] + \strlen($header[0][0])), 2) ?: [''])[0];
+        preg_match_all('~^\h*-\h+(?|"([^"\r\n]*)"|\'([^\'\r\n]*)\'|([^\'"#\r\n]*?))\h*(?:#[^\r\n]*)?\r?$~m', $lines, $matches);
+        $paths = array_map(static fn (string $path): string => str_starts_with($path, './') ? substr($path, 2) : $path, $matches[1]);
+
+        return array_values(array_diff($extensions, $paths));
     }
 
     /**
@@ -61,15 +83,24 @@ final class CapabilityComposerManifest
         }
 
         $src = (string) file_get_contents($file);
-        $toAdd = array_values(array_filter($extensions, static fn (string $ext): bool => !str_contains($src, $ext)));
+        $toAdd = self::missingExtensions($src, array_values(array_unique($extensions)));
         if ($toAdd === []) {
             return [];
         }
 
-        $lines = implode('', array_map(static fn (string $ext): string => "    - {$ext}\n", $toAdd));
-        $updated = preg_match('/^includes:[ \t]*\r?\n/m', $src, $match, \PREG_OFFSET_CAPTURE) === 1
-            ? substr($src, 0, $match[0][1] + \strlen($match[0][0])) . $lines . substr($src, $match[0][1] + \strlen($match[0][0]))
-            : "includes:\n{$lines}\n" . $src;
+        $paths = array_map(static fn (string $ext): string => str_contains($ext, '#') ? "'{$ext}'" : $ext, $toAdd);
+        $eol = str_contains($src, "\r\n") ? "\r\n" : "\n";
+        if (!preg_match(self::INCLUDES, $src, $header, \PREG_OFFSET_CAPTURE)) {
+            $updated = 'includes:' . $eol . '    - ' . implode($eol . '    - ', $paths) . $eol . $eol . $src;
+        } elseif (isset($header['flow'])) {
+            $items = implode(', ', $paths) . (trim($header['flow'][0]) === '' ? '' : ', ');
+            $updated = substr_replace($src, $items, $header['flow'][1], 0);
+        } else {
+            $offset = $header[0][1] + \strlen($header[0][0]);
+            preg_match('~\A(?:\r?\n\h*(?:#[^\r\n]*)?)*\r?\n(\h*)-\h~', substr($src, $offset), $indent);
+            $bullet = $eol . ($indent[1] ?? '    ') . '- ';
+            $updated = substr_replace($src, $bullet . implode($bullet, $paths), $offset, 0);
+        }
 
         file_put_contents($file, $updated);
 
@@ -117,19 +148,14 @@ final class CapabilityComposerManifest
     public static function syncComposerLockContentHash(string $dir, array $manifest): void
     {
         $lockPath = $dir . '/composer.lock';
-        if (!is_file($lockPath)) {
-            return;
-        }
-
-        $lockRaw = file_get_contents($lockPath);
+        $lockRaw = is_file($lockPath) ? file_get_contents($lockPath) : false;
         if (!\is_string($lockRaw) || $lockRaw === '') {
             return;
         }
 
-        $hash = self::composerContentHash($manifest);
         $updated = preg_replace(
             '/("content-hash"\s*:\s*")([a-f0-9]{32})(")/',
-            '${1}' . $hash . '${3}',
+            '${1}' . self::composerContentHash($manifest) . '${3}',
             $lockRaw,
             1,
             $replaced,
@@ -147,7 +173,7 @@ final class CapabilityComposerManifest
      */
     public static function composerContentHash(array $manifest): string
     {
-        $relevantKeys = [
+        $relevantContent = array_intersect_key($manifest, [
             'name' => true,
             'version' => true,
             'require' => true,
@@ -159,9 +185,8 @@ final class CapabilityComposerManifest
             'prefer-stable' => true,
             'repositories' => true,
             'extra' => true,
-        ];
+        ]);
 
-        $relevantContent = array_intersect_key($manifest, $relevantKeys);
         // Locker projects these in this order, omitting null but preserving an empty policy.
         foreach (['platform', 'policy'] as $key) {
             if (isset($manifest['config'][$key])) {
@@ -210,11 +235,6 @@ final class CapabilityComposerManifest
 
     private static function isSafeVendorNeonPath(string $path): bool
     {
-        $normalized = ltrim(trim($path), './');
-
-        return $normalized !== ''
-            && !str_contains($normalized, '..')
-            && str_starts_with($normalized, 'vendor/')
-            && str_ends_with($normalized, '.neon');
+        return str_starts_with($path, 'vendor/') && str_ends_with($path, '.neon') && !str_contains($path, '..');
     }
 }

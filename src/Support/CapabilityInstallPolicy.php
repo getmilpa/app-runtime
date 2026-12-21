@@ -37,9 +37,7 @@ final class CapabilityInstallPolicy
      */
     public static function isComposerNoDevActive(): bool
     {
-        $value = getenv('COMPOSER_NO_DEV');
-
-        return \is_string($value) && \in_array(strtolower(trim($value)), ['1', 'true', 'yes', 'on'], true);
+        return \in_array(strtolower(trim((string) getenv('COMPOSER_NO_DEV'))), ['1', 'true', 'yes', 'on'], true);
     }
 
     /**
@@ -72,17 +70,13 @@ final class CapabilityInstallPolicy
      */
     public static function alreadyLockedDevResponse(string $root, string $package, bool $isDevOnly): ?array
     {
-        if (!$isDevOnly || !self::isComposerNoDevActive() || self::lockedDevCapability($root, $package) === null) {
-            return null;
-        }
-
-        return [
+        return $isDevOnly && self::isComposerNoDevActive() && self::lockedDevCapability($root, $package) !== null ? [
             'ok' => true,
             'capability' => $package,
             'dev_only' => true,
             'installed_in_vendor' => false,
             'hint' => 'already declared in require-dev and locked; vendor install skipped because COMPOSER_NO_DEV=1 is set',
-        ];
+        ] : null;
     }
 
     /**
@@ -101,7 +95,7 @@ final class CapabilityInstallPolicy
         array $lockedDev,
         array $composerSaid = [],
     ): array {
-        $response = [
+        return [
             'ok' => true,
             'capability' => $package,
             'command' => $command,
@@ -113,12 +107,7 @@ final class CapabilityInstallPolicy
             'dev_only' => true,
             'installed_in_vendor' => false,
             'hint' => 'declared in require-dev and locked; vendor install skipped because COMPOSER_NO_DEV=1 is set',
-        ];
-        if ($composerSaid !== []) {
-            $response['composer'] = $composerSaid;
-        }
-
-        return $response;
+        ] + array_filter(['composer' => $composerSaid]);
     }
 
     /**
@@ -194,11 +183,9 @@ final class CapabilityInstallPolicy
         array $composerSaid,
         array $output,
     ): array {
-        if ($isDevOnly && self::isComposerNoDevActive()) {
-            $lockedDev = self::lockedDevCapability($root, $package);
-            if ($lockedDev !== null) {
-                return self::lockedDevEnableResponse($package, $command, $pinned, $lockedDev, $composerSaid);
-            }
+        $lockedDev = $isDevOnly && self::isComposerNoDevActive() ? self::lockedDevCapability($root, $package) : null;
+        if ($lockedDev !== null) {
+            return self::lockedDevEnableResponse($package, $command, $pinned, $lockedDev, $composerSaid);
         }
         self::restoreManifests($root, $manifestSnapshot);
 
@@ -223,18 +210,28 @@ final class CapabilityInstallPolicy
      */
     public static function snapshotManifests(string $root): array
     {
-        $dir = rtrim($root, '/');
-        $snapshot = [];
-        foreach (['composer.json', 'composer.lock'] as $file) {
-            $path = $dir . '/' . $file;
-            $snapshot[$file] = is_file($path) ? (string) file_get_contents($path) : null;
-        }
-
-        return $snapshot;
+        return self::snapshotFiles($root, ['composer.json', 'composer.lock']);
     }
 
     /**
-     * Restores previously snapshotted `composer.json` and `composer.lock` bytes.
+     * Capture the named manifests, keeping a missing file distinct from an empty one.
+     *
+     * @param list<string> $files
+     *
+     * @return array<string, string|null>
+     */
+    public static function snapshotFiles(string $root, array $files): array
+    {
+        $dir = rtrim($root, '/');
+
+        return array_map(
+            static fn (string $file): ?string => is_file($dir . '/' . $file) ? (string) file_get_contents($dir . '/' . $file) : null,
+            array_combine($files, $files),
+        );
+    }
+
+    /**
+     * Restore the selected manifest bytes in a Composer rollback or a private declaration rehearsal.
      *
      * @param array<string, string|null> $snapshot
      */
@@ -289,17 +286,16 @@ final class CapabilityInstallPolicy
      */
     private static function composerRefusalHint(string $package, array $said): string
     {
-        if (\array_key_exists('unconfined_accepted', $said) && $said['unconfined_accepted'] === null) {
-            return 'this machine cannot confine (no bwrap), so nothing was installed. Enable it where bwrap can confine; or a person '
-                . 'accepts the unconfined boot by name, on the console: `' . Capabilities::cli() . 'capabilities:enable '
+        return match (true) {
+            \array_key_exists('unconfined_accepted', $said) && $said['unconfined_accepted'] === null =>
+                'this machine cannot confine (no bwrap), so nothing was installed. Enable it where bwrap can confine; or a person '
+                . 'accepts the unconfined boot by name, on the console: `' . Capabilities::enableCommand()
                 . $package . ' --sign --accept-unconfined="<the risk you accept>"`. No operation carries '
-                . 'that acceptance in its input.';
-        }
-        if (\array_key_exists('house_boots', $said)) {
-            return 'the house does not boot with what composer would install, so nothing was installed: '
-                . 'the house boots as before. Fix the package, or require a version that boots.';
-        }
-
-        return 'nothing was installed, and the house is as it was.';
+                . 'that acceptance in its input.',
+            \array_key_exists('house_boots', $said) =>
+                'the house does not boot with what composer would install, so nothing was installed: '
+                . 'the house boots as before. Fix the package, or require a version that boots.',
+            default => 'nothing was installed, and the house is as it was.',
+        };
     }
 }
