@@ -367,6 +367,9 @@ final class TrialPromotionStagingGuardTest extends TestCase
             foreach (['edit', 'implement', 'start', 'append', 'amend', 'finish', 'reset', 'sandbox:promote', 'sandbox:discard'] as $action) {
                 yield $state . ' ' . $action => [$state, $action, in_array($action, [...$actions, 'sandbox:discard'], true)];
             }
+            yield $state . ' make test' => [$state, 'make test', $state !== 'pending_corrupt'];
+            yield $state . ' make preview' => [$state, 'make preview', $state !== 'pending_corrupt'];
+            yield $state . ' make unresolved' => [$state, 'make unresolved', $state === 'clean_ready'];
         }
     }
 
@@ -410,7 +413,13 @@ final class TrialPromotionStagingGuardTest extends TestCase
             self::assertArrayNotHasKey($key, $actions);
             $actions[$key] = $row;
         }
-        self::assertSame($allowed, isset($actions[$action]), 'wrong public action set');
+        // A concrete plan may be independent. The projection never grants an unrestricted make.
+        $make = str_starts_with($action, 'make ');
+        if ($make) {
+            self::assertArrayNotHasKey('make', $actions);
+        } else {
+            self::assertSame($allowed, isset($actions[$action]), 'wrong public action set');
+        }
         self::assertSame(isset($actions['sandbox:promote']), isset($projection['to_apply']));
         if (isset($actions['sandbox:promote'])) {
             self::assertSame($diff, $projection['diff'] ?? null);
@@ -437,8 +446,12 @@ final class TrialPromotionStagingGuardTest extends TestCase
         if ($action === 'amend' && $allowed) {
             self::assertSame(hash('sha256', self::LIVE), $args['expected_sha256']);
         }
-        $tool = $action === 'edit' ? 'edit' : 'implement';
-        $input = TrialRouter::stripWorkspace($args) + self::INPUT + match ($action) {
+        $tool = $make ? 'make' : ($action === 'edit' ? 'edit' : 'implement');
+        $input = $make ? ['plugin' => 'Owned'] : TrialRouter::stripWorkspace($args) + self::INPUT;
+        $input += match ($action) {
+            'make test' => ['what' => 'test', 'name' => 'NewTest'],
+            'make preview' => ['what' => 'unknown', 'name' => 'Probe', 'dry_run' => true],
+            'make unresolved' => ['what' => 'unknown', 'name' => 'Probe'],
             'implement' => ['content' => self::SOURCE],
             'edit' => ['edits' => [['find' => 'Probe', 'replace' => 'Probe']]],
             'amend' => ['mode' => 'amend', 'expected_sha256' => hash('sha256', self::LIVE),
@@ -453,7 +466,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
             self::assertTrue($allowed, 'the host admitted an unannounced transition');
         } catch (TrialStagingRefusal $refusal) {
             self::assertFalse($allowed, $refusal->getMessage());
-            self::assertSame($projection['allowed_next'], $refusal->state->project()['allowed_next']);
+            self::assertSame($projection, $refusal->state->project());
             self::assertSame($before, $this->ws->hostFile('staging-attribution.json')->read());
             self::assertSame($diff, $this->ws->diff());
         }
