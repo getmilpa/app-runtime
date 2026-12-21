@@ -64,6 +64,7 @@ final readonly class TrialPromotionReceipt
             // remain visible as unjudged routes (0540).
             ...array_filter([
                 'observed' => $observation['observed'],
+                'unobserved' => $observation['unobserved'] ?? 0,
                 'capabilities' => $observation['capabilities'] ?? [],
                 'unjudged' => $routes['unjudged'],
             ]),
@@ -89,7 +90,9 @@ final readonly class TrialPromotionReceipt
         }
         $declared = self::whatTheHouseSawDeclared($observation['capabilities'] ?? []);
         if ($observation['observed'] === []) {
-            return $declared;
+            return (isset($observation['unobserved'])
+                ? " Routes requiring a specific host were left unobserved ({$observation['unobserved']})."
+                : '') . $declared;
         }
         $answers = array_map(TrialRouteObservation::answer(...), $observation['observed']);
 

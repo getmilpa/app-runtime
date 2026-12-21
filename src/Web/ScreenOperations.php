@@ -76,7 +76,7 @@ final class ScreenOperations implements CommandProvider
          */
         private readonly ?\Closure $readings = null,
         /**
-         * The routes this house already serves, as `routes:list` folds them ({method, path, name, plugin}), so a
+         * The routes this house already serves, as `routes:list` folds them ({method, path, host?, name, plugin}), so a
          * screen is never mounted where something else answers (greenhouse decisions/0567 §3). Null: the caller
          * has no route table, and only the store's own rule holds — one route, one screen.
          *
@@ -275,6 +275,19 @@ final class ScreenOperations implements CommandProvider
     }
 
     /**
+     * A screen mounts globally. Name the host where the new path would shadow an existing GET.
+     *
+     * @param array<string, mixed> $served
+     */
+    private static function routeOwner(array $served, string $name, string $path, string $route): string
+    {
+        return ($name !== '' ? "«{$name}»" : 'another route')
+            . (\is_string($served['plugin'] ?? null) && $served['plugin'] !== '' ? ' of plugin ' . $served['plugin'] : '')
+            . (\is_string($served['host'] ?? null) ? ' on host ' . $served['host'] : '')
+            . (ScreenRoute::key($path) === ScreenRoute::key($route) ? '' : " ({$path})");
+    }
+
+    /**
      * Refuse an unknown component type before it reaches the store, so a screen never registers against a
      * class that does not exist (the safety net at registration would just 404 it silently). An empty type
      * list means «any» — validation is deferred to registration.
@@ -432,7 +445,7 @@ final class ScreenOperations implements CommandProvider
                     return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()];
                 }
                 // A contract that shows columns shows the ones the binding reads, unless the caller labelled them.
-                if (\array_key_exists('columns', $schema) && ! \array_key_exists('columns', $input) && ! \array_key_exists('columns', $props)) {
+                if (isset($binding['columns']) && \array_key_exists('columns', $schema) && ! \array_key_exists('columns', $input) && ! \array_key_exists('columns', $props)) {
                     $input['columns'] = array_map(
                         static fn (string $key): array => ['key' => $key, 'label' => ucfirst(str_replace('_', ' ', $key))],
                         $binding['columns'],
@@ -481,18 +494,18 @@ final class ScreenOperations implements CommandProvider
             } catch (InvalidScreenTree) {
                 $route = null; // not a route: the store refuses it by name, below — one authority for what a route is
             }
-            foreach ($route !== null && $this->routes !== null ? ($this->routes)() : [] as $served) {
-                $path = \is_string($served['path'] ?? null) ? $served['path'] : null;
-                $name = \is_string($served['name'] ?? null) ? $served['name'] : '';
-                if ($path === null || ! \in_array('GET', explode(' ', (string) ($served['method'] ?? '')), true)
-                    || str_starts_with($name, ScreenRoute::NAME_PREFIX) || ! ScreenRoute::answers($path, $route)) {
-                    continue;
-                }
-                $who = ($name !== '' ? "«{$name}»" : 'another route')
-                    . (\is_string($served['plugin'] ?? null) && $served['plugin'] !== '' ? ' of plugin ' . $served['plugin'] : '')
-                    . (ScreenRoute::key($path) === ScreenRoute::key($route) ? '' : " ({$path})");
+            if ($route !== null && $this->routes !== null) {
+                foreach (($this->routes)() as $served) {
+                    $path = \is_string($served['path'] ?? null) ? $served['path'] : null;
+                    $name = \is_string($served['name'] ?? null) ? $served['name'] : '';
+                    if ($path === null || ! \in_array('GET', explode(' ', (string) ($served['method'] ?? '')), true)
+                        || str_starts_with($name, ScreenRoute::NAME_PREFIX) || ! ScreenRoute::answers($path, $route)) {
+                        continue;
+                    }
+                    $who = self::routeOwner($served, $name, $path, $route);
 
-                return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'route', 'reason' => "GET {$route} is already served by {$who}; mount the screen at a route nothing else answers"];
+                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'route', 'reason' => "GET {$route} is already served by {$who}; mount the screen at a route nothing else answers"];
+                }
             }
         }
 
