@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Support;
 
 use Milpa\Http\HttpMethod;
 use Milpa\Http\Routing\Route;
+use Milpa\Http\Routing\RouterInterface;
 use Milpa\Runtime\Http\RouteProviderInterface;
 use Milpa\Runtime\Kernel;
 
@@ -29,6 +30,40 @@ use Milpa\Runtime\Kernel;
  */
 final class Routes
 {
+    /**
+     * Read the router's own table for house:context, including repeated paths.
+     * Older supported routers expose that same immutable list only as a private property.
+     *
+     * @internal
+     *
+     * @return list<Route>
+     */
+    public static function registered(RouterInterface $router): array
+    {
+        $routes = \is_callable([$router, 'routes'])
+            ? $router->routes()
+            : (new \ReflectionProperty($router, 'routes'))->getValue($router);
+
+        return \is_array($routes) ? array_values(array_filter($routes, static fn (mixed $route): bool => $route instanceof Route)) : [];
+    }
+
+    /**
+     * Both house views count declarations. Startup collapses the sorted paths for display.
+     * Context preserves every entry in the order the router will try it.
+     *
+     * @internal
+     *
+     * @param list<Route>|list<array{path: string, ...}> $routes
+     *
+     * @return array{count: int, paths: list<string>}
+     */
+    public static function summary(array $routes, bool $unique = false): array
+    {
+        $paths = array_column($routes, 'path');
+
+        return ['count' => \count($paths), 'paths' => $unique ? array_values(array_unique($paths)) : $paths];
+    }
+
     /**
      * The table, one row per declared route, attributed to the plugin that declared it.
      *

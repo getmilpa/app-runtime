@@ -47,8 +47,6 @@ use Milpa\Agent\Principal;
 use Milpa\AppRuntime\Support\EffectiveStorage;
 use Milpa\AppRuntime\Support\ContratoInstalado;
 use Milpa\AppRuntime\Support\Foundation;
-use Milpa\Http\Routing\Route;
-use Milpa\Http\Routing\Router;
 use Milpa\AppRuntime\Agent\ArchitectureSummaryProjector;
 use Milpa\AppRuntime\Agent\ClosedSessionDoor;
 use Milpa\AppRuntime\Agent\ClosureVerdict;
@@ -136,6 +134,7 @@ use Milpa\AppRuntime\Agent\SessionBookkeeping;
 use Milpa\AppRuntime\Agent\PrerequisiteGate;
 use Milpa\AppRuntime\Agent\ContractProducer;
 use Milpa\AppRuntime\Agent\SessionToolGate;
+use Milpa\AppRuntime\Support\BootedPlugins;
 use Milpa\AppRuntime\Support\Routes;
 use Milpa\AppRuntime\Support\Events;
 use Milpa\AppRuntime\Support\Operations;
@@ -1386,7 +1385,7 @@ class AgentOperations implements CommandProvider
                 ...(\is_string($says = self::foundationSentence($foundation)) ? ['foundation_says' => $says] : []),
             ],
             'capabilities' => HouseStart::capabilities($state),
-            'routes' => ['count' => \count($routes), 'paths' => array_values(array_unique(array_column($routes, 'path')))],
+            'routes' => Routes::summary($routes, unique: true),
             'next' => HouseStart::next($state, $offered, $root, ($foundation['verdict'] ?? '') === 'unfounded'),
         ];
     }
@@ -1580,9 +1579,9 @@ class AgentOperations implements CommandProvider
      *   bag declares none — the EFFECTIVE driver and where it points, which of the two it is, and
      *   whether it needs configuring; NEVER `storage.user` / `storage.password`, and a DSN stripped
      *   of any credential pair (greenhouse evidence/1109);
-     * - `routes` — the table {@see Kernel::router()} actually holds. The router publishes no
-     *   enumeration, so the table is read reflectively off the router itself rather than
-     *   re-asking the plugins: a second derivation could drift from what the kernel serves;
+     * - `routes` — the table {@see Kernel::router()} actually holds, in registration order.
+     *   {@see Routes::registered()} reads that table directly because a second call to the
+     *   plugins could drift from what the kernel serves;
      * - `events` — {@see Events::summary()}, the same fold `events:catalogue` prints, compact: the
      *   dispatcher, the counts, the names and the warnings — so the section counts what the APP
      *   declares (its emitters plus every installed package's manifest), not what this process
@@ -1616,48 +1615,8 @@ class AgentOperations implements CommandProvider
         $root = $kernel->root();
         $config = $this->config();
 
-        $plugins = [];
-        $booted = $kernel->bootedPluginNames();
-        foreach ($kernel->plugins() as $plugin) {
-            $attributes = (new \ReflectionClass($plugin))->getAttributes(PluginMetadata::class);
-            $meta = $attributes === [] ? null : $attributes[0]->newInstance();
-
-            // AS THE KERNEL BOOTS THEM: `plugins()` also carries the vetoed ones, and a plugin
-            // whose `boot()` never ran contributes no tools, no routes and no commands — a row
-            // for it would describe a house that does not exist ({@see self::pluginMetadata()}
-            // reads the same distinction for the architecture summary). A configured plugin
-            // without metadata cannot have booted at all: the kernel refuses it before boot.
-            if ($meta === null || !\in_array($meta->name, $booted, true)) {
-                continue;
-            }
-
-            $row = [
-                'class' => $plugin::class,
-                'name' => $meta->name,
-            ];
-            $provides = [];
-            foreach ($meta->provides as $entry) {
-                $id = \is_string($entry) ? $entry : ($entry['id'] ?? null);
-                if (\is_string($id) && $id !== '') {
-                    $provides[] = $id;
-                }
-            }
-            if ($provides !== []) {
-                $row['provides'] = $provides;
-            }
-            if ($meta->aliases !== []) {
-                $row['aliases'] = $meta->aliases;
-            }
-            $plugins[] = $row;
-        }
-
-        $table = (new \ReflectionProperty(Router::class, 'routes'))->getValue($kernel->router());
-        $paths = [];
-        foreach (\is_array($table) ? $table : [] as $route) {
-            if ($route instanceof Route) {
-                $paths[] = $route->path;
-            }
-        }
+        $plugins = BootedPlugins::catalogue($kernel);
+        $routes = Routes::registered($kernel->router());
 
         $names = array_map(
             static fn (Operation $operation): string => $operation->name,
@@ -1698,7 +1657,7 @@ class AgentOperations implements CommandProvider
             ],
             'plugins' => $plugins,
             'storage' => EffectiveStorage::of($config?->get('storage')),
-            'routes' => ['count' => \count($paths), 'paths' => $paths],
+            'routes' => Routes::summary($routes),
             'surfaces' => Surfaces::declared(ScreenStore::fromConfig(\is_array($live = $config?->get('live')) ? $live : [], $root)),
             'events' => Events::summary($this->container),
             'capabilities' => Capabilities::answer(),
