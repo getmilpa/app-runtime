@@ -82,7 +82,10 @@ final class Capabilities
         'milpa/data' => ['persistence', 'Persistence with four backends'],
         'milpa/devtools' => ['devtools', 'Scaffolding and diagnosis: make, validate, doctor'],
         'milpa/filtered-queries' => ['filtered-queries', 'Zero-ORM filtered queries, sorting, pagination, and natural-key uniqueness over milpa/data'],
+        'milpa/form-sessions' => ['form-sessions', 'Server-side multi-step forms with one-use confirmation'],
         'milpa/forms' => ['forms', 'Opt-in web form binding, XSS-escaped HTML rendering, CSRF integration, and localized validation over Operation schemas'],
+        'milpa/http-egress' => ['http-egress', 'Validate HTTP destinations and bound each response'],
+        'milpa/idempotency-receipts' => ['idempotency-receipts', 'Reserve a scoped HTTP request and replay a matching response'],
         'milpa/jobs' => ['jobs', 'Durable versioned JobEnvelope, idempotency ledger, retry/backoff policy, dead-letter queue, and supervisor-driven worker steps'],
         'milpa/mcp-server' => ['mcp', 'The operations, exposed to an MCP client'],
         'milpa/openapi' => ['openapi', 'OpenAPI 3.1 and JSON Schema synthesis with drift detection over explicitly exposed Operations and Routes'],
@@ -96,6 +99,7 @@ final class Capabilities
         'milpa/testing' => ['testing', 'Isolated PHPUnit contract fixtures and fluent HTTP, Operation, and Event assertions over real Kernel'],
         'milpa/web-search' => ['web-search', 'Search the web through a LAN SearXNG, governed as a tool'],
         'milpa/web-security' => ['web-security', 'Composable PSR-15 CSRF, session cookie hardening, and injected-store rate limiting with zero state on unopted routes'],
+        'milpa/webhooks' => ['webhooks', 'Verify signed webhook deliveries before the handler runs'],
     ];
 
     /**
