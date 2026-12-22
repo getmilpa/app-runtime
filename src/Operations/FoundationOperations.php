@@ -110,7 +110,14 @@ final readonly class FoundationOperations implements CommandProvider
                         ],
                         'authorities' => [
                             'type' => 'object',
-                            'description' => 'Who decides what — anything not declared defaults to the human',
+                            'description' => 'Who decides what. Each authority value must be "human" '
+                                . '(v1 closed vocabulary). Omitted required keys (product, '
+                                . 'destructive_changes) default to "human".',
+                            'properties' => [
+                                'product' => ['type' => 'string', 'enum' => ['human']],
+                                'destructive_changes' => ['type' => 'string', 'enum' => ['human']],
+                            ],
+                            'additionalProperties' => ['type' => 'string', 'enum' => ['human']],
                         ],
                         'dry_run' => [
                             'type' => 'boolean',
