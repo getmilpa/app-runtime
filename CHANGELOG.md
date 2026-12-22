@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.248.1](https://github.com/getmilpa/app-runtime/compare/v0.248.0...v0.248.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **foundation:** refuse unrecognized authorities before writing ([#967](https://github.com/getmilpa/app-runtime/issues/967)) ([1c12163](https://github.com/getmilpa/app-runtime/commit/1c1216395d333a295078e3273d8881e047f0860d))
+
 ## [0.248.0](https://github.com/getmilpa/app-runtime/compare/v0.247.0...v0.248.0) (2026-12-22)
 
 
