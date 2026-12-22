@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.248.0](https://github.com/getmilpa/app-runtime/compare/v0.247.0...v0.248.0) (2026-12-22)
+
+
+### Features
+
+* **runtime:** share boot config and declare served passkey origins ([#963](https://github.com/getmilpa/app-runtime/issues/963)) ([87ab78f](https://github.com/getmilpa/app-runtime/commit/87ab78f3ec274b423491c639a4c8cdda7c514ec8))
+
 ## [0.247.0](https://github.com/getmilpa/app-runtime/compare/v0.246.0...v0.247.0) (2026-12-21)
 
 
