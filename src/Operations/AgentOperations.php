@@ -26,8 +26,10 @@ use Milpa\AppRuntime\Agent\OfferedTools;
 use Milpa\AppRuntime\Agent\LegMemory;
 use Milpa\AppRuntime\Agent\LegWindow;
 use Milpa\AppRuntime\Agent\CandidateProjection;
+use Milpa\AppRuntime\Web\PasskeyPlugin;
 use Milpa\AppRuntime\Web\ScreenDrafts;
 use Milpa\AppRuntime\Web\ScreenStore;
+use Milpa\AppRuntime\Web\ServeAddress;
 use Milpa\AppRuntime\Web\Surfaces;
 use Milpa\AppRuntime\Agent\ConfinementResolver;
 use Milpa\AppRuntime\Agent\TrialRunner;
@@ -1443,36 +1445,9 @@ class AgentOperations implements CommandProvider
         if (!is_dir($root . '/public')) {
             return ['ok' => false, 'error' => 'this app has no public/ directory to serve'];
         }
-        // A MALFORMED VALUE IS REFUSED, NOT DEFAULTED: a port of «abc» that quietly became 8000 would start
-        // a server the caller did not ask for (the surfaces coerce well-formed input; a direct caller gets no
-        // second guess). Absent means the default; present and wrong means no.
-        if (\array_key_exists('host', $input) && !\is_string($input['host'])) {
-            return ['ok' => false, 'error' => 'the host must be a string: an address or a name'];
-        }
-        $host = \is_string($input['host'] ?? null) && trim($input['host']) !== '' ? trim($input['host']) : '127.0.0.1';
-        // `php -S` and a URL take an IPv6 literal only in brackets — a bare `::1` is «Invalid address» to both.
-        if (str_contains($host, ':') && !str_starts_with($host, '[')) {
-            $host = '[' . $host . ']';
-        }
-        $ipv6 = str_starts_with($host, '[') && str_ends_with($host, ']')
-            && filter_var(substr($host, 1, -1), \FILTER_VALIDATE_IP, \FILTER_FLAG_IPV6) !== false;
-        if (!$ipv6 && preg_match('/\A[A-Za-z0-9][A-Za-z0-9.-]{0,63}\z/', $host) !== 1) {
-            return ['ok' => false, 'error' => 'the host must be an address (IPv6 in brackets, e.g. [::1]) or a name, not «' . $host . '»'];
-        }
-        $port = 8000;
-        if (\array_key_exists('port', $input)) {
-            $given = $input['port'];
-            // `\n?\z`: the built-in server honours "4\n" as 4, so this keeps what `$` accepted (greenhouse decisions/0624).
-            if (\is_string($given) && preg_match('/\A-?\d+\n?\z/', $given) === 1) {
-                $given = (int) $given;
-            }
-            if (!\is_int($given)) {
-                return ['ok' => false, 'error' => 'the port must be an integer between 1 and 65535'];
-            }
-            $port = $given;
-        }
-        if ($port < 1 || $port > 65535) {
-            return ['ok' => false, 'error' => 'the port must be between 1 and 65535'];
+        $address = ServeAddress::fromInput($input);
+        if (\is_string($address)) {
+            return ['ok' => false, 'error' => $address];
         }
         if (\array_key_exists('dry_run', $input) && !\is_bool($input['dry_run'])) {
             return ['ok' => false, 'error' => 'dry_run must be true or false'];
@@ -1482,25 +1457,18 @@ class AgentOperations implements CommandProvider
             return ['ok' => false, 'error' => $workers];
         }
         $router = is_file($root . '/public/router.php') ? 'public/router.php' : null;
-        // THE HOUSE CHANGES UNDER ITS SERVER, so the server looks at every request (greenhouse decisions/0506).
-        // `php -S` is a web SAPI to OPcache (`opcache.enable`, not `enable_cli`), which revalidates a file at
-        // most every `revalidate_freq` seconds — 2 by default: after a promotion written by another process
-        // (the resident's `coa`), the server answered with the OLD code for ~2.35 s (evidence/1038, o4). At 0
-        // it stats each file per request instead; a file younger than `file_update_protection` (2 s) is never
-        // cached at all, so a same-second rewrite is not kept either.
-        $command = [\PHP_BINARY, '-d', 'opcache.revalidate_freq=0', '-S', $host . ':' . $port, '-t', 'public'];
-        if ($router !== null) {
-            $command[] = $router;
-        }
-        // The command a person could paste: the variable in front when there is one to pass.
-        $shown = ($workers > 1 ? self::SERVE_WORKERS_ENV . '=' . $workers . ' ' : '') . implode(' ', $command);
-        // THE URL TO OPEN IS `localhost`, not the address bound: a passkey door binds its assertions to a
-        // relying-party id, and `capabilities:enable identity` declares `localhost` — a browser at 127.0.0.1
-        // would be refused by the very door this server exists to show.
-        $url = 'http://' . (\in_array($host, ['0.0.0.0', '127.0.0.1', '[::1]', '[::]'], true) ? 'localhost' : $host) . ':' . $port . '/';
+        $command = $address->command($router);
+        $inherited = getenv(PasskeyPlugin::SERVED_ORIGINS_ENV);
+        $passkeyOrigins = $address->passkeyOrigins($inherited === false ? null : $inherited);
+        $shown = ($workers > 1 ? self::SERVE_WORKERS_ENV . '=' . $workers . ' ' : '')
+            . ServeAddress::originAssignment($passkeyOrigins) . implode(' ', $command);
+        $url = $address->url();
 
         if (($input['dry_run'] ?? false) === true) {
-            return ['ok' => true, 'dry_run' => true, 'command' => $shown, 'url' => $url, 'router' => $router, 'workers' => $workers];
+            return [
+                'ok' => true, 'dry_run' => true, 'command' => $shown, 'url' => $url,
+                'router' => $router, 'workers' => $workers, 'passkey_origins' => $passkeyOrigins,
+            ];
         }
 
         if (!\function_exists('pcntl_exec')) {
@@ -1519,6 +1487,9 @@ class AgentOperations implements CommandProvider
         unset($env[self::SERVE_WORKERS_ENV]);
         if ($workers > 1) {
             $env[self::SERVE_WORKERS_ENV] = (string) $workers;
+        }
+        if ($passkeyOrigins !== null) {
+            $env[PasskeyPlugin::SERVED_ORIGINS_ENV] = $passkeyOrigins;
         }
         // Only returns when the exec itself failed: from here on, this process IS the server.
         pcntl_exec(\PHP_BINARY, \array_slice($command, 1), $env);
