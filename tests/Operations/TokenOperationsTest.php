@@ -117,7 +117,8 @@ final class TokenOperationsTest extends TestCase
         self::assertTrue($r['ok']);
         self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $r['token'], 'the format it claims is the format it has');
         self::assertStringContainsString('not a JWT', (string) $r['format']);
-        self::assertStringContainsString('Authorization: Bearer', (string) $r['use']);
-        self::assertStringContainsString('MILPA_TOKEN', (string) $r['use']);
+        self::assertStringContainsString('Authorization: Bearer <token>` over HTTP', (string) $r['use']);
+        self::assertStringContainsString('MILPA_TOKEN in the terminal', (string) $r['use']);
+        self::assertStringContainsString('env.MILPA_TOKEN in .mcp.json for MCP clients', (string) $r['use']);
     }
 }

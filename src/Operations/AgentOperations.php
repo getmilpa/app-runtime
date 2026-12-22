@@ -26,6 +26,7 @@ use Milpa\AppRuntime\Agent\OfferedTools;
 use Milpa\AppRuntime\Agent\LegMemory;
 use Milpa\AppRuntime\Agent\LegWindow;
 use Milpa\AppRuntime\Agent\CandidateProjection;
+use Milpa\AppRuntime\Web\PasskeyPlugin;
 use Milpa\AppRuntime\Web\ScreenDrafts;
 use Milpa\AppRuntime\Web\ScreenStore;
 use Milpa\AppRuntime\Web\ServeAddress;
@@ -1457,12 +1458,17 @@ class AgentOperations implements CommandProvider
         }
         $router = is_file($root . '/public/router.php') ? 'public/router.php' : null;
         $command = $address->command($router);
-        // The command a person could paste: the variable in front when there is one to pass.
-        $shown = ($workers > 1 ? self::SERVE_WORKERS_ENV . '=' . $workers . ' ' : '') . implode(' ', $command);
+        $inherited = getenv(PasskeyPlugin::SERVED_ORIGINS_ENV);
+        $passkeyOrigins = $address->passkeyOrigins($inherited === false ? null : $inherited);
+        $shown = ($workers > 1 ? self::SERVE_WORKERS_ENV . '=' . $workers . ' ' : '')
+            . ServeAddress::originAssignment($passkeyOrigins) . implode(' ', $command);
         $url = $address->url();
 
         if (($input['dry_run'] ?? false) === true) {
-            return ['ok' => true, 'dry_run' => true, 'command' => $shown, 'url' => $url, 'router' => $router, 'workers' => $workers];
+            return [
+                'ok' => true, 'dry_run' => true, 'command' => $shown, 'url' => $url,
+                'router' => $router, 'workers' => $workers, 'passkey_origins' => $passkeyOrigins,
+            ];
         }
 
         if (!\function_exists('pcntl_exec')) {
@@ -1481,6 +1487,9 @@ class AgentOperations implements CommandProvider
         unset($env[self::SERVE_WORKERS_ENV]);
         if ($workers > 1) {
             $env[self::SERVE_WORKERS_ENV] = (string) $workers;
+        }
+        if ($passkeyOrigins !== null) {
+            $env[PasskeyPlugin::SERVED_ORIGINS_ENV] = $passkeyOrigins;
         }
         // Only returns when the exec itself failed: from here on, this process IS the server.
         pcntl_exec(\PHP_BINARY, \array_slice($command, 1), $env);

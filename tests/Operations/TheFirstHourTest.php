@@ -50,18 +50,22 @@ use Psr\Log\NullLogger;
 final class TheFirstHourTest extends TestCase
 {
     private string $root;
+    private string|false $priorOrigins;
 
     protected function setUp(): void
     {
         $this->root = sys_get_temp_dir() . '/milpa-ar-first-hour-' . bin2hex(random_bytes(4));
         mkdir($this->root . '/config', 0o775, true);
         $this->declareOperations(['AgentOperations', 'CapabilityOperations', 'FoundationOperations']);
-        // The runner's own environment must not choose the workers these tests assert.
+        // The runner's own environment must not choose the workers or origins these tests assert.
+        $this->priorOrigins = getenv(PasskeyPlugin::SERVED_ORIGINS_ENV);
+        putenv(PasskeyPlugin::SERVED_ORIGINS_ENV);
         putenv(AgentOperations::SERVE_WORKERS_ENV);
     }
 
     protected function tearDown(): void
     {
+        putenv(PasskeyPlugin::SERVED_ORIGINS_ENV . ($this->priorOrigins === false ? '' : '=' . $this->priorOrigins));
         putenv(AgentOperations::SERVE_WORKERS_ENV);
         exec('rm -rf ' . escapeshellarg($this->root));
     }
@@ -278,7 +282,7 @@ final class TheFirstHourTest extends TestCase
         $answer = $operations->serve(['dry_run' => true]);
         self::assertArrayHasKey('ok', $answer);
         self::assertTrue($answer['ok']);
-        self::assertSame('PHP_CLI_SERVER_WORKERS=8 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S 127.0.0.1:8000 -t public', $answer['command']);
+        self::assertSame('PHP_CLI_SERVER_WORKERS=8 MILPA_PASSKEY_ORIGINS=http://localhost:8000 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S 127.0.0.1:8000 -t public', $answer['command']);
         self::assertSame('http://localhost:8000/', $answer['url'], 'the address the passkey door will accept');
         self::assertNull($answer['router'], 'without a router the built-in server serves files only');
 
@@ -286,7 +290,7 @@ final class TheFirstHourTest extends TestCase
         file_put_contents($this->root . '/public/router.php', '<?php return false;');
         $answer = $operations->serve(['dry_run' => true, 'host' => '0.0.0.0', 'port' => 8730]);
         self::assertArrayHasKey('ok', $answer);
-        self::assertSame('PHP_CLI_SERVER_WORKERS=8 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S 0.0.0.0:8730 -t public public/router.php', $answer['command']);
+        self::assertSame('PHP_CLI_SERVER_WORKERS=8 MILPA_PASSKEY_ORIGINS=http://localhost:8730 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S 0.0.0.0:8730 -t public public/router.php', $answer['command']);
         self::assertSame('http://localhost:8730/', $answer['url'], 'bound everywhere, opened at the relying party');
         self::assertSame('public/router.php', $answer['router']);
     }
@@ -335,7 +339,7 @@ final class TheFirstHourTest extends TestCase
         $answer = $operations->serve(['dry_run' => true, 'host' => 'localhost', 'port' => '8730']);
         self::assertArrayHasKey('ok', $answer);
         self::assertTrue($answer['ok']);
-        self::assertSame('PHP_CLI_SERVER_WORKERS=8 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S localhost:8730 -t public', $answer['command']);
+        self::assertSame('PHP_CLI_SERVER_WORKERS=8 MILPA_PASSKEY_ORIGINS=http://localhost:8730 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S localhost:8730 -t public', $answer['command']);
         self::assertSame($operations->serve(['dry_run' => true, 'port' => -5]), $operations->serve(['dry_run' => true, 'port' => '-5']));
     }
 
@@ -352,13 +356,13 @@ final class TheFirstHourTest extends TestCase
 
         $answer = $operations->serve(['dry_run' => true, 'workers' => '3']);
         self::assertArrayHasKey('ok', $answer);
-        self::assertSame('PHP_CLI_SERVER_WORKERS=3 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S 127.0.0.1:8000 -t public', $answer['command']);
+        self::assertSame('PHP_CLI_SERVER_WORKERS=3 MILPA_PASSKEY_ORIGINS=http://localhost:8000 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S 127.0.0.1:8000 -t public', $answer['command']);
 
         // `workers: 1` is the bare server — the variable is NOT passed, because php -S would only warn about it.
         $answer = $operations->serve(['dry_run' => true, 'workers' => 1]);
         self::assertArrayHasKey('ok', $answer);
         self::assertSame(1, $answer['workers']);
-        self::assertSame(\PHP_BINARY . ' -d opcache.revalidate_freq=0 -S 127.0.0.1:8000 -t public', $answer['command']);
+        self::assertSame('MILPA_PASSKEY_ORIGINS=http://localhost:8000 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S 127.0.0.1:8000 -t public', $answer['command']);
 
         // An inherited, valid value is the caller's choice and wins over the default; the input wins over both.
         putenv('PHP_CLI_SERVER_WORKERS=4');
@@ -509,7 +513,7 @@ final class TheFirstHourTest extends TestCase
             $answer = $operations->serve(['dry_run' => true, 'host' => $host, 'port' => 8731]);
             self::assertArrayHasKey('ok', $answer);
             self::assertTrue($answer['ok'], $host);
-            self::assertSame('PHP_CLI_SERVER_WORKERS=8 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S [::1]:8731 -t public', $answer['command']);
+            self::assertSame('PHP_CLI_SERVER_WORKERS=8 MILPA_PASSKEY_ORIGINS=http://localhost:8731 ' . \PHP_BINARY . ' -d opcache.revalidate_freq=0 -S [::1]:8731 -t public', $answer['command']);
             self::assertSame('http://localhost:8731/', $answer['url']);
         }
         // POSITIVE CONTROLS: what is not an address and not a name is refused by name.
@@ -528,7 +532,8 @@ final class TheFirstHourTest extends TestCase
             self::markTestSkipped('needs pcntl: serve hands its process to the server with pcntl_exec');
         }
         mkdir($this->root . '/public');
-        file_put_contents($this->root . '/public/index.php', '<?php echo "first hour";');
+        putenv(PasskeyPlugin::SERVED_ORIGINS_ENV . '=http://localhost:7000');
+        file_put_contents($this->root . '/public/index.php', '<?php echo "first hour ", getenv("MILPA_PASSKEY_ORIGINS");');
         $port = $this->freePort();
         $script = $this->root . '/serve.php';
         file_put_contents($script, '<?php require ' . var_export(\dirname(__DIR__, 2) . '/vendor/autoload.php', true) . ";\n"
@@ -540,7 +545,7 @@ final class TheFirstHourTest extends TestCase
         self::assertIsResource($process);
         try {
             $body = $this->awaitAnswer($port);
-            self::assertSame('first hour', $body, 'the URL serve printed answers while it runs');
+            self::assertSame('first hour http://localhost:7000,http://localhost:' . $port, $body, 'the serving process sees both passkey origins');
 
             // THE MEASUREMENT: SIGTERM to the process coa started — the one the terminal, a supervisor or a
             // test harness would signal — and the port is free afterwards. With passthru it stayed taken.

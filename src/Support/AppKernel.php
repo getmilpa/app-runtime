@@ -48,12 +48,14 @@ use Psr\Log\NullLogger;
 final class AppKernel
 {
     /**
-     * Boots the application rooted at `$root` with `MachineOverlay`, `SecretOverlay`, and a shared
-     * `EventDispatcher` wired into both `Kernel` and `ToolRegistry`.
+     * Boot with a shared event dispatcher. A caller that needs app.debug before executing
+     * config/boot.php can pass the exact snapshot returned by config(), including an empty one.
+     *
+     * @param array<string, mixed>|null $config fully overlaid configuration, or null to read it here
      */
-    public static function boot(string $root, ?LoggerInterface $logger = null): Kernel
+    public static function boot(string $root, ?LoggerInterface $logger = null, #[\SensitiveParameter] ?array $config = null): Kernel
     {
-        return self::start($root, $logger, true);
+        return self::start($root, $logger, true, $config);
     }
 
     /**
@@ -86,10 +88,14 @@ final class AppKernel
         return $operation === null || ($read && $operation->mutating) ? null : [$kernel, $operation];
     }
 
-    private static function start(string $root, ?LoggerInterface $logger, bool $withPlugins): Kernel
+    /**
+     * Read the application settings, then machine overrides and finally secrets, without booting.
+     * The result may contain secrets. Keep it in process and pass it straight to boot().
+     *
+     * @return array<string, mixed>
+     */
+    public static function config(string $root): array
     {
-        /** @var array{container: DIContainerInterface, plugins: list<class-string>} $boot */
-        $boot = require $root . '/config/boot.php';
         $configFile = $root . '/config/app.php';
         $rawConfig = is_file($configFile) ? require $configFile : [];
         /** @var array<string, mixed> $config */
@@ -99,8 +105,22 @@ final class AppKernel
         // `config:set` and `provider:declare` (including `live.secret`) reach web requests just
         // as they reach terminal commands (greenhouse decisions/0267, 0650).
         $config = MachineOverlay::sobre($config, $root);
-        $config = SecretOverlay::sobre($config, $root);
 
+        return SecretOverlay::sobre($config, $root);
+    }
+
+    /** @return array{container: DIContainerInterface, plugins: list<class-string>} */
+    private static function bootDefinition(string $root): array
+    {
+        // Keep the declaration's local variables separate from the caller's configuration.
+        return require $root . '/config/boot.php';
+    }
+
+    /** @param array<string, mixed>|null $config */
+    private static function start(string $root, ?LoggerInterface $logger, bool $withPlugins, #[\SensitiveParameter] ?array $config = null): Kernel
+    {
+        $boot = self::bootDefinition($root);
+        $config ??= self::config($root);
         $container = $boot['container'];
         $resolvedLogger = $logger ?? self::logger($container);
         $dispatcher = new EventDispatcher($resolvedLogger);

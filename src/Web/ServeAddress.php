@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Web;
 
+use Milpa\Support\ShellArgument;
+
 /**
  * The address PHP binds and the URL a browser opens can have different hosts.
  *
@@ -95,8 +97,38 @@ final readonly class ServeAddress
     /** Open local binds at the relying-party host declared by the identity capability. */
     public function url(): string
     {
-        $local = \in_array($this->host, ['0.0.0.0', '127.0.0.1', '[::1]', '[::]'], true);
+        $host = $this->isLocal() ? 'localhost' : $this->host;
 
-        return 'http://' . ($local ? 'localhost' : $this->host) . ':' . $this->port . '/';
+        return 'http://' . $host . ':' . $this->port . '/';
+    }
+
+    /** Keep the serving process's exact origin order and append only the local URL we advertise. */
+    public function passkeyOrigins(?string $inherited): ?string
+    {
+        if (!$this->isLocal()) {
+            return $inherited;
+        }
+
+        // Same separators as PasskeyPlugin::servedOrigins(). Validation remains with the relying party.
+        $origins = preg_split('/[\s,]+/', $inherited ?? '', -1, \PREG_SPLIT_NO_EMPTY) ?: [];
+        $origins[] = rtrim($this->url(), '/');
+
+        return implode(',', array_unique($origins));
+    }
+
+    /** Render one pasteable assignment, quoting inherited values that contain shell syntax. */
+    public static function originAssignment(?string $origins): string
+    {
+        if ($origins === null) {
+            return '';
+        }
+        $value = preg_match('~\A[A-Za-z0-9.,:/_-]+\z~', $origins) ? $origins : ShellArgument::quote($origins);
+
+        return PasskeyPlugin::SERVED_ORIGINS_ENV . '=' . $value . ' ';
+    }
+
+    private function isLocal(): bool
+    {
+        return \in_array(strtolower($this->host), ['0.0.0.0', '127.0.0.1', '[::1]', '[::]', 'localhost'], true);
     }
 }

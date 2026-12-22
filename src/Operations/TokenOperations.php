@@ -231,7 +231,7 @@ final readonly class TokenOperations implements CommandProvider
             // «Bearer token» called it a JWT and went looking for claims to decode. There are none: 64 hex
             // characters of random bytes, whose actor and scopes live in this house's store, under its hash.
             'format' => 'opaque: 64 hex characters of random bytes — not a JWT, nothing to decode; its actor and scopes live in this house',
-            'use' => 'send it as `Authorization: Bearer <token>` over HTTP, or as MILPA_TOKEN in the terminal',
+            'use' => 'Use `Authorization: Bearer <token>` over HTTP, set MILPA_TOKEN in the terminal, or set env.MILPA_TOKEN in .mcp.json for MCP clients.',
             'warning' => 'store it now: only its hash is kept, and it cannot be shown again',
         ];
     }
