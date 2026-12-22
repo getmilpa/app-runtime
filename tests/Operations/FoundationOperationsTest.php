@@ -79,6 +79,23 @@ final class FoundationOperationsTest extends TestCase
         self::assertNotContains('http', $ops['foundation:found']->surfaces);
     }
 
+    /** The rite's schema names the closed authority vocabulary the writer and reader share. */
+    public function testFoundSchemaDeclaresTheClosedHumanAuthorityVocabulary(): void
+    {
+        $ops = [];
+        foreach ((new FoundationOperations())->operations() as $op) {
+            $ops[$op->name] = $op;
+        }
+
+        $authorities = $ops['foundation:found']->inputSchema['properties']['authorities'];
+
+        self::assertSame('object', $authorities['type']);
+        self::assertSame(['human'], $authorities['properties']['product']['enum']);
+        self::assertSame(['human'], $authorities['properties']['destructive_changes']['enum']);
+        self::assertSame(['human'], $authorities['additionalProperties']['enum']);
+        self::assertStringContainsString('human', (string) $authorities['description']);
+    }
+
     /** An unfounded app does not answer emptiness — it teaches the rite. */
     public function testAnUnfoundedAppTeachesTheRite(): void
     {

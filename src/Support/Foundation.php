@@ -71,6 +71,23 @@ final class Foundation
             return ['verdict' => 'invalid', 'reason' => 'foundation_json_invalid', 'foundation' => null];
         }
 
+        return self::adjudicateDocument($doc);
+    }
+
+    /**
+     * Adjudicates a decoded foundation document with the same rules {@see verdict} applies.
+     *
+     * Pure: it reads the array and writes nothing. `found()` uses it so the rite can never persist
+     * or dry-run-approve a document the reader would classify as anything other than `founded`.
+     * `objective` and `boundaries` stay outside this judgment (Battery 8): identity plus the two
+     * required authorities is the whole of a founded constitution.
+     *
+     * @param array<string, mixed> $doc
+     *
+     * @return array{verdict: string, reason: string, foundation: null|array<string, mixed>}
+     */
+    private static function adjudicateDocument(array $doc): array
+    {
         $schema = $doc['schema'] ?? null;
         if (!\is_string($schema) || '' === $schema) {
             // Not even claiming the contract is malformed, not mysterious.
@@ -188,7 +205,13 @@ final class Foundation
         ));
 
         // Authorities the caller does not declare default to the HUMAN. An agent founding an app
-        // must not be able to grant itself authority by omission.
+        // must not be able to grant itself authority by omission. A supplied value that the reader
+        // would refuse must never be defaulted over, written, or dry-run-approved: that would brick
+        // the house as `invalid` and refuse every later founding.
+        $authorityRefusal = self::refuseUnrecognizedAuthorities($input);
+        if (null !== $authorityRefusal) {
+            return $authorityRefusal;
+        }
         $authorities = \is_array($input['authorities'] ?? null) ? $input['authorities'] : [];
         $authorities += ['product' => 'human', 'destructive_changes' => 'human'];
 
@@ -200,6 +223,17 @@ final class Foundation
             'authorities' => $authorities,
             'founded_at' => gmdate('Y-m-d\TH:i:s\Z'),
         ];
+
+        $adjudicated = self::adjudicateDocument($foundation);
+        if ('founded' !== $adjudicated['verdict']) {
+            return [
+                'ok' => false,
+                'error' => 'the foundation this rite would write is not a founded constitution ('
+                    . $adjudicated['reason'] . '). Nothing was written.',
+                'field' => 'authorities',
+                'reason' => $adjudicated['reason'],
+            ];
+        }
 
         $actaFile = self::actaPath($root);
         $number = substr(basename($actaFile), 0, 4);
@@ -279,6 +313,59 @@ final class Foundation
             $detail = error_get_last()['message'] ?? null;
 
             return 'could not write ' . $path . (\is_string($detail) && $detail !== '' ? ': ' . $detail : '');
+        }
+
+        return null;
+    }
+
+    /**
+     * Refuses a supplied `authorities` value the reader could not adjudicate as `founded`.
+     *
+     * Omitted and `null` are absence: the rite defaults the required roles to `human`. Anything
+     * else is inspected before those defaults, so a localized or non-string form cannot be written.
+     *
+     * @param array<string, mixed> $input
+     *
+     * @return null|array<string, mixed> a fail-closed refusal, or null when the rite may continue
+     */
+    private static function refuseUnrecognizedAuthorities(array $input): ?array
+    {
+        if (!\array_key_exists('authorities', $input) || null === $input['authorities']) {
+            return null;
+        }
+
+        $allowed = implode(', ', self::AUTHORITY_FORMS);
+        if (!\is_array($input['authorities'])) {
+            return [
+                'ok' => false,
+                'error' => 'authorities must be an object mapping roles to "' . $allowed
+                    . '" (v1 closed vocabulary). Nothing was written.',
+                'field' => 'authorities',
+                'reason' => 'foundation_authority_invalid',
+            ];
+        }
+
+        foreach ($input['authorities'] as $role => $form) {
+            if (!\is_string($role) || '' === trim($role)) {
+                return [
+                    'ok' => false,
+                    'error' => 'each authorities role must be a non-empty string, and each value must be "'
+                        . $allowed . '" (v1 closed vocabulary). Nothing was written.',
+                    'field' => 'authorities',
+                    'reason' => 'foundation_authority_invalid',
+                ];
+            }
+            if (!\is_string($form) || !\in_array($form, self::AUTHORITY_FORMS, true)) {
+                $given = \is_string($form) ? '«' . $form . '»' : 'a non-string value';
+
+                return [
+                    'ok' => false,
+                    'error' => 'authorities values must be "' . $allowed
+                        . '" (v1 closed vocabulary); ' . $given . ' is not recognized. Nothing was written.',
+                    'field' => 'authorities',
+                    'reason' => 'foundation_authority_unrecognized',
+                ];
+            }
         }
 
         return null;
