@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.248.2](https://github.com/getmilpa/app-runtime/compare/v0.248.1...v0.248.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **agent:** keep unfinished goals and capability debts open ([#969](https://github.com/getmilpa/app-runtime/issues/969)) ([51b7449](https://github.com/getmilpa/app-runtime/commit/51b7449693eceda3519068a81d2ab01cc9d51d11))
+
 ## [0.248.1](https://github.com/getmilpa/app-runtime/compare/v0.248.0...v0.248.1) (2026-12-22)
 
 
