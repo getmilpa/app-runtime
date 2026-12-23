@@ -139,9 +139,6 @@ use Milpa\EventStore\Event;
  */
 final class HouseObservedClosure
 {
-    /** What `make` scaffolds with routes of its own: the house can see these answer before anyone wrote the work. */
-    private const ROUTED = ['controller', 'crud', 'resource'];
-
     /**
      * Derive whether the house observed itself serving after the last change that landed in it.
      *
@@ -160,27 +157,17 @@ final class HouseObservedClosure
         $counts = $named ?? static fn (string $subject): bool => true;
         // The last observation of a subject the goal does not name: said in the reason, never counted.
         $unnamed = null;
-        $lastChange = null;
         $landed = [];
         $observation = null;
         // route => [seq, status] of the last time the house answered it, and whether that was «served».
         $routes = [];
         $unobservable = null;
-        // workspace => the writers that ran in that trial, so a promotion knows who wrote what it landed.
-        $trials = [];
-        // route => the scaffold `make controller` landed for it: its file, whether nothing else has written that file
-        // since, and the body the house first saw it answer while it stood (decisions/0554).
-        $scaffolds = [];
+        $scaffolds = new ObservedScaffolds();
         // The last observation of a named route answered by its scaffold: said in the reason, never counted.
         $scaffolded = null;
         // route => why the last page the house saw there does not list what its screen had to, or null when it does
         // or the house did not judge it (decisions/0576).
         $unlisted = [];
-        // sha256 => true for every body the house learned as a scaffold's: those bytes are a scaffold's on any route
-        // (decisions/0556).
-        $bodies = [];
-        // file => whether the scaffold `make what=operation` landed there still stands (decisions/0595 §3).
-        $unfilled = [];
         // WORK IN THE DOMAIN IS NOT A CHANGE OF WHAT THE HOUSE DECLARES (greenhouse decisions/0599, question 3). A call
         // the house ran as work changes the state a verb keeps: data, not code. It does not make the observation of a
         // capability stale — and it does make that of a page, which lists that data.
@@ -216,7 +203,7 @@ final class HouseObservedClosure
             $payload = $event->payload;
             $result = json_decode(\is_string($payload['result'] ?? null) ? $payload['result'] : '', true);
             $readable = \is_array($result);
-            $result = \is_array($result) ? $result : [];
+            $result = $readable ? $result : [];
             if (($payload['ok'] ?? true) !== true || ($result['ok'] ?? true) === false) {
                 continue;
             }
@@ -230,19 +217,12 @@ final class HouseObservedClosure
                 $lastWork = $event->seq;
             } elseif (($payload['mutating'] ?? false) === true && ($payload['awaitingConfirmation'] ?? null) !== true
                 && $environment !== 'trial' && !$rehearsed && self::lasts($payload, $readable ? $result : null, $lasting)) {
-                $lastChange = $event->seq;
                 $landed[] = $event->seq;
                 // WHAT THE HOUSE RAN, IT RAN ON THE HOUSE AS IT WAS (greenhouse decisions/0605). A repair — or a break —
                 // can land outside what the capability declares: a shared class, its entity, a service. So any change
                 // takes the receipt back, and the capability is again what its last declaration said.
                 $exercises = [];
-                $writers = self::writersOf($payload, $result, $evidence, $trials);
-                $scaffolds = self::afterLanding($scaffolds, $writers);
-                $unfilled = self::operationScaffoldsAfter($unfilled, $writers);
-                $generated = self::generatedBy($writers);
-            }
-            if ($rehearsed && \is_string($result['workspace'] ?? null)) {
-                $trials[$result['workspace']][] = self::writer($payload, $result);
+                $generated = $scaffolds->land($payload, $result, $evidence);
             }
             if (($evidence['predicate'] ?? null) === 'served' && $environment === 'house'
                 && ($evidence['invalidates'] ?? false) !== true && \is_string($evidence['subject'] ?? null)) {
@@ -259,100 +239,72 @@ final class HouseObservedClosure
                 }
             }
             if ($rehearsed) {
+                $scaffolds->rehearse($payload, $result);
                 continue;
             }
-            if (\is_string($result['observation_error'] ?? null)) {
-                $unobservable = ['seq' => $event->seq, 'error' => $result['observation_error']];
-            } elseif (\is_array($result['observed'] ?? null)) {
-                $unobservable = null;
-            }
+            $unobservable = match (true) {
+                \is_string($result['observation_error'] ?? null) => ['seq' => $event->seq, 'error' => $result['observation_error']],
+                \is_array($result['observed'] ?? null) => null,
+                default => $unobservable,
+            };
             $served = null;
-            // The plugin whose routes this very change generated, when all it landed was `make`'s routed scaffolds.
-            $born = $generated;
-            foreach (\is_array($result['observed'] ?? null) ? $result['observed'] : [] as $entry) {
-                if (!\is_array($entry) || !\is_string($entry['subject'] ?? null)
-                    || (\is_array($entry['environment'] ?? null) ? ($entry['environment']['kind'] ?? null) : null) !== 'house') {
-                    continue;
-                }
+            foreach (self::houseEntries($result['observed'] ?? null) as $entry) {
+                $subject = $entry['subject'];
                 $status = \is_int($entry['status'] ?? null) ? $entry['status'] : null;
                 $isServed = ($entry['predicate'] ?? null) === 'served' && $status === 200;
-                $key = trim($entry['subject'], '/');
-                if ($isServed && $born !== null && ! isset($routes[$entry['subject']]) && ! isset($scaffolds[$key])) {
-                    $scaffolds[$key] = ['file' => null, 'plugin' => $born['plugin'], 'standing' => true, 'body' => null];
-                }
-                $routes[$entry['subject']] = ['seq' => $event->seq, 'status' => $status, 'served' => $isServed,
-                    'everServed' => $isServed || ($routes[$entry['subject']]['everServed'] ?? false)];
-                if ($isServed && isset($scaffolds[$key])) {
-                    $sha = \is_string($entry['sha256'] ?? null) ? $entry['sha256'] : null;
-                    if ($scaffolds[$key]['standing'] && $scaffolds[$key]['body'] === null) {
-                        $scaffolds[$key]['body'] = $sha;
-                        if ($sha !== null) {
-                            $bodies[$sha] = true;
-                        }
-                    }
-                    if (($sha !== null && $sha === $scaffolds[$key]['body']) || ($sha === null && $scaffolds[$key]['standing'])) {
-                        if ($counts($entry['subject'])) {
-                            $scaffolded = ['subject' => $entry['subject'], 'seq' => $event->seq, 'whose' => 'its'];
-                        } else {
-                            $unnamed = ['subject' => $entry['subject'], 'seq' => $event->seq];
-                        }
-                        continue;
-                    }
-                }
-                // The bytes of a scaffold on a route that scaffold was not born on: still what `make` generated.
-                if ($isServed && \is_string($entry['sha256'] ?? null) && isset($bodies[$entry['sha256']])) {
-                    if ($counts($entry['subject'])) {
-                        $scaffolded = ['subject' => $entry['subject'], 'seq' => $event->seq, 'whose' => 'a'];
-                    } else {
-                        $unnamed = ['subject' => $entry['subject'], 'seq' => $event->seq];
-                    }
+                $prior = $routes[$subject] ?? null;
+                $routes[$subject] = ['seq' => $event->seq, 'status' => $status, 'served' => $isServed,
+                    'everServed' => $isServed || ($prior['everServed'] ?? false)];
+                if (!$isServed) {
                     continue;
                 }
-                // A PAGE THAT DOES NOT LIST IS NOT THE WORK (greenhouse decisions/0576). The receipt of a mounted screen
-                // says what it listed against what it had to; one with nothing to read, part of what is public, or what
-                // is not public, does not count — and the last thing the house saw of that route decides.
-                $content = \is_array($entry['content'] ?? null) ? $entry['content'] : null;
-                if ($isServed && $counts($entry['subject'])) {
-                    $unlisted[$entry['subject']] = $content === null ? null : self::doesNotList($content, $entry['subject'], $event->seq);
-                }
-                if ($isServed && ! $counts($entry['subject'])) {
-                    $unnamed = ['subject' => $entry['subject'], 'seq' => $event->seq];
+                // Learn the bytes even when the route is unnamed. A copy on a named route is still a scaffold.
+                $whose = $scaffolds->body($subject, \is_string($entry['sha256'] ?? null) ? $entry['sha256'] : null, $prior === null ? $generated : null);
+                $receipt = ['subject' => $subject, 'seq' => $event->seq];
+                if (!$counts($subject)) {
+                    $unnamed = $receipt;
+                } elseif ($whose !== null) {
+                    $scaffolded = $receipt + ['whose' => $whose];
                 } else {
-                    // WHAT THE HOUSE DID WITH THE PAGE IT CLOSES ON (greenhouse decisions/0579 §3–4): it read it
-                    // (`content`, decisions/0576); it is a page and it did not («unjudged» — the closure stands, and
-                    // the verdict says so); or what answered is no page, and nothing is said.
+                    // A mounted screen must list precisely the public rows it declares (0576).
+                    // A visual receipt without a reading stays explicitly unjudged (0579).
+                    $content = \is_array($entry['content'] ?? null) ? $entry['content'] : null;
                     $surface = \is_array($entry['surface'] ?? null) ? $entry['surface'] : null;
-                    $read = match (true) {
+                    $unlisted[$subject] = $content === null ? null : self::doesNotList($content, $subject, $event->seq);
+                    $served ??= $receipt + match (true) {
                         $content !== null => ['content' => $content],
                         ($surface['kind'] ?? null) === 'visual' => ['content' => 'unjudged'],
                         default => [],
-                    };
-                    $served ??= $isServed ? ['subject' => $entry['subject'], 'seq' => $event->seq] + $read + ($surface === null ? [] : ['surface' => $surface]) : null;
+                    } + ($surface === null ? [] : ['surface' => $surface]);
                 }
             }
             // WHAT A BUILT CAPABILITY DECLARES (greenhouse decisions/0595). The last thing the house saw of each one
             // decides; one the goal names counts when it is whole, and is said — and stops the closure — when it is not.
             $declared = null;
-            foreach (\is_array($result['capabilities'] ?? null) ? $result['capabilities'] : [] as $entry) {
-                if (!\is_array($entry) || ($entry['predicate'] ?? null) !== 'declared' || !\is_string($entry['subject'] ?? null)
-                    || (\is_array($entry['environment'] ?? null) ? ($entry['environment']['kind'] ?? null) : null) !== 'house') {
+            foreach (self::houseEntries($result['capabilities'] ?? null) as $entry) {
+                if (($entry['predicate'] ?? null) !== 'declared') {
                     continue;
                 }
-                // A goal that writes a route is closed by that route alone (decisions/0555): a capability never is one.
-                if ($written !== [] || ! $counts($entry['subject'])) {
+                // The current goal selects positive evidence. A landed declaration and its
+                // exercise history survive goal changes, even when only a route can close (0555).
+                $eligible = $written === [] && $counts($entry['subject']);
+                if (!$eligible) {
                     $unnamed = ['subject' => $entry['subject'], 'seq' => $event->seq, 'declared' => true];
-                    continue;
                 }
-                $why = self::notWhole($entry, $unfilled, $event->seq);
-                $unlisted['capability:' . $entry['subject']] = $why;
-                // Seen again with nothing landed since — a promotion that wrote nothing — it is the house that was run:
-                // the receipt stands. Seen no longer whole, there is nothing it speaks of.
-                unset($whole[$entry['subject']]);
+                // Remember every whole declaration so a recorded exercise can be matched
+                // by subject and sequence after a goal change. A registry sweep on its own
+                // does not make a foreign plugin's incomplete declaration our work.
+                $why = $scaffolds->notWhole($entry, $event->seq);
+                if ($eligible || $scaffolds->touched($entry['subject']) || isset($threwLast[$entry['subject']])) {
+                    $unlisted['capability:' . $entry['subject']] = $why;
+                }
                 if ($why !== null) {
-                    unset($exercises[$entry['subject']]);
-                }
-                if ($why === null) {
+                    unset($whole[$entry['subject']], $exercises[$entry['subject']]);
+                } else {
                     $whole[$entry['subject']] = $event->seq;
+                    if (!$eligible) {
+                        continue;
+                    }
                     $declared = ['subject' => $entry['subject'], 'seq' => $event->seq,
                         'capability' => ['operations' => \count(\is_array($entry['operations'] ?? null) ? $entry['operations'] : []), 'exercised' => 'unjudged']];
                 }
@@ -381,6 +333,7 @@ final class HouseObservedClosure
         // it threw on the house as it is — that is said above — nor while the capability is not whole, which is said
         // too and leaves nothing to run. Otherwise it is owed: a change took the receipt back, or the house tried
         // again after it and could not run it.
+        $lastChange = $landed[array_key_last($landed)] ?? null;
         $owed = [];
         foreach ($threwLast as $subject => $last) {
             $now = $exercises[$subject] ?? null;
@@ -415,51 +368,68 @@ final class HouseObservedClosure
             }
         }
 
-        if ($unobservable !== null) {
-            $reason = "the house could not be observed after the change at seq {$unobservable['seq']}: {$unobservable['error']}";
-        } elseif ($failing !== []) {
-            $reason = implode('; ', $failing);
-        } elseif (array_filter($unlisted) !== []) {
-            $reason = implode('; ', array_filter($unlisted));
-        } elseif ($observation === null && ($scaffolded !== null || $unnamed !== null)) {
-            // Report stale routes first, then named scaffolds, then what the house actually saw.
-            $reason = match (true) {
-                $stale !== [] => implode('; ', $stale),
-                $scaffolded !== null => "the house observed «{$scaffolded['subject']}» serving the body of {$scaffolded['whose']} scaffold (seq {$scaffolded['seq']}):"
-                    . ' what «make» generated is not the work',
-                $written !== [] => "the house observed «{$unnamed['subject']}» " . (isset($unnamed['declared']) ? 'declared' : 'served')
-                    . (isset($unnamed['at']) ? " at «{$unnamed['at']}»" : '')
-                    . " (seq {$unnamed['seq']}), and the goal writes «"
-                    . implode('», «', $written) . '»: only a route the goal writes closes it',
-                default => "the house observed «{$unnamed['subject']}» " . (isset($unnamed['declared']) ? 'declared' : 'served')
-                    . " (seq {$unnamed['seq']}), a subject the goal does not name",
-            };
-        } elseif ($observation === null) {
-            $reason = 'nothing observed served in the house';
-        } elseif ($stale !== []) {
-            $reason = implode('; ', $stale);
-        } elseif ($lastChange !== null && $lastChange > $observation['seq']) {
-            $reason = "the house changed at seq {$lastChange} after its last observation (seq {$observation['seq']})";
-        } elseif ($lastWork !== null && $lastWork > $observation['seq'] && ! isset($observation['capability'])) {
-            $reason = "the state of the house changed at seq {$lastWork} after it observed «{$observation['subject']}» (seq {$observation['seq']})";
-        } elseif (! isset($routes[$observation['subject']]) && ! isset($observation['capability'])
-            && ($facts->evidenceByPredicate('served', $observation['subject'])['evidence']['fresh'] ?? false) !== true) {
-            $reason = "the house observation of «{$observation['subject']}» went stale";
-        } else {
-            $reason = self::newRequestAfter($stream, $observation['seq']);
-        }
+        $findings = array_values(array_filter($unlisted));
+        $reason = match (true) {
+            $unobservable !== null => "the house could not be observed after the change at seq {$unobservable['seq']}: {$unobservable['error']}",
+            $failing !== [] => implode('; ', $failing),
+            $findings !== [] => implode('; ', $findings),
+            $observation === null && $scaffolded === null && $unnamed === null => 'nothing observed served in the house',
+            $stale !== [] => implode('; ', $stale),
+            $observation === null => self::excluded($scaffolded, $unnamed, $written),
+            $lastChange !== null && $lastChange > $observation['seq'] => "the house changed at seq {$lastChange} after its last observation (seq {$observation['seq']})",
+            $lastWork !== null && $lastWork > $observation['seq'] && !isset($observation['capability']) =>
+                "the state of the house changed at seq {$lastWork} after it observed «{$observation['subject']}» (seq {$observation['seq']})",
+            !isset($routes[$observation['subject']]) && !isset($observation['capability'])
+                && ($facts->evidenceByPredicate('served', $observation['subject'])['evidence']['fresh'] ?? false) !== true =>
+                "the house observation of «{$observation['subject']}» went stale",
+            default => self::newRequestAfter($stream, $observation['seq']),
+        };
 
         return ['derived' => $reason === null, 'reason' => $reason, 'observation' => $observation, 'lastChangeSeq' => $lastChange, 'landed' => $landed,
-            'unlisted' => array_values(array_filter($unlisted)),
+            'unlisted' => $findings,
             // The files where `make what=operation` landed a scaffold that no later change that landed has written,
             // in the order they landed: what a leg is told stands half done ({@see WhatStandsHalfDone}).
-            'standing' => array_keys(array_filter($unfilled)),
+            'standing' => $scaffolds->standing(),
             // Each operation the house ran and that threw, of what it ran on the house as it is now: nothing has
             // landed since (decisions/0605).
             'threw' => $threw,
             // Each capability the house last saw throw and has not seen run since: the declaration to run, and why
             // it holds the closure. `derived` does not know of it — it is applied to every form by the verdict.
             'owed' => $owed];
+    }
+
+    /**
+     * Only observations of a named subject in the actual house belong in this fold.
+     *
+     * @return array<array{subject: string, ...}>
+     */
+    private static function houseEntries(mixed $entries): array
+    {
+        return array_filter(\is_array($entries) ? $entries : [], static fn ($entry): bool =>
+            \is_array($entry) && \is_string($entry['subject'] ?? null) && ($entry['environment']['kind'] ?? null) === 'house');
+    }
+
+    /**
+     * Explain why a scaffold or an observation outside the ask cannot close a session.
+     *
+     * @param array{subject: string, seq: int, whose: string}|null               $scaffolded
+     * @param array{subject: string, seq: int, declared?: bool, at?: mixed}|null $unnamed
+     * @param list<string>                                                       $written
+     */
+    private static function excluded(?array $scaffolded, ?array $unnamed, array $written): string
+    {
+        if ($scaffolded !== null) {
+            return "the house observed «{$scaffolded['subject']}» serving the body of {$scaffolded['whose']} scaffold (seq {$scaffolded['seq']}):"
+                . ' what «make» generated is not the work';
+        }
+        \assert($unnamed !== null);
+        $verb = isset($unnamed['declared']) ? 'declared' : 'served';
+
+        return "the house observed «{$unnamed['subject']}» {$verb}"
+            . ($written !== [] && isset($unnamed['at']) ? " at «{$unnamed['at']}»" : '')
+            . " (seq {$unnamed['seq']}), "
+            . ($written === [] ? 'a subject the goal does not name'
+                : 'and the goal writes «' . implode('», «', $written) . '»: only a route the goal writes closes it');
     }
 
     /**
@@ -474,13 +444,10 @@ final class HouseObservedClosure
         foreach ($stream as $index => $event) {
             $prior = $prior || self::closedWork($event);
             $text = self::userTurn($event, $stream[$index - 1] ?? null);
-            if ($text === null) {
-                continue;
-            }
-            if ($prior && $event->seq > $observed && !ClosedSessionDoor::isContinuation($text)) {
+            if ($prior && $text !== null && $event->seq > $observed && !ClosedSessionDoor::isContinuation($text)) {
                 return "the user asked for new work at seq {$event->seq} after the house observation at seq {$observed}";
             }
-            $prior = true;
+            $prior = $prior || $text !== null;
         }
 
         return null;
@@ -538,69 +505,6 @@ final class HouseObservedClosure
     }
 
     /**
-     * Why a capability the house saw declared is not whole, or null when it is (decisions/0595 §2): at least one
-     * operation, none still the scaffold `make` landed, every one saying what it does, every one that mutates saying
-     * the scope it spends. What an entry does not say is not assumed: an operation with no `effects` or no `scoped` in
-     * its receipt is not whole.
-     *
-     * @param array<string, mixed> $entry    one `capabilities` entry of a promotion's receipt
-     * @param array<string, bool>  $unfilled file => whether the scaffold `make what=operation` landed there stands
-     */
-    private static function notWhole(array $entry, array $unfilled, int $seq): ?string
-    {
-        $operations = array_values(array_filter(\is_array($entry['operations'] ?? null) ? $entry['operations'] : [], 'is_array'));
-        $saw = "the house observed «{$entry['subject']}» declaring ";
-        if ($operations === []) {
-            return "{$saw}no operation (seq {$seq})";
-        }
-        $names = static fn (array $some): string => implode(', ', array_map(static fn (array $one): string => \is_string($one['name'] ?? null) ? $one['name'] : '?', $some));
-        $of = \count($operations) . ' operation' . (\count($operations) === 1 ? '' : 's');
-        $scaffolds = array_values(array_filter($operations, static fn (array $one): bool => \is_string($one['file'] ?? null) && ($unfilled[$one['file']] ?? false)));
-        $silent = array_values(array_filter($operations, static fn (array $one): bool => ($one['effects'] ?? null) !== true));
-        $open = array_values(array_filter($operations, static fn (array $one): bool => ($one['scoped'] ?? null) !== true));
-
-        return match (true) {
-            $scaffolds !== [] => "{$saw}{$of}, " . \count($scaffolds) . " of them still the scaffold «make» landed (seq {$seq}): " . $names($scaffolds)
-                . ' — fill ' . (\count($scaffolds) === 1 ? 'it' : 'them') . ' with implement',
-            $silent !== [] => "{$saw}{$of}, " . \count($silent) . " of them declaring no effects (seq {$seq}): " . $names($silent),
-            $open !== [] => "{$saw}{$of}, " . \count($open) . " of them mutating with no scope (seq {$seq}): " . $names($open),
-            default => null,
-        };
-    }
-
-    /**
-     * The operation scaffolds standing after a change landed (greenhouse decisions/0595 §3): `make what=operation`
-     * stands one at the file it wrote for its class, and any other writer that lands that file takes it down — the
-     * rule of a routed scaffold ({@see afterLanding()}), for a file. Another `make` never takes one down.
-     *
-     * @param array<string, bool>                                                         $unfilled
-     * @param list<array{tool: ?string, arguments: array<mixed>, changed: ?list<string>}> $writers
-     *
-     * @return array<string, bool>
-     */
-    private static function operationScaffoldsAfter(array $unfilled, array $writers): array
-    {
-        foreach ($writers as $writer) {
-            if ($writer['tool'] === 'make') {
-                $name = \is_string($writer['arguments']['name'] ?? null) ? $writer['arguments']['name'] : '';
-                foreach (($writer['arguments']['what'] ?? null) === 'operation' && $name !== '' ? $writer['changed'] ?? [] : [] as $path) {
-                    if (str_ends_with($path, "/{$name}.php")) {
-                        $unfilled[$path] = true;
-                    }
-                }
-                continue;
-            }
-            foreach ($writer['changed'] ?? [] as $path) {
-                if (isset($unfilled[$path])) {
-                    $unfilled[$path] = false;
-                }
-            }
-        }
-
-        return $unfilled;
-    }
-
-    /**
      * Whether the call's own declaration says it lasts — true when there is no classifier or it does not know the tool,
      * and true whatever it declares when its result says it wrote into the house, or could not tell — or when the
      * recorded result cannot be read whole, so its witness cannot be either.
@@ -611,135 +515,10 @@ final class HouseObservedClosure
      */
     public static function lasts(array $payload, ?array $result, ?\Closure $lasting): bool
     {
-        if ($lasting === null || ! \is_string($payload['tool'] ?? null) || $result === null) {
-            return true;
-        }
-        if (\array_key_exists('house_writes', $result) && $result['house_writes'] !== []) {
-            return true;
-        }
-
-        return $lasting($payload['tool'], \is_array($payload['arguments'] ?? null) ? $payload['arguments'] : []) ?? true;
-    }
-
-    /**
-     * One writer as the stream recorded it: the tool, its arguments, and the house-relative paths it changed (null when
-     * its result does not say).
-     *
-     * @param array<string, mixed> $payload
-     * @param array<mixed>         $result
-     *
-     * @return array{tool: ?string, arguments: array<mixed>, changed: ?list<string>}
-     */
-    private static function writer(array $payload, array $result): array
-    {
-        return [
-            'tool' => \is_string($payload['tool'] ?? null) ? $payload['tool'] : null,
-            'arguments' => \is_array($payload['arguments'] ?? null) ? $payload['arguments'] : [],
-            'changed' => \is_array($result['changed'] ?? null) ? array_map('strval', array_keys($result['changed'])) : null,
-        ];
-    }
-
-    /**
-     * Who wrote what a change landed: for a promotion, the writers that ran in its trial (or, when the stream does not
-     * hold them, an unknown writer of every promoted path); for any other change, the call itself.
-     *
-     * @param array<string, mixed>                                                                       $payload
-     * @param array<mixed>                                                                               $result
-     * @param array<mixed>                                                                               $evidence
-     * @param array<string, list<array{tool: ?string, arguments: array<mixed>, changed: ?list<string>}>> $trials
-     *
-     * @return list<array{tool: ?string, arguments: array<mixed>, changed: ?list<string>}>
-     */
-    private static function writersOf(array $payload, array $result, array $evidence, array $trials): array
-    {
-        $from = \is_array($evidence['from'] ?? null) ? ($evidence['from']['workspace'] ?? null) : null;
-        if (($evidence['predicate'] ?? null) !== 'promoted' || ! \is_string($from)) {
-            return [self::writer($payload, $result)];
-        }
-        $promoted = \is_array($result['promoted'] ?? null) ? array_values(array_filter($result['promoted'], 'is_string')) : null;
-
-        return $trials[$from] ?? [['tool' => null, 'arguments' => [], 'changed' => $promoted]];
-    }
-
-    /**
-     * The scaffolds standing after a change landed (greenhouse decisions/0554): `make controller` stands a scaffold for
-     * its route, and any other writer of that scaffold's file — or, when either side does not say which files, of its
-     * plugin — takes it down. Another `make` never does: a scaffold is not the work.
-     *
-     * @param array<string, array{file: ?string, plugin: ?string, standing: bool, body: ?string}> $scaffolds
-     * @param list<array{tool: ?string, arguments: array<mixed>, changed: ?list<string>}>         $writers
-     *
-     * @return array<string, array{file: ?string, plugin: ?string, standing: bool, body: ?string}>
-     */
-    private static function afterLanding(array $scaffolds, array $writers): array
-    {
-        foreach ($writers as $writer) {
-            $arguments = $writer['arguments'];
-            $plugin = \is_string($arguments['plugin'] ?? null) ? $arguments['plugin'] : null;
-            if ($writer['tool'] === 'make') {
-                $route = self::scaffoldedRoute($arguments);
-                if ($route !== null) {
-                    $name = \is_string($arguments['name'] ?? null) ? $arguments['name'] : '';
-                    $file = null;
-                    foreach ($writer['changed'] ?? [] as $path) {
-                        $file ??= $name !== '' && str_ends_with($path, "/{$name}.php") ? $path : null;
-                    }
-                    $scaffolds[$route] = ['file' => $file, 'plugin' => $plugin, 'standing' => true, 'body' => null];
-                }
-                continue;
-            }
-            foreach ($scaffolds as $route => $scaffold) {
-                $touched = $scaffold['file'] !== null && $writer['changed'] !== null
-                    ? \in_array($scaffold['file'], $writer['changed'], true)
-                    : $plugin !== null && $plugin === $scaffold['plugin'];
-                if ($touched) {
-                    $scaffolds[$route]['standing'] = false;
-                }
-            }
-        }
-
-        return $scaffolds;
-    }
-
-    /**
-     * What a change generated when every writer it landed was `make` scaffolding something routed (a controller, a crud,
-     * a resource): the plugin those scaffolds belong to. Null when anything else was written with them — then the routes
-     * the house sees for the first time are not known to be a scaffold's.
-     *
-     * @param list<array{tool: ?string, arguments: array<mixed>, changed: ?list<string>}> $writers
-     *
-     * @return array{plugin: ?string}|null
-     */
-    private static function generatedBy(array $writers): ?array
-    {
-        $plugin = null;
-        foreach ($writers as $writer) {
-            if ($writer['tool'] !== 'make' || ! \in_array($writer['arguments']['what'] ?? null, self::ROUTED, true)) {
-                return null;
-            }
-            $plugin = \is_string($writer['arguments']['plugin'] ?? null) ? $writer['arguments']['plugin'] : $plugin;
-        }
-
-        return $writers === [] ? null : ['plugin' => $plugin];
-    }
-
-    /**
-     * The route a `make controller` call scaffolds, as milpa/devtools derives it: its `path`, else its `route`, else the
-     * controller's name without «Controller», lowercased — without slashes at either end, as observed subjects are
-     * compared here. Null for anything `make` writes that is not a controller.
-     *
-     * @param array<mixed> $arguments
-     */
-    private static function scaffoldedRoute(array $arguments): ?string
-    {
-        if (($arguments['what'] ?? null) !== 'controller') {
-            return null;
-        }
-        $route = $arguments['path'] ?? $arguments['route'] ?? null;
-        if (\is_string($route) && $route !== '') {
-            return trim($route, '/');
-        }
-
-        return \is_string($arguments['name'] ?? null) ? strtolower(str_replace('Controller', '', $arguments['name'])) : null;
+        return $lasting === null
+            || !\is_string($payload['tool'] ?? null)
+            || $result === null
+            || (\array_key_exists('house_writes', $result) && $result['house_writes'] !== [])
+            || ($lasting($payload['tool'], \is_array($payload['arguments'] ?? null) ? $payload['arguments'] : []) ?? true);
     }
 }

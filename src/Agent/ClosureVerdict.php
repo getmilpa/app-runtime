@@ -97,15 +97,11 @@ final class ClosureVerdict
      */
     public static function derive(Session $session, SessionFacts $facts, ?array $stream = null, ?\Closure $lasting = null, ?\Closure $admitted = null): array
     {
-        $reasons = [];
-        $hasEvidence = false;
-        foreach ($session->todos as $todo) {
-            $hasEvidence = $hasEvidence || $session->isDoneVerified($todo->id);
-        }
-
-        foreach ($session->unverifiedDones() as $todo) {
-            $reasons[] = "todo {$todo->id} done without evidence";
-        }
+        $verified = array_column(array_filter($session->todos, static fn ($todo): bool => $session->isDoneVerified($todo->id)), 'id');
+        $ask = $stream !== null ? StandingAsk::in($stream) : null;
+        $hasEvidence = $planned = $ask?->hasPlan($verified) ?? ($verified !== []);
+        $hasTodos = $ask?->hasTodos($session, $planned) ?? ($session->todos !== []);
+        $reasons = array_map(static fn ($todo): string => "todo {$todo->id} done without evidence", $session->unverifiedDones());
 
         $open = \count($session->pendingTodos());
         if ($open > 0) {
@@ -116,46 +112,36 @@ final class ClosureVerdict
         // is only as done as the last run that declares that reference: a red run after the green one the claim
         // cited takes it back. Measured (evidence/1036): the claim door accepted the last GREEN run, whatever came
         // after it, and the closure never asked again.
-        if ($stream !== null) {
-            foreach ($session->evidence as $evidence) {
-                if ($evidence->kind !== EvidenceKind::TestPassed || $evidence->todo === null || ! $session->isDoneVerified($evidence->todo)) {
-                    continue;
-                }
-                $last = LastTestRun::of($stream, $evidence->reference);
-                if ($last !== null && ! $last['green']) {
-                    $reasons[] = "todo {$evidence->todo} rests on «{$evidence->reference}», whose last test run is red (seq {$last['seq']})";
-                }
-            }
-        }
-
-        // NOR OVER A REHEARSAL (greenhouse decisions/0587). A done todo backed by a call that only ran in a trial
-        // nothing promoted — or by an artifact only such trials hold — rests on a fact about a copy. Measured on
-        // published 0.211.1 (decisions/0585): a domain write ran in a trial with «nothing to apply», its claim was
-        // accepted, and this verdict said `verified: true` with the house's store untouched. The door refuses that
-        // claim now; a session recorded before it did already holds the evidence, so the verdict asks the stream
-        // too, with the door's own reading ({@see LandedCalls}). It speaks only when the stream SHOWS the rehearsal:
-        // evidence the stream says nothing about is judged as it always was.
-        if ($stream !== null) {
+        // A trial alone cannot attest to an artifact or a domain call (0587). Read the same
+        // ledger as the claim door, including old claims that predate the check (evidence/1036).
+        // Keep test failures ahead of rehearsals regardless of the order the evidence arrived.
+        if ($stream !== null && $verified !== []) {
             $calls = LandedCalls::of($stream, $lasting);
+            $rehearsals = [];
             foreach ($session->evidence as $evidence) {
-                if ($evidence->todo === null || ! $session->isDoneVerified($evidence->todo)) {
+                if (!\in_array($evidence->todo, $verified, true)) {
                     continue;
                 }
-                if ($evidence->kind === EvidenceKind::OperationOk) {
-                    $rehearsal = $calls->answeredOk($evidence->reference) === null && $calls->executed($evidence->reference) === null
-                        ? $calls->rehearsalOf($evidence->reference) : null;
-                    $did = 'answered ok';
-                } elseif ($evidence->kind === EvidenceKind::ArtifactCreated) {
-                    $state = $facts->workStateFor($evidence->reference);
-                    $rehearsal = $calls->madeOnlyInATrial(\is_array($state['workState']['attempts'] ?? null) ? $state['workState']['attempts'] : []);
-                    $did = 'was made';
-                } else {
-                    continue;
+                $ref = $evidence->reference;
+                $claim = "todo {$evidence->todo} rests on «{$ref}»";
+                if ($evidence->kind === EvidenceKind::TestPassed) {
+                    $last = LastTestRun::of($stream, $ref);
+                    if ($last !== null && !$last['green']) {
+                        $reasons[] = "{$claim}, whose last test run is red (seq {$last['seq']})";
+                    }
                 }
-                if ($rehearsal !== null) {
-                    $reasons[] = "todo {$evidence->todo} rests on «{$evidence->reference}», which {$did} only inside a trial nothing promoted (seq {$rehearsal['seq']})";
+                $trial = match ($evidence->kind) {
+                    EvidenceKind::OperationOk => $calls->answeredOk($ref) === null && $calls->executed($ref) === null
+                        ? $calls->rehearsalOf($ref) : null,
+                    EvidenceKind::ArtifactCreated => $calls->madeOnlyInATrial($facts->workStateFor($ref)['workState']['attempts'] ?? []),
+                    default => null,
+                };
+                if ($trial !== null) {
+                    $did = $evidence->kind === EvidenceKind::OperationOk ? 'answered ok' : 'was made';
+                    $rehearsals[] = "{$claim}, which {$did} only inside a trial nothing promoted (seq {$trial['seq']})";
                 }
             }
+            array_push($reasons, ...$rehearsals);
         }
 
         // A session that never opened a todo kept no record of its own; given its stream, the HOUSE derives the
@@ -174,7 +160,6 @@ final class ClosureVerdict
         //
         // AND WHEN THE GOAL WRITES A ROUTE, ONLY OF THAT ROUTE (greenhouse decisions/0555). Measured (evidence/1088):
         // «published posts» named `/posts`, and the house verified the session on it while `/blog` answered 404.
-        $ask = $stream !== null ? StandingAsk::in($stream) : null;
         $house = $ask !== null
             ? HouseObservedClosure::of($stream, $facts, static fn (string $subject): bool => $ask->namesSubject($subject), $lasting, $ask->explicitRoutes())
             : null;
@@ -186,16 +171,19 @@ final class ClosureVerdict
         // takes back the receipt that said a capability threw; when the house's observation then does not stand, the
         // record below judged alone — and closed over it. It is the house's own debt, and it holds every form.
         $owed = $house['owed'] ?? [];
-        if ($session->todos !== [] && $house !== null && ! ($house['derived'] && $house['lastChangeSeq'] !== null)) {
+        // A change of goal retires the prior positive evidence, never the house's outstanding debt.
+        if (($house['derived'] ?? false) && !$ask->accepts($house['observation']['seq'], $verified !== [])) {
+            $house['derived'] = false;
+            if (!$planned) {
+                $reasons[] = 'the changed goal needs a fresh observation or evidence recorded for this goal';
+            }
+        }
+        if ($hasTodos && $house !== null && ! ($house['derived'] && $house['lastChangeSeq'] !== null)) {
             $house = null;
         }
 
         $state = $facts->workState();
-        $artifacts = \is_array($state['artifacts'] ?? null) ? $state['artifacts'] : [];
-        foreach ($artifacts as $entry) {
-            if (! \is_array($entry)) {
-                continue;
-            }
+        foreach (array_filter($state['artifacts'] ?? [], 'is_array') as $entry) {
             $verification = $entry['verification'] ?? null;
             $artifact = \is_array($entry['artifact'] ?? null) && \is_string($entry['artifact']['value'] ?? null)
                 ? $entry['artifact']['value']
@@ -207,12 +195,8 @@ final class ClosureVerdict
                 $reasons[] = "judge {$judge} recorded red for {$artifact}";
                 continue;
             }
-            $touched = false;
-            foreach ($entry['attempts'] ?? [] as $attempt) {
-                if (($attempt['mutating'] ?? false) === true && ($attempt['awaitingConfirmation'] ?? null) !== true) {
-                    $touched = true;
-                }
-            }
+            $touched = array_filter($entry['attempts'] ?? [], static fn ($attempt): bool =>
+                ($attempt['mutating'] ?? false) === true && ($attempt['awaitingConfirmation'] ?? null) !== true);
             // WHAT NEVER LANDED DOES NOT BIND THE HOUSE (greenhouse decisions/0494 §5). When the house derived its
             // closure, an artifact every mutating attempt of which was a rehearsal or a call that failed is a fact
             // about a copy: the house changed only through what landed, and it observed that served after. Measured
@@ -221,43 +205,33 @@ final class ClosureVerdict
                 && array_intersect(array_column($entry['attempts'] ?? [], 'seq'), $house['landed']) === []) {
                 continue;
             }
-            if (!$current && ($touched || $verification !== null)) {
+            if (!$current && ($touched !== [] || $verification !== null)) {
                 $reasons[] = "artifact {$artifact} has no current verification";
             }
         }
         // What the HOUSE saw, apart from what the session's own record lacks: it is said first (below).
-        $seen = $notListing;
-        if ($house !== null) {
-            if ($house['derived']) {
-                $hasEvidence = true;
-            } elseif ($house['lastChangeSeq'] !== null && $house['reason'] !== null) {
-                $reasons[] = $house['reason'];
-                $seen = [$house['reason']];
-                $notListing = [];
-            }
+        $seen = $house !== null && !$house['derived'] && $house['lastChangeSeq'] !== null && $house['reason'] !== null
+            ? [$house['reason']] : $notListing;
+        if (($house['derived'] ?? false) && !$hasTodos && $ask->hasMultipleObjectives()) {
+            $seen[] = self::missingPlan($ask, $house['observation']);
         }
-        $reasons = [...$reasons, ...$notListing];
+        array_push($reasons, ...$seen);
         // THE WORK THE HOUSE EXECUTED (greenhouse decisions/0599): its own receipts are evidence, and what they leave
         // halfway is said.
         $worked = $stream !== null && $admitted !== null ? HouseExecutedWork::of($stream, $admitted) : null;
-        if ($worked !== null && $worked['derived']) {
-            $hasEvidence = true;
-        } elseif ($worked !== null) {
-            $reasons = [...$reasons, ...$worked['reasons']];
+        if ($worked !== null && !$worked['derived']) {
+            array_push($reasons, ...$worked['reasons']);
         }
-        if (!$hasEvidence) {
+        if (!$hasEvidence && !($house['derived'] ?? false) && !($worked['derived'] ?? false)) {
             $reasons[] = 'no positive verification evidence recorded';
         }
 
         // THE HOUSE DOES NOT CLOSE ON WHAT IT LAST SAW THROW. Whether anything ELSE holds the closure is said beside it:
         // only then is there nothing for the house to run — it looks again when its look is all that is missing.
-        $closesButForIt = $reasons === [];
         $owes = array_column($owed, 'why');
-        $reasons = [...$owes, ...$reasons];
-        $seen = [...$owes, ...$seen];
         $houseOwes = $owed === [] ? [] : ['houseOwes' => [
             'capabilities' => array_map(static fn (array $one): array => array_diff_key($one, ['why' => true]), $owed),
-            'holdsAlone' => $closesButForIt,
+            'holdsAlone' => $reasons === [],
         ]];
 
         // WHAT THE HOUSE SAW IS THE FIRST THING SAID (greenhouse decisions/0605). A session that does not close is told
@@ -265,7 +239,7 @@ final class ClosureVerdict
         // on houses a build run left (evidence/1171): of ten reasons, the one that names the operations that threw
         // was the ninth; and since the verdict says sixteen facts and counts the rest, with enough classes it was
         // counted and not said. What a session can act on comes before what no call of its can satisfy.
-        $reasons = [...array_values(array_intersect($reasons, $seen)), ...array_values(array_diff($reasons, $seen))];
+        $reasons = [...$owes, ...array_intersect($reasons, $seen), ...array_diff($reasons, $seen)];
         if (\count($reasons) > self::MAX_REASONS) {
             $overflow = \count($reasons) - (self::MAX_REASONS - 1);
             $reasons = \array_slice($reasons, 0, self::MAX_REASONS - 1);
@@ -344,5 +318,14 @@ final class ClosureVerdict
             payload: $closure,
             seq: $events->nextSeq(),
         ));
+    }
+
+    /** @param array{subject: string, seq: int, ...} $observation */
+    private static function missingPlan(StandingAsk $ask, array $observation): string
+    {
+        $verb = isset($observation['capability']) ? 'declared' : 'served';
+
+        return 'the standing ask lists ' . \count($ask->objectives()) . " objectives, and the house observed only «{$observation['subject']}» {$verb} (seq {$observation['seq']}) "
+            . 'with no todos covering the remaining objectives — track open deliverables with todos or declare a delivery scope';
     }
 }

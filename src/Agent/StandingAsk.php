@@ -14,13 +14,14 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\Agent\Session;
 use Milpa\EventStore\Event;
 
 /**
  * What the human asked a session for, and whether it names a subject (greenhouse decisions/0496, 0522).
  *
- * The standing ask is the session's current goal (`session.started`, `session.goal_changed`) and every turn the
- * human wrote into it. Naming is compared mechanically, never with a model: an identifier is named when the ask
+ * The standing ask is the session's current goal (`session.started`, `session.goal_changed`) and the human's turns
+ * since the last goal change. Naming is compared mechanically, never with a model: an identifier is named when the ask
  * carries it as a whole identifier, ignoring case (0496). The frontier asks it before it offers a grant; the
  * house asks it before an observation of itself may close a session.
  *
@@ -38,16 +39,34 @@ use Milpa\EventStore\Event;
  * words around it stop naming routes: only the paths it writes name a subject. Measured (evidence/1088): the goal said
  * «serves GET /blog … listing only published posts», `make crud` landed `/posts`, the word «posts» named it, and the
  * house verified the session on `/posts` while `/blog` answered 404. Only `GET` is read: it is the one method the
- * house requests to see a route served ({@see HouseRouteObserver}). An ask that writes several is closed by any of
- * them; one that writes none names its subjects as before.
+ * house requests to see a route served ({@see HouseRouteObserver}). A named route is one observation. ClosureVerdict
+ * also checks for outstanding objectives when the ask lists several deliverables.
  */
 final class StandingAsk
 {
     /** `GET` as HTTP writes it, blanks, and a literal path: what {@see explicitRoutes()} reads. */
     private const EXPLICIT_ROUTE = '~(?<![A-Za-z0-9_])GET[ \t]+(/[A-Za-z0-9_{}%:\~./-]*)~u';
 
-    private function __construct(private readonly string $text)
-    {
+    private const ITEM = '/\A([ \t]*)((?:#{1,6}[ \t]+)?\d+[.)]|[-*+•])[ \t]+(\S.*)\z/u';
+    private const NUMBERED = '/\A(#{1,6})?[ \t]*([0-9]+)([.)])\z/';
+    private const BREAK_LINE = '/\A[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*\z/';
+    private const FENCE = '/\A[ \t]{0,3}(`{3,}|~{3,})[^`~]*\z/';
+
+    private readonly string $text;
+
+    /**
+     * @param list<string> $sources   Goal followed by the current human turns, each with its own list indentation.
+     * @param list<string> $updated   IDs changed under the current goal.
+     * @param list<string> $evidenced IDs receiving evidence under this goal.
+     */
+    private function __construct(
+        private readonly array $sources,
+        private readonly ?int $changedAt = null,
+        private readonly array $updated = [],
+        private readonly array $evidenced = [],
+        private readonly ?string $initial = null,
+    ) {
+        $this->text = implode("\n", $sources);
     }
 
     /**
@@ -57,14 +76,88 @@ final class StandingAsk
      */
     public static function in(array $events): self
     {
-        $ask = [self::goalIn($events)];
-        foreach ($events as $event) {
-            if ($event->type === 'session.turn' && ($event->payload['role'] ?? null) === 'user' && \is_string($event->payload['content'] ?? null)) {
-                $ask[] = $event->payload['content'];
+        $types = array_column($events, 'type');
+        $changes = array_keys($types, 'session.goal_changed', true);
+        $last = end($changes);
+        $turns = $evidenced = $todos = [];
+        foreach ($last === false ? $events : \array_slice($events, $last + 1) as $event) {
+            if ($event->type === 'session.evidence_recorded') {
+                $evidenced[] = $event->payload['todo'] ?? null;
+            } elseif ($event->type === 'session.todo_changed') {
+                $todos[] = $event->payload['id'] ?? null;
+            } elseif (self::humanTurn($event)) {
+                $turns[] = $event->payload['content'];
             }
         }
 
-        return new self(implode("\n", $ask));
+        return new self(
+            [self::goalIn($events), ...$turns],
+            $last === false ? null : $events[$last]->seq,
+            array_values(array_filter($todos, 'is_string')),
+            array_values(array_filter($evidenced, 'is_string')),
+            \count($changes) === 1 ? self::preloaded($events, $types) : null
+        );
+    }
+
+    private static function humanTurn(Event $event): bool
+    {
+        return $event->type === 'session.turn' && ($event->payload['role'] ?? null) === 'user' && \is_string($event->payload['content'] ?? null);
+    }
+
+    /**
+     * @param list<Event>  $events
+     * @param list<string> $types
+     */
+    private static function preloaded(array $events, array $types): ?string
+    {
+        $goal = $events[0]->payload['goal'] ?? null;
+
+        return \is_string($goal) && array_intersect(['session.turn', 'session.epilogue_opened', ClosureVerdict::EVENT], $types) === [] ? $goal : null;
+    }
+
+    /**
+     * A completed plan needs evidence under this goal. Old completions remain in the ledger.
+     *
+     * @param list<string> $verified
+     */
+    public function hasPlan(array $verified): bool
+    {
+        return $this->changedAt === null ? $verified !== [] : array_intersect($verified, $this->updated, $this->evidenced) !== [];
+    }
+
+    /** A current open card belongs to the plan before it can supply evidence (0509). */
+    public function hasTodos(Session $session, bool $planned): bool
+    {
+        return $this->changedAt === null ? $session->todos !== []
+            : $planned || array_intersect($this->updated, array_column($session->pendingTodos(), 'id')) !== [];
+    }
+
+    /**
+     * A preloaded, evidenced record can be reread when a route constraint is merely removed
+     * before the first user turn (0555). New words, a new route or another change need a new receipt.
+     */
+    public function accepts(int $observed, bool $recorded): bool
+    {
+        if ($this->changedAt === null || $observed > $this->changedAt) {
+            return true;
+        }
+        return $recorded && $this->initial !== null && $this->explicitRoutes() === []
+            && self::ofText($this->initial)->explicitRoutes() !== [] && $this->narrowed($this->initial);
+    }
+
+    /** The retained words must still occur in the original order, including repeated literals. */
+    private function narrowed(string $initial): bool
+    {
+        $words = static fn (string $text): array => preg_split('/[^\pL\pN_]+/u', $text, -1, \PREG_SPLIT_NO_EMPTY) ?: [];
+        $keep = $words($this->text);
+        $index = 0;
+        foreach ($words($initial) as $word) {
+            if (($keep[$index] ?? null) === $word) {
+                ++$index;
+            }
+        }
+
+        return $index > 0 && $index === \count($keep);
     }
 
     /**
@@ -72,7 +165,7 @@ final class StandingAsk
      */
     public static function ofText(string $text): self
     {
-        return new self($text);
+        return new self([$text]);
     }
 
     /**
@@ -124,6 +217,12 @@ final class StandingAsk
      */
     public function explicitRoutes(): array
     {
+        return array_values($this->routesByPath());
+    }
+
+    /** @return array<array-key, string> Route text indexed by the same key used for subject lookup. */
+    private function routesByPath(): array
+    {
         preg_match_all(self::EXPLICIT_ROUTE, $this->text, $matches);
         $routes = [];
         foreach ($matches[1] as $path) {
@@ -131,7 +230,86 @@ final class StandingAsk
             $routes[self::pathKey($path)] ??= 'GET ' . ($path === '' ? '/' : $path);
         }
 
-        return array_values($routes);
+        return $routes;
+    }
+
+    /**
+     * Read distinct top-level deliverables. The least indented items define the list level.
+     * Keep the spelling of literals because route names can be case sensitive.
+     *
+     * @return list<string>
+     */
+    public function objectives(): array
+    {
+        $items = [];
+        foreach ($this->sources as $index => $source) {
+            array_push($items, ...self::items($source, $index === 0 && $this->changedAt !== null));
+        }
+
+        return array_values(array_unique($items));
+    }
+
+    /** @return list<string> */
+    private static function items(string $text, bool $trimmed): array
+    {
+        $levels = [];
+        $fence = null;
+        $lines = preg_split('/\R/u', $text) ?: [];
+        foreach ($lines as $line) {
+            if ($fence !== null) {
+                if (preg_match($fence, $line) === 1) {
+                    $fence = null;
+                }
+            } elseif (preg_match(self::FENCE, $line, $marks) === 1) {
+                $fence = '/\A[ \t]{0,3}' . $marks[1][0] . '{' . \strlen($marks[1]) . ',}[ \t]*\z/';
+            } elseif (preg_match(self::ITEM, $line, $item) === 1 && preg_match(self::BREAK_LINE, $line) !== 1) {
+                $levels[self::columns($item[1])][] = [$item[2], trim((string) preg_replace('/\s+/u', ' ', $item[3]))];
+            }
+        }
+
+        return $levels === [] ? [] : self::topLevel($levels, $trimmed && preg_match(self::ITEM, $lines[0]) === 1);
+    }
+
+    /** Tab stops are four columns apart, including after a run of spaces. */
+    private static function columns(string $indent): int
+    {
+        return array_reduce(str_split($indent), static fn (int $column, string $char): int =>
+            $column + ($char === "\t" ? 4 - $column % 4 : 1), 0);
+    }
+
+    /**
+     * SessionStore trims the goal's first line. A consecutive number at the same
+     * heading depth can recover the missing indentation even after a colon.
+     * Repeated numbers and indented sub-bullets belong to the parent.
+     *
+     * @param array<int, list<array{string, string}>> $levels
+     *
+     * @return list<string>
+     */
+    private static function topLevel(array $levels, bool $trimmed): array
+    {
+        ksort($levels);
+        $top = array_shift($levels);
+        $next = reset($levels);
+        $continue = $trimmed && \count($top) === 1 && $next !== false && self::continues($top[0], $next[0][0]);
+
+        return array_column($continue ? [...$top, ...$next] : $top, 1);
+    }
+
+    /** @param array{string, string} $first */
+    private static function continues(array $first, string $next): bool
+    {
+        // Keep the additive "+" convention for a trimmed plus list without a parent label.
+        return $first[0] === '+'
+            ? $next === '+' && !str_ends_with($first[1], ':')
+            : preg_match(self::NUMBERED, $first[0], $a) === 1 && preg_match(self::NUMBERED, $next, $b) === 1
+                && $a[1] === $b[1] && $a[3] === $b[3] && (int) $b[2] === (int) $a[2] + 1;
+    }
+
+    /** Whether the request lists more than one independent deliverable. */
+    public function hasMultipleObjectives(): bool
+    {
+        return \count($this->objectives()) >= 2;
     }
 
     /**
@@ -144,15 +322,9 @@ final class StandingAsk
      */
     public function namesSubject(string $subject): bool
     {
-        $explicit = $this->explicitRoutes();
+        $explicit = $this->routesByPath();
         if ($explicit !== []) {
-            foreach ($explicit as $route) {
-                if (self::pathKey(substr($route, 4)) === self::pathKey($subject)) {
-                    return true;
-                }
-            }
-
-            return false;
+            return isset($explicit[self::pathKey($subject)]);
         }
         if (!str_starts_with($subject, '/')) {
             return $this->namesIdentifier($subject);
