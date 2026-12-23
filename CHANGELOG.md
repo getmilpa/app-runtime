@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.248.3](https://github.com/getmilpa/app-runtime/compare/v0.248.2...v0.248.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **agent:** refresh live catalogue after capabilities:enable and guard open plugin trials ([#971](https://github.com/getmilpa/app-runtime/issues/971)) ([9b3f3a0](https://github.com/getmilpa/app-runtime/commit/9b3f3a01eff4c4658ab47b84243e0cbdf5896596))
+
 ## [0.248.2](https://github.com/getmilpa/app-runtime/compare/v0.248.1...v0.248.2) (2026-12-23)
 
 
