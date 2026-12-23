@@ -1,0 +1,228 @@
+<?php
+
+/**
+ * This file is part of milpa/app-runtime — the agent runtime a Milpa app installs, not copies.
+ *
+ * (c) Rodrigo Vicente - TeamX Agency — https://teamx.agency <hola@teamx.agency>
+ *
+ * @license Apache-2.0
+ *
+ * @link    https://github.com/getmilpa/app-runtime
+ */
+
+declare(strict_types=1);
+
+namespace Milpa\AppRuntime\Tests\Agent;
+
+use Milpa\Agent\AutonomyMode;
+use Milpa\Agent\Evidence;
+use Milpa\Agent\Todo;
+use Milpa\Agent\TodoStatus;
+use Milpa\AppRuntime\Agent\ClosedSessionDoor;
+use Milpa\AppRuntime\Agent\ClosureVerdict;
+use Milpa\AppRuntime\Agent\SessionProgressProbe;
+use Milpa\AppRuntime\Agent\StandingAsk;
+
+/**
+ * A multi-objective ask without todos is not closed by a single observed route, and a broken capability beside a
+ * written route still holds the closure (greenhouse 1316 autopsy, R4-cloud-r1).
+ *
+ * Measured (1316 R4-cloud-r1, J1307-J1320): a four-item vertical specification named `GET /ping` inside item 3 beside
+ * migrations, a bilingual CSRF form, role authorization, an idempotent job, OpenAPI drift checks, and a declarative
+ * view. With zero todos recorded, observing `GET /ping` -> 200 immediately opened the two-call epilogue («The work
+ * phase is closed») and recorded `verified: true` with five deliverables still missing.
+ *
+ * @guards single-objective goals still close and open the epilogue; multi-objective goals close once todos cover them
+ *
+ * @refuses premature epilogue closure on a single route in a multi-objective ask without todos, and refuses closing on
+ *          a written route beside an unwhole or previously throwing capability
+ *
+ * @subject-in milpa/app-runtime
+ */
+final class AMultiObjectiveAskIsNotClosedByOneRouteTest extends ClosureHistoryTestCase
+{
+    public function testASingleRouteObservationDoesNotCloseAMultiObjectiveAskWithoutTodos(): void
+    {
+        $this->store->start('s', self::MULTI_GOAL, AutonomyMode::Auto);
+        // Mirror real sessions where the initial user turn repeats the goal verbatim.
+        $this->store->recordTurn('s', 'user', self::MULTI_GOAL);
+        $probe = new SessionProgressProbe($this->events, 's');
+
+        $ping = $this->promotePingAndRentals($this->wholeOperations());
+
+        $verdict = $this->verdict();
+        self::assertFalse($verdict['verified']);
+        self::assertSame('house_observation', $verdict['scope']);
+        self::assertSame(['subject' => '/ping', 'seq' => $ping], $verdict['derivedFrom']['observation'] ?? null);
+        self::assertStringContainsString('lists 4 objectives', $verdict['reasons'][0]);
+        self::assertStringContainsString("observed only «/ping» served (seq {$ping})", $verdict['reasons'][0]);
+
+        $between = $this->betweenSteps();
+        self::assertNotNull($between);
+        self::assertFalse($between['verified']);
+
+        $step = $this->step($probe, 0);
+        self::assertArrayNotHasKey('epilogue', $step ?? [], 'the work phase must not force-close on /ping alone');
+        self::assertSame([], $this->facts(SessionProgressProbe::EPILOGUE_OPENED));
+
+        ClosureVerdict::record($this->events, 's', $verdict);
+        self::assertNull(ClosedSessionDoor::standingVerdict($this->store->stream('s')), 'follow-up continue legs remain open');
+    }
+
+    /** Single-fault negative control: replacing only the multi-objective goal with a single-route goal restores closure. */
+    public function testSingleObjectiveControlClosesAndOpensTheEpilogue(): void
+    {
+        $this->store->start('s', self::SINGLE_GOAL, AutonomyMode::Auto);
+        $this->store->recordTurn('s', 'user', self::SINGLE_GOAL);
+        $probe = new SessionProgressProbe($this->events, 's');
+
+        $ping = $this->promotePingAndRentals($this->wholeOperations());
+
+        $verdict = $this->verdict();
+        self::assertTrue($verdict['verified'], implode('; ', $verdict['reasons']));
+        self::assertSame(['subject' => '/ping', 'seq' => $ping], $verdict['derivedFrom']['observation'] ?? null);
+
+        $step = $this->step($probe, 0);
+        self::assertSame(SessionProgressProbe::EPILOGUE_CALLS, $step['epilogue'] ?? null);
+        self::assertCount(1, $this->facts(SessionProgressProbe::EPILOGUE_OPENED));
+    }
+
+    /** Positive control: tracking the multi-objective deliverables with todos keeps it open until all are evidenced. */
+    public function testMultiObjectiveAskClosesOnceTodosCoverTheDeliverables(): void
+    {
+        $this->store->start('s', self::MULTI_GOAL, AutonomyMode::Auto);
+        $probe = new SessionProgressProbe($this->events, 's');
+        $this->store->setTodo('s', new Todo('t1', 'Implement migrations and booking rules', TodoStatus::Pending));
+        $this->store->setTodo('s', new Todo('t2', 'Implement CSRF form, view, job, and /ping', TodoStatus::Pending));
+
+        $this->promotePingAndRentals($this->wholeOperations());
+        $this->store->completeTodo('s', 't1', Evidence::operationOk('e1', 'sandbox_promote'));
+
+        self::assertFalse($this->verdict()['verified']);
+        self::assertArrayNotHasKey('epilogue', $this->step($probe, 0) ?? []);
+
+        $this->store->completeTodo('s', 't2', Evidence::operationOk('e2', 'sandbox_promote'));
+
+        $verdict = $this->verdict();
+        self::assertTrue($verdict['verified'], implode('; ', $verdict['reasons']));
+        self::assertSame('recorded_work_and_house_observation', $verdict['scope']);
+        self::assertSame(SessionProgressProbe::EPILOGUE_CALLS, $this->step($probe, 1)['epilogue'] ?? null);
+    }
+
+    /** Narrowing a multi-objective goal via session.goal_changed drops replaced opening user turns. */
+    public function testGoalChangedDropsEarlierMultiObjectiveUserTurn(): void
+    {
+        $this->store->start('s', self::MULTI_GOAL, AutonomyMode::Auto);
+        $this->store->recordTurn('s', 'user', self::MULTI_GOAL);
+        $this->store->setGoal('s', self::SINGLE_GOAL);
+        $this->promotePingAndRentals($this->wholeOperations());
+
+        $ask = StandingAsk::in($this->store->stream('s'));
+        self::assertSame([], $ask->objectives());
+        self::assertFalse($ask->hasMultipleObjectives());
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+    }
+
+    /** Multi-objective ask without an explicit route observing a single declared capability cites «declared». */
+    public function testMultiObjectiveAskWithoutExplicitRouteCitesDeclaredCapability(): void
+    {
+        $goal = "Deliver Rentals:\n1. Build the Rentals capability operations.\n2. Build the billing reports.";
+        $this->store->start('s', $goal, AutonomyMode::Auto);
+        $this->trial('implement', ['plugin' => 'Rentals', 'class' => 'BookProperty'], [self::OP_FILE => 'modified']);
+        $seq = $this->promote([self::OP_FILE], $this->wholeOperations(), []);
+
+        $verdict = $this->verdict();
+        self::assertFalse($verdict['verified']);
+        self::assertSame('house_observation', $verdict['scope']);
+        self::assertStringContainsString("lists 2 objectives, and the house observed only «Rentals» declared (seq {$seq})", $verdict['reasons'][0]);
+    }
+
+
+    public function testAChangedGoalNeedsItsOwnObservationEvenWhenItNamesAnOldRoute(): void
+    {
+        $this->store->start('s', 'Build GET /blog', AutonomyMode::Auto);
+        $this->store->recordTurn('s', 'user', 'Build GET /blog');
+        $this->promotePingAndRentals($this->wholeOperations());
+        $this->store->setGoal('s', 'Build a ping page showing session counts');
+        self::assertFalse($this->verdict()['verified']);
+        self::assertFalse($this->betweenSteps()['verified']);
+        $this->promotePingAndRentals($this->wholeOperations());
+        self::assertTrue($this->verdict()['verified']);
+    }
+
+    public function testAnOldVerifiedTodoCannotCloseTheNextGoalOrExcuseItsMissingPlan(): void
+    {
+        $this->store->start('s', self::SINGLE_GOAL, AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('previous', 'Implement health check', TodoStatus::Pending));
+        $this->promotePingAndRentals($this->wholeOperations());
+        $this->store->completeTodo('s', 'previous', Evidence::operationOk('e1', 'sandbox_promote'));
+        self::assertTrue($this->verdict()['verified']);
+
+        $this->store->setGoal('s', 'Serve GET /reports');
+        self::assertFalse($this->verdict()['verified']);
+        $this->store->setGoal('s', "  + Serve GET /ping\n  + Bill the booking");
+        self::assertFalse($this->verdict()['verified']);
+        $this->promotePingAndRentals($this->wholeOperations());
+        self::assertFalse($this->verdict()['verified']);
+        self::assertStringContainsString('lists 2 objectives', implode(' ', $this->verdict()['reasons']));
+        self::assertFalse($this->betweenSteps()['verified']);
+
+        $this->store->setTodo('s', new Todo('billing', 'Bill the booking', TodoStatus::Pending));
+        self::assertFalse($this->verdict()['verified']);
+        $this->store->completeTodo('s', 'billing', Evidence::operationOk('e2', 'sandbox_promote'));
+        self::assertTrue($this->verdict()['verified']);
+    }
+
+    public function testANewTurnAfterTheGoalChangeIsPartOfTheStandingAsk(): void
+    {
+        $this->store->start('s', 'Replace this goal', AutonomyMode::Auto);
+        $this->store->setGoal('s', 'Build a service');
+        $this->store->recordTurn('s', 'user', "  1. Serve GET /ping\n  2. Implement billing");
+        $probe = new SessionProgressProbe($this->events, 's');
+        $this->promotePingAndRentals($this->wholeOperations());
+
+        self::assertFalse($this->verdict()['verified']);
+        self::assertArrayNotHasKey('epilogue', $this->step($probe, 0) ?? []);
+    }
+
+    public function testOpenTodosAreAPlanButNotPositiveEvidence(): void
+    {
+        $this->store->start('s', self::MULTI_GOAL, AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('route', 'Serve GET /ping', TodoStatus::InProgress));
+        $this->store->setTodo('s', new Todo('billing', 'Build billing', TodoStatus::Pending));
+        $this->promotePingAndRentals($this->wholeOperations());
+
+        $verdict = $this->verdict();
+        self::assertFalse($verdict['verified']);
+        self::assertSame('recorded_work_and_house_observation', $verdict['scope']);
+        self::assertSame(['2 todos open'], $verdict['reasons']);
+        self::assertFalse($this->betweenSteps()['verified']);
+    }
+
+    public function testAChangedGoalDistinguishesOldAndCurrentOpenTodos(): void
+    {
+        $this->store->start('s', 'Write a report', AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('old', 'Write a report', TodoStatus::Pending));
+        $this->store->setGoal('s', self::MULTI_GOAL);
+        $this->promotePingAndRentals($this->wholeOperations());
+        self::assertStringContainsString('lists 4 objectives', $this->verdict()['reasons'][0]);
+
+        $this->store->setTodo('s', new Todo('route', 'Serve GET /ping', TodoStatus::InProgress));
+        $verdict = $this->verdict();
+        self::assertFalse($verdict['verified']);
+        self::assertSame(['2 todos open'], $verdict['reasons']);
+    }
+
+    public function testAnOpenCurrentPlanKeepsAnUnrelatedObservationOutOfTheVerdict(): void
+    {
+        $this->store->start('s', 'A previous goal', AutonomyMode::Auto);
+        $this->store->setGoal('s', self::MULTI_GOAL);
+        $this->store->setTodo('s', new Todo('route', 'Serve GET /ping', TodoStatus::Pending));
+        $this->promote(['src/Plugins/Blog/Blog.php'], $this->wholeOperations(), [$this->served('/blog')]);
+
+        $verdict = $this->verdict();
+        self::assertFalse($verdict['verified']);
+        self::assertSame('recorded_work', $verdict['scope']);
+        self::assertSame(['1 todo open', 'no positive verification evidence recorded'], $verdict['reasons']);
+    }
+}

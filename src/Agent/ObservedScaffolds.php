@@ -32,6 +32,15 @@ final class ObservedScaffolds
     /** @var array<string, list<Writer>> Rehearsed writers, by workspace. */
     private array $trials = [];
 
+    /** @var array<string, true> Plugins whose code, tests or registration actually landed. */
+    private array $plugins = [];
+
+    /** Whether this session has landed a change to the named plugin. */
+    public function touched(string $plugin): bool
+    {
+        return isset($this->plugins[$plugin]);
+    }
+
     /** @var array<string, Scaffold> Controller scaffolds by route. */
     private array $routes = [];
 
@@ -67,6 +76,7 @@ final class ObservedScaffolds
     public function land(array $payload, array $result, array $evidence): ?array
     {
         $writers = $this->writersOf($payload, $result, $evidence);
+        $this->recordPlugins($writers, $result, $evidence);
         $generated = $writers !== [];
         $plugin = null;
         foreach ($writers as $writer) {
@@ -83,6 +93,51 @@ final class ObservedScaffolds
         }
 
         return $generated ? ['plugin' => $plugin] : null;
+    }
+
+    /**
+     * The promoted paths are authoritative even when only some writers appear in the stream.
+     * A registry edit widens observation to all plugins, yet only the registered name was changed.
+     *
+     * @param list<Writer> $writers
+     * @param array<mixed> $result
+     * @param array<mixed> $evidence
+     */
+    private function recordPlugins(array $writers, array $result, array $evidence): void
+    {
+        $promotion = ($evidence['predicate'] ?? null) === 'promoted';
+        $landed = $result['promoted'] ?? ($promotion ? ($evidence['paths'] ?? null) : null);
+        $paths = \is_array($landed)
+            ? array_filter($landed, 'is_string')
+            : array_merge(...array_values(array_filter(array_column($writers, 'changed'))));
+        $dirs = array_diff($paths, HouseRouteObserver::REGISTRY_PATHS);
+        $this->plugins += array_fill_keys(HouseRouteObserver::touchedPlugins(array_values($dirs)), true);
+        foreach ($writers as $writer) {
+            $candidate = self::writerPlugin($writer, $paths, $promotion || \is_array($landed));
+            $name = \is_string($candidate) ? basename(str_replace('\\', '/', trim($candidate, '\\'))) : '';
+            if (preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $name) === 1) {
+                $this->plugins[$name] = true;
+            }
+        }
+    }
+
+    /**
+     * A registration names the class under `name`. Trust a direct call without a path
+     * receipt, but never claim a registration omitted from a promotion.
+     *
+     * @param Writer        $writer
+     * @param array<string> $paths
+     */
+    private static function writerPlugin(array $writer, array $paths, bool $promoted): mixed
+    {
+        $args = $writer['arguments'];
+        $direct = !$promoted && $writer['changed'] === null;
+        if (\in_array($writer['tool'], ['plugins_register', 'plugins:register', 'plugins.register'], true)
+            && ($direct || array_intersect(HouseRouteObserver::REGISTRY_PATHS, $paths, $writer['changed'] ?? $paths) !== [])) {
+            return $args['name'] ?? $args['plugin'] ?? null;
+        }
+
+        return $direct ? ($args['plugin'] ?? null) : null;
     }
 
     /**

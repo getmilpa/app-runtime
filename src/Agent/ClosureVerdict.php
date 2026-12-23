@@ -98,7 +98,9 @@ final class ClosureVerdict
     public static function derive(Session $session, SessionFacts $facts, ?array $stream = null, ?\Closure $lasting = null, ?\Closure $admitted = null): array
     {
         $verified = array_column(array_filter($session->todos, static fn ($todo): bool => $session->isDoneVerified($todo->id)), 'id');
-        $hasEvidence = $verified !== [];
+        $ask = $stream !== null ? StandingAsk::in($stream) : null;
+        $hasEvidence = $planned = $ask?->hasPlan($verified) ?? ($verified !== []);
+        $hasTodos = $ask?->hasTodos($session, $planned) ?? ($session->todos !== []);
         $reasons = array_map(static fn ($todo): string => "todo {$todo->id} done without evidence", $session->unverifiedDones());
 
         $open = \count($session->pendingTodos());
@@ -158,7 +160,6 @@ final class ClosureVerdict
         //
         // AND WHEN THE GOAL WRITES A ROUTE, ONLY OF THAT ROUTE (greenhouse decisions/0555). Measured (evidence/1088):
         // «published posts» named `/posts`, and the house verified the session on it while `/blog` answered 404.
-        $ask = $stream !== null ? StandingAsk::in($stream) : null;
         $house = $ask !== null
             ? HouseObservedClosure::of($stream, $facts, static fn (string $subject): bool => $ask->namesSubject($subject), $lasting, $ask->explicitRoutes())
             : null;
@@ -170,7 +171,14 @@ final class ClosureVerdict
         // takes back the receipt that said a capability threw; when the house's observation then does not stand, the
         // record below judged alone — and closed over it. It is the house's own debt, and it holds every form.
         $owed = $house['owed'] ?? [];
-        if ($session->todos !== [] && $house !== null && ! ($house['derived'] && $house['lastChangeSeq'] !== null)) {
+        // A change of goal retires the prior positive evidence, never the house's outstanding debt.
+        if (($house['derived'] ?? false) && !$ask->accepts($house['observation']['seq'], $verified !== [])) {
+            $house['derived'] = false;
+            if (!$planned) {
+                $reasons[] = 'the changed goal needs a fresh observation or evidence recorded for this goal';
+            }
+        }
+        if ($hasTodos && $house !== null && ! ($house['derived'] && $house['lastChangeSeq'] !== null)) {
             $house = null;
         }
 
@@ -204,6 +212,9 @@ final class ClosureVerdict
         // What the HOUSE saw, apart from what the session's own record lacks: it is said first (below).
         $seen = $house !== null && !$house['derived'] && $house['lastChangeSeq'] !== null && $house['reason'] !== null
             ? [$house['reason']] : $notListing;
+        if (($house['derived'] ?? false) && !$hasTodos && $ask->hasMultipleObjectives()) {
+            $seen[] = self::missingPlan($ask, $house['observation']);
+        }
         array_push($reasons, ...$seen);
         // THE WORK THE HOUSE EXECUTED (greenhouse decisions/0599): its own receipts are evidence, and what they leave
         // halfway is said.
@@ -307,5 +318,14 @@ final class ClosureVerdict
             payload: $closure,
             seq: $events->nextSeq(),
         ));
+    }
+
+    /** @param array{subject: string, seq: int, ...} $observation */
+    private static function missingPlan(StandingAsk $ask, array $observation): string
+    {
+        $verb = isset($observation['capability']) ? 'declared' : 'served';
+
+        return 'the standing ask lists ' . \count($ask->objectives()) . " objectives, and the house observed only «{$observation['subject']}» {$verb} (seq {$observation['seq']}) "
+            . 'with no todos covering the remaining objectives — track open deliverables with todos or declare a delivery scope';
     }
 }

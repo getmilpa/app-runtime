@@ -285,17 +285,26 @@ final class HouseObservedClosure
                 if (($entry['predicate'] ?? null) !== 'declared') {
                     continue;
                 }
-                // A goal that writes a route is closed by that route alone (decisions/0555): a capability never is one.
-                if ($written !== [] || ! $counts($entry['subject'])) {
+                // The current goal selects positive evidence. A landed declaration and its
+                // exercise history survive goal changes, even when only a route can close (0555).
+                $eligible = $written === [] && $counts($entry['subject']);
+                if (!$eligible) {
                     $unnamed = ['subject' => $entry['subject'], 'seq' => $event->seq, 'declared' => true];
-                    continue;
                 }
+                // Remember every whole declaration so a recorded exercise can be matched
+                // by subject and sequence after a goal change. A registry sweep on its own
+                // does not make a foreign plugin's incomplete declaration our work.
                 $why = $scaffolds->notWhole($entry, $event->seq);
-                $unlisted['capability:' . $entry['subject']] = $why;
+                if ($eligible || $scaffolds->touched($entry['subject']) || isset($threwLast[$entry['subject']])) {
+                    $unlisted['capability:' . $entry['subject']] = $why;
+                }
                 if ($why !== null) {
                     unset($whole[$entry['subject']], $exercises[$entry['subject']]);
                 } else {
                     $whole[$entry['subject']] = $event->seq;
+                    if (!$eligible) {
+                        continue;
+                    }
                     $declared = ['subject' => $entry['subject'], 'seq' => $event->seq,
                         'capability' => ['operations' => \count(\is_array($entry['operations'] ?? null) ? $entry['operations'] : []), 'exercised' => 'unjudged']];
                 }

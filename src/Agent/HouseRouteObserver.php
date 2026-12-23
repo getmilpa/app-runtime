@@ -91,6 +91,9 @@ final class HouseRouteObserver
     /** The line the observing script prefixes its answer with, so a body that leaks to stdout is not read as one. */
     public const MARK = '@@house-observe ';
 
+    /** A change here makes the observer inspect all plugins, including ones the session never edited. */
+    public const REGISTRY_PATHS = ['config/plugins.php', 'storage/plugins.json', 'milpa.lock'];
+
     private readonly string $script;
 
     /** The PHP each observing process runs — found by {@see PhpBinary}, because under FrankenPHP `PHP_BINARY` is empty (0505). */
@@ -120,7 +123,7 @@ final class HouseRouteObserver
     {
         $dirs = [];
         foreach ($paths as $path) {
-            if (\in_array($path, ['config/plugins.php', 'storage/plugins.json', 'milpa.lock'], true)) {
+            if (\in_array($path, self::REGISTRY_PATHS, true)) {
                 return ['*'];
             }
             if (preg_match('~^(?:src|tests)/Plugins/([A-Za-z_][A-Za-z0-9_]*)/~', $path, $match) === 1) {
