@@ -17,6 +17,7 @@ namespace Milpa\AppRuntime\Sequence;
 use Milpa\Agent\Session;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\AgentTable;
+use Milpa\AppRuntime\Agent\CatalogueGrowth;
 use Milpa\AppRuntime\Agent\ConsentBridge;
 use Milpa\AppRuntime\Auth\PresentedToken;
 use Milpa\Auth\AuthContext;
@@ -27,6 +28,7 @@ use Milpa\AppRuntime\Agent\SessionIdentity;
 use Milpa\AppRuntime\Agent\SessionGrants;
 use Milpa\AppRuntime\Agent\SessionToolGate;
 use Milpa\AppRuntime\Agent\SubAgentSpawner;
+use Milpa\AppRuntime\Agent\TransitionGate;
 use Milpa\AppRuntime\Identity\FileEnrollmentStore;
 use Milpa\AppRuntime\Identity\IdentityConfig;
 use Milpa\AppRuntime\Policy\PolicyConfig;
@@ -138,36 +140,23 @@ final class GovernedDoor
 
     /**
      * A step can enable a new provider. Both agent sessions and step-by-step recipes
-     * re-read the catalogue on a miss only when config/operations.php changed (0226).
-     * Projection and the consent gate always see the same snapshot. Each invocation
-     * keeps its own registry and stamp, including nested or resumed sessions.
+     * re-read the catalogue when config/operations.php changed (0226, 1317).
+     * Projection, trial confinement and the consent gate always see the same snapshot.
+     *
+     * @param (\Closure(list<Operation>): void)|null $onGrown
      *
      * @return \Closure(string): void
      */
-    public static function whenGrown(Kernel $kernel, string $root, ToolRegistry $registry, ?SessionToolGate $gate): \Closure
-    {
-        $declared = $root . '/config/operations.php';
-        $stamp = static fn (): string => is_file($declared) ? (string) hash_file('xxh128', $declared) : '';
-        $folded = $stamp();
-        return static function (string $tool) use ($kernel, $root, $registry, $gate, $stamp, &$folded): void {
-            if ($registry->getDefinition($tool) !== null) {
-                return;
-            }
-            $now = $stamp();
-            if ($now === $folded) {
-                return;
-            }
-            $folded = $now;
-            $all = Operations::all($kernel, $root);
-            $fresh = array_values(array_filter(
-                $all,
-                static fn (Operation $op): bool => AgentTable::offers($op) && $registry->getDefinition(McpProjector::toolName($op->name)) === null,
-            ));
-            if ($fresh !== []) {
-                (new McpProjector(\Milpa\AppRuntime\Support\AppKernel::dispatcherOf($kernel)))->projectAll($fresh, $registry, $kernel->container());
-            }
-            $gate?->sees($all);
-        };
+    public static function whenGrown(
+        Kernel $kernel,
+        string $root,
+        ToolRegistry $registry,
+        ?SessionToolGate $gate,
+        bool $readOnly = false,
+        ?TransitionGate $frontier = null,
+        ?\Closure $onGrown = null,
+    ): \Closure {
+        return CatalogueGrowth::watch($kernel, $root, $registry, $gate, $readOnly, $frontier, $onGrown);
     }
 
     /**

@@ -224,7 +224,7 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
     public function __construct(
         ToolRegistry $inner,
         private readonly TrialRouter $router,
-        private readonly array $operations,
+        private array $operations,
         private readonly ?SessionStore $sessions = null,
         private readonly ?string $sessionId = null,
         private readonly ?\Closure $screenDrafts = null,
@@ -232,6 +232,17 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
     ) {
         parent::__construct($inner);
         $this->multipart = new MultipartTrialContinuation($router, $sessions, $sessionId);
+    }
+
+    /**
+     * Update the operation catalogue this decorator routes and decorates after a live capability
+     * enable (greenhouse decisions/0226, evidence/1317).
+     *
+     * @param list<Operation> $operations
+     */
+    public function sees(array $operations): void
+    {
+        $this->operations = $operations;
     }
 
     /**
@@ -255,7 +266,7 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
 
         // Validate a composable selector only after the confinement gate.
         $error = $this->router->confinementRefusal($operation)
-            ?? $this->router->workspaceError($operation, $args, TrialRouter::targetPlugin($operation, $args));
+            ?? $this->router->workspaceError($operation, $args, TrialRouter::targetPlugin($operation, $args), $this->sessions, $this->sessionId);
         if ($error !== null) {
             return ToolResult::error($error);
         }

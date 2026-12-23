@@ -553,7 +553,13 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         if ($root === null) {
             return null;
         }
-        $workspaceError = $this->trialRouter->workspaceError($operacion, $arguments, TrialRouter::targetPlugin($operacion, $arguments));
+        $workspaceError = $this->trialRouter->workspaceError(
+            $operacion,
+            $arguments,
+            TrialRouter::targetPlugin($operacion, $arguments),
+            $this->sessions,
+            $this->session->id,
+        );
         if ($workspaceError !== null) {
             return $workspaceError;
         }

@@ -2835,6 +2835,7 @@ class AgentOperations implements CommandProvider
                 $store->recordRunTermination($sessionId, $termination);
             });
         }
+        $prevSoloLectura = $this->soloLecturaEnVuelta;
         try {
             // Lo que ESTA sesión ya consintió, puesto donde `ask()` lo lee sin cambiar su firma:
             // `ask()` es protected y el esqueleto lo sobrescribe, así que crecerle parámetros lo rompe.
@@ -2848,6 +2849,7 @@ class AgentOperations implements CommandProvider
             $this->catalogueForIntentClaims = $kernel instanceof Kernel
                 ? Operations::all($kernel, $kernel->root())
                 : [];
+            $this->soloLecturaEnVuelta = $veredictoCatalogo === 'reads';
             $this->sesionDeLosPermisos = $sessionId !== '' ? $sessionId : null;
             $this->intakeSession = $sessionId !== '' ? $sessionId : null;
             $this->declaredWindow = $declaredWindow;
@@ -2934,6 +2936,7 @@ class AgentOperations implements CommandProvider
 
             return $pista === null ? $fallo : $fallo + ['hint' => $pista];
         } finally {
+            $this->soloLecturaEnVuelta = $prevSoloLectura;
             $restorePolicy();
             FatalTermination::disarm();
             // One observation for each attempt that reached ask, including exceptional exits.
@@ -3203,6 +3206,8 @@ class AgentOperations implements CommandProvider
      * @var list<Operation>
      */
     private array $catalogueForIntentClaims = [];
+
+    private bool $soloLecturaEnVuelta = false;
 
     private ?string $sesionDeLosPermisos = null;
 
@@ -3814,12 +3819,19 @@ class AgentOperations implements CommandProvider
         if (($kernel = $this->kernel()) === null) {
             return null;
         }
+        $frontier = $this->config()?->get('agent.transitions.frontier') === true ? $this->foundationArrow() : null;
 
         return \Milpa\AppRuntime\Sequence\GovernedDoor::whenGrown(
             $kernel,
             $kernel->root(),
             $registry,
             $gate instanceof SessionToolGate ? $gate : null,
+            readOnly: $this->soloLecturaEnVuelta,
+            frontier: $frontier,
+            onGrown: function (array $all): void {
+                $this->catalogueForIntentClaims = $all;
+                $this->lastingCalls = null;
+            },
         );
     }
 

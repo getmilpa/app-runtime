@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\Agent\SessionStore;
 use Milpa\Command\Effect\Externality;
 use Milpa\Command\Effect\SubjectAttestation;
 use Milpa\Command\Effect\TrialConfinement;
@@ -321,18 +322,38 @@ final class TrialRouter
     }
 
     /**
-     * Fail-closed refusal when a composable call supplies an invalid, closed, stale, or cross-plugin `workspace`.
+     * Fail-closed refusal when a composable call supplies an invalid, closed, stale, or cross-plugin `workspace`,
+     * or when `make` omits `workspace` while this session already holds an open fresh trial for the target plugin.
      *
-     * Returns `null` when `workspace` was omitted or when the requested workspace is valid for this call.
+     * Returns `null` when `workspace` was omitted without an open conflicting trial or when the requested workspace is valid.
      *
      * @param array<string, mixed> $arguments
      */
-    public function workspaceError(Operation $operation, array $arguments, ?string $targetPlugin = null): ?string
-    {
+    public function workspaceError(
+        Operation $operation,
+        array $arguments,
+        ?string $targetPlugin = null,
+        ?SessionStore $sessions = null,
+        ?string $sessionId = null,
+    ): ?string {
+        if (!$this->isComposable($operation)) {
+            return null;
+        }
+        if (!array_key_exists('workspace', $arguments)) {
+            if ($operation->name === 'make' && $targetPlugin !== null) {
+                $openRefusal = OpenPluginTrials::refusalForOmittedWorkspace($this->root, $targetPlugin, $sessions, $sessionId);
+                if ($openRefusal !== null) {
+                    return $openRefusal;
+                }
+            }
+            if (!self::composes($operation, $arguments)) {
+                return null;
+            }
+        }
+
         $raw = array_key_exists('workspace', $arguments) ? $arguments['workspace'] : 'new';
 
         return match (true) {
-            !self::composes($operation, $arguments) || !$this->isComposable($operation) => null,
             !\is_string($raw) || trim($raw) === '' => 'Invalid workspace: pass "new" to open a composable trial or an open workspace id (w...). Nothing ran.',
             $raw !== 'new' && preg_match(self::WORKSPACE_PATTERN, $raw) !== 1 => "Invalid workspace «{$raw}»: pass \"new\" or an open workspace id (w...). Nothing ran.",
             !$this->runner->available() => 'Composable trials require an available confined trial runner. Nothing ran.',
@@ -370,10 +391,11 @@ final class TrialRouter
             return null;
         }
 
+        if ($this->workspaceError($operation, $arguments, self::targetPlugin($operation, $arguments)) !== null) {
+            return null;
+        }
+
         if (self::composes($operation, $arguments)) {
-            if ($this->workspaceError($operation, $arguments, self::targetPlugin($operation, $arguments)) !== null) {
-                return null;
-            }
             $requested = $arguments['workspace'] ?? 'new';
             if (\is_string($requested) && $requested !== 'new') {
                 $workspace = $this->workspace($requested);

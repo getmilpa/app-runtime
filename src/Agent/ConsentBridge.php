@@ -342,6 +342,7 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
             // arguments, once, before it expires (`decisions/0031`, untouched). The authority is the
             // grant, and the grant is just as durable whichever path the effect profile chose.
             $this->declareIfEffect($name, $args, $this->grantThatCovers($name, $args), appendWitness: $appendWitness, witnessOwner: $witnessOwner, planned: $planned);
+            $this->growAfterCapabilityEnable($name, $args, $result);
 
             return $this->redactForModel($result);
         }
@@ -399,8 +400,28 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
         ];
 
         $this->declareIfEffect($name, $args, $grant, appendWitness: $appendWitness, witnessOwner: $witnessOwner, planned: $planned);
+        $this->growAfterCapabilityEnable($name, $args, $executed);
 
         return $this->redactForModel($executed);
+    }
+
+    /**
+     * Re-fold the live catalogue immediately after a real `capabilities:enable` lands so the very
+     * next `getToolSummaries()` exposes newly registered tools without waiting for a restart
+     * (greenhouse decisions/0226, evidence/1317). Dry runs and failed enables never touch the offer.
+     *
+     * @param array<string, mixed> $args
+     */
+    private function growAfterCapabilityEnable(string $name, array $args, mixed $outcome): void
+    {
+        if ($this->grown === null || $name !== 'capabilities_enable') {
+            return;
+        }
+        if (($args['dry_run'] ?? false) === true || !\is_array($outcome) || ($outcome['ok'] ?? false) !== true) {
+            return;
+        }
+
+        ($this->grown)('');
     }
 
     /** Every actual gated invocation, including confirmation, has its own receipt boundary.

@@ -66,7 +66,7 @@ final class MultipartTrialContinuation
         if (is_array($properties) && !isset($properties['workspace'])) {
             $properties['workspace'] = [
                 'type' => 'string',
-                'description' => 'Optional trial workspace id. Pass "new" to start a composable trial. An implement start opens one by default. Pass the returned workspace id (w...) to keep authoring, registering, and testing in the same copy before one sandbox:promote.',
+                'description' => 'Optional trial workspace id. Pass "new" to start a composable trial. An implement start opens one by default. Pass the returned workspace id (w...) to keep authoring, registering, and testing in the same copy before one sandbox:promote. Omitting workspace on make is refused while an open trial for the target plugin exists.',
             ];
             $schema['properties'] = $properties;
         }
