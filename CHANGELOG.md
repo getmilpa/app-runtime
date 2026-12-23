@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.248.4](https://github.com/getmilpa/app-runtime/compare/v0.248.3...v0.248.4) (2026-12-23)
+
+
+### Bug Fixes
+
+* **work:** route SQL migrations through HouseWork instead of trial copies ([#973](https://github.com/getmilpa/app-runtime/issues/973)) ([03492e9](https://github.com/getmilpa/app-runtime/commit/03492e97078280c084991fa8bd2a5ee2f5b2d8d4))
+
 ## [0.248.3](https://github.com/getmilpa/app-runtime/compare/v0.248.2...v0.248.3) (2026-12-23)
 
 
