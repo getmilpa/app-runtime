@@ -49,15 +49,7 @@ final class LastTestRun
                 continue;
             }
             $arguments = \is_array($event->payload['arguments'] ?? null) ? $event->payload['arguments'] : [];
-            $declared = false;
-            foreach (self::DECLARING as $key) {
-                if (($arguments[$key] ?? null) === $reference) {
-                    $declared = true;
-
-                    break;
-                }
-            }
-            if (! $declared) {
+            if (!\in_array($reference, array_intersect_key($arguments, array_flip(self::DECLARING)), true)) {
                 continue;
             }
             if (($event->payload['ok'] ?? null) === true) {

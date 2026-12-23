@@ -142,15 +142,12 @@ final class LandedCalls
     public function reached(int $seq): ?bool
     {
         $call = $this->calls[$seq] ?? null;
-        if ($call === null || ! $call['succeeded']) {
-            return null;
-        }
 
-        if ($call['unchanged']) {
-            return false;
-        }
-
-        return ! $call['rehearsed'] || ($call['workspace'] !== null && isset($this->promoted[$call['workspace']]));
+        return match (true) {
+            $call === null || !$call['succeeded'] => null,
+            $call['unchanged'] => false,
+            default => !$call['rehearsed'] || ($call['workspace'] !== null && isset($this->promoted[$call['workspace']])),
+        };
     }
 
     /**
@@ -292,15 +289,12 @@ final class LandedCalls
     private static function carriedBy(array $payload, ?array $result): ?string
     {
         $asked = \is_array($payload['arguments'] ?? null) ? ($payload['arguments']['workspace'] ?? null) : null;
-        if ($result === null) {
-            $workspace = $payload['tool'] === 'sandbox_promote' ? $asked : null;
-        } else {
-            $evidence = \is_array($result['evidence'] ?? null) ? $result['evidence'] : [];
-            if (($evidence['predicate'] ?? null) !== 'promoted' || ! \is_array($result['promoted'] ?? null) || $result['promoted'] === []) {
-                return null;
-            }
-            $workspace = (\is_array($evidence['from'] ?? null) ? ($evidence['from']['workspace'] ?? null) : null) ?? $asked;
-        }
+        $workspace = match (true) {
+            $result === null => $payload['tool'] === 'sandbox_promote' ? $asked : null,
+            ($result['evidence']['predicate'] ?? null) !== 'promoted',
+            !\is_array($result['promoted'] ?? null), $result['promoted'] === [] => null,
+            default => $result['evidence']['from']['workspace'] ?? $asked,
+        };
 
         return \is_string($workspace) && $workspace !== '' ? $workspace : null;
     }

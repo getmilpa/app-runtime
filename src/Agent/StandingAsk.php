@@ -124,6 +124,12 @@ final class StandingAsk
      */
     public function explicitRoutes(): array
     {
+        return array_values($this->routesByPath());
+    }
+
+    /** @return array<array-key, string> Route text indexed by the same key used for subject lookup. */
+    private function routesByPath(): array
+    {
         preg_match_all(self::EXPLICIT_ROUTE, $this->text, $matches);
         $routes = [];
         foreach ($matches[1] as $path) {
@@ -131,7 +137,7 @@ final class StandingAsk
             $routes[self::pathKey($path)] ??= 'GET ' . ($path === '' ? '/' : $path);
         }
 
-        return array_values($routes);
+        return $routes;
     }
 
     /**
@@ -144,15 +150,9 @@ final class StandingAsk
      */
     public function namesSubject(string $subject): bool
     {
-        $explicit = $this->explicitRoutes();
+        $explicit = $this->routesByPath();
         if ($explicit !== []) {
-            foreach ($explicit as $route) {
-                if (self::pathKey(substr($route, 4)) === self::pathKey($subject)) {
-                    return true;
-                }
-            }
-
-            return false;
+            return isset($explicit[self::pathKey($subject)]);
         }
         if (!str_starts_with($subject, '/')) {
             return $this->namesIdentifier($subject);
