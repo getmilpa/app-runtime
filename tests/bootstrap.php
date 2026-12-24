@@ -14,5 +14,8 @@ declare(strict_types=1);
 
 require \dirname(__DIR__) . '/vendor/autoload.php';
 
+// Before any test calls sys_get_temp_dir(): isolate each parallel worker's temp directory.
+Milpa\AppRuntime\Tests\Suite\TempDirOfTheWorker::isolate();
+
 // Before any test: the suite's git reads nothing of the machine and reaches no signing key.
 Milpa\AppRuntime\Tests\Suite\GitOfTheSuite::isolate();

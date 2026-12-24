@@ -36,6 +36,7 @@
         "milpa/sql": "<0.2.2"
     },
     "require-dev": {
+        "brianium/paratest": "^7.8",
         "friendsofphp/php-cs-fixer": "^3.75",
         "milpa/agent": ">=0.55 <1.0",
         "milpa/ai-gateway": ">=0.42 <1.0",
