@@ -1,0 +1,396 @@
+<?php
+
+/**
+ * This file is part of milpa/app-runtime — the agent runtime a Milpa app installs, not copies.
+ *
+ * (c) Rodrigo Vicente - TeamX Agency — https://teamx.agency <hola@teamx.agency>
+ *
+ * @license Apache-2.0
+ *
+ * @link    https://github.com/getmilpa/app-runtime
+ */
+
+declare(strict_types=1);
+
+namespace Milpa\AppRuntime\Tests\Operations;
+
+use Milpa\AppRuntime\Agent\MissingPermission;
+use Milpa\AppRuntime\Agent\PluginAuthoringPolicy;
+use Milpa\AppRuntime\Agent\TrialRouter;
+use Milpa\AppRuntime\Agent\TrialRunner;
+use Milpa\AppRuntime\Config\MachineOverlay;
+use Milpa\AppRuntime\Operations\ConfigOperations;
+use Milpa\AppRuntime\Operations\HttpExposureOperations;
+use Milpa\AppRuntime\Support\AppKernel;
+use Milpa\AppRuntime\Support\HouseOpenApiSource;
+use Milpa\Command\CommandProvider;
+use Milpa\Command\Effect\Authority;
+use Milpa\Command\Effect\EffectProfile;
+use Milpa\Command\Effect\Externality;
+use Milpa\Command\Effect\Mutation;
+use Milpa\Command\Effect\Reversibility;
+use Milpa\Command\Effect\Subject;
+use Milpa\Command\Operation;
+use Milpa\Command\OperationHttpPolicy;
+use Milpa\Console\Consent;
+use Milpa\Container\DIContainer;
+use Milpa\Plugin\Contracts\BootWitnessInterface;
+use Milpa\ToolRuntime\Contracts\ToolContext;
+use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+
+final class HttpExposureOperationsTest extends TestCase
+{
+    private string $root;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->root = sys_get_temp_dir() . '/milpa-http-expose-' . bin2hex(random_bytes(4));
+        mkdir($this->root . '/config', 0o777, true);
+        file_put_contents($this->root . '/config/plugins.php', "<?php\n\nreturn [];\n");
+        file_put_contents(
+            $this->root . '/config/operations.php',
+            "<?php\n\nreturn [\\" . StubHttpExposureProvider::class . "::class];\n",
+        );
+        file_put_contents($this->root . '/config/http.php', <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+// Keep this header comment intact.
+return [
+    'expose' => [],
+    'middleware' => [
+        // Preserve middleware entry verbatim.
+        'ExampleMiddleware',
+    ],
+];
+PHP);
+    }
+
+    protected function tearDown(): void
+    {
+        foreach (glob($this->root . '/config/*') ?: [] as $file) {
+            @unlink($file);
+        }
+        @unlink($this->root . MachineOverlay::RUTA);
+        @rmdir($this->root . '/.milpa');
+        @rmdir($this->root . '/config');
+        @rmdir($this->root);
+        parent::tearDown();
+    }
+
+    private function op(string $name, ?DIContainer $container = null): Operation
+    {
+        $provider = new HttpExposureOperations($container ?? new DIContainer(), $this->root);
+        foreach ($provider->operations() as $operation) {
+            if ($operation->name === $name) {
+                return $operation;
+            }
+        }
+        self::fail("Operation {$name} not found.");
+    }
+
+    public function testExposeAndUnexposeCarryPrivilegedExecutablePostureAndNeverServeOverHttp(): void
+    {
+        $expose = $this->op('http:expose');
+        $unexpose = $this->op('http:unexpose');
+
+        foreach ([$expose, $unexpose] as $op) {
+            self::assertTrue($op->mutating);
+            self::assertFalse($op->requiresConfirmation);
+            self::assertSame(['http:write'], $op->scopes);
+            self::assertSame('operation', $op->namedTarget);
+            self::assertFalse($op->supportsSurface('http'));
+            self::assertTrue($op->supportsSurface('cli'));
+            self::assertTrue($op->supportsSurface('mcp'));
+            self::assertTrue(Consent::demanded($op));
+            self::assertSame(Authority::Privileged, $op->effectCeiling()->authority);
+            self::assertSame(Subject::Executable, $op->effectCeiling()->subject);
+        }
+
+        $router = new TrialRouter($this->root, new TrialRunner(), '/bin/true');
+        self::assertTrue($router->isComposable($expose));
+        self::assertTrue($router->isComposable($unexpose));
+    }
+
+    public function testExposesAndUnexposesDeclaredHttpOperationPreservingCommentsAndMiddleware(): void
+    {
+        $expose = $this->op('http:expose')->handler;
+        $unexpose = $this->op('http:unexpose')->handler;
+
+        $first = $expose(['operation' => 'demo:public_read']);
+        self::assertTrue($first['ok']);
+        self::assertSame(['demo:public_read'], $first['exposed']);
+        self::assertSame('config/http.php', $first['declared_in']);
+
+        $raw = (string) file_get_contents($this->root . '/config/http.php');
+        self::assertStringContainsString('// Keep this header comment intact.', $raw);
+        self::assertStringContainsString('// Preserve middleware entry verbatim.', $raw);
+        self::assertStringContainsString("'ExampleMiddleware'", $raw);
+
+        /** @var array{expose: list<string>, middleware: list<string>} $parsed */
+        $parsed = require $this->root . '/config/http.php';
+        self::assertSame(['demo:public_read'], $parsed['expose']);
+        self::assertSame(['ExampleMiddleware'], $parsed['middleware']);
+
+        // Idempotent second call leaves config unchanged.
+        $again = $expose(['operation' => 'demo:public_read']);
+        self::assertTrue($again['ok']);
+        self::assertTrue($again['already_exposed']);
+        self::assertSame($raw, (string) file_get_contents($this->root . '/config/http.php'));
+
+        // Round-trip removal returns expose to [].
+        $removed = $unexpose(['operation' => 'demo:public_read']);
+        self::assertTrue($removed['ok']);
+        self::assertSame([], $removed['exposed']);
+
+        /** @var array{expose: list<string>, middleware: list<string>} $afterRemove */
+        $afterRemove = require $this->root . '/config/http.php';
+        self::assertSame([], $afterRemove['expose']);
+        self::assertSame(['ExampleMiddleware'], $afterRemove['middleware']);
+    }
+
+    public function testRefusesWildcardUnknownNonHttpAndUnprotectedGuardedOperationsFailClosed(): void
+    {
+        $before = (string) file_get_contents($this->root . '/config/http.php');
+        $expose = $this->op('http:expose')->handler;
+
+        // 1. Wildcard refused
+        $wildcard = $expose(['operation' => '*']);
+        self::assertFalse($wildcard['ok']);
+        self::assertStringContainsString('Wildcard', (string) $wildcard['error']);
+
+        // 2. Unknown operation refused
+        $unknown = $expose(['operation' => 'nonexistent:op']);
+        self::assertFalse($unknown['ok']);
+        self::assertStringContainsString('not declared', (string) $unknown['error']);
+        self::assertContains('demo:public_read', $unknown['available_http_operations']);
+
+        // 3. CLI-only operation refused
+        $cliOnly = $expose(['operation' => 'demo:cli_only']);
+        self::assertFalse($cliOnly['ok']);
+        self::assertStringContainsString("'http' surface", (string) $cliOnly['error']);
+
+        // 4. Scoped operation without OperationHttpPolicy refused
+        $noPolicy = $expose(['operation' => 'demo:scoped_read']);
+        self::assertFalse($noPolicy['ok']);
+        self::assertStringContainsString('OperationHttpPolicy', (string) $noPolicy['error']);
+
+        // 5. Consent-demanding operation without scopes/permission refused even WITH policy
+        $withPolicyContainer = new DIContainer();
+        $withPolicyContainer->registerService(OperationHttpPolicy::class, new class () implements OperationHttpPolicy {
+            public function enforce(Operation $op, ServerRequestInterface $request): ?ResponseInterface
+            {
+                return null;
+            }
+        });
+        $exposeWithPolicy = $this->op('http:expose', $withPolicyContainer)->handler;
+
+        $unjudgable = $exposeWithPolicy(['operation' => 'demo:unjudgable_privileged']);
+        self::assertFalse($unjudgable['ok']);
+        self::assertStringContainsString('neither scopes nor permission', (string) $unjudgable['error']);
+
+        // Single-fault proof: none of the five refusals mutated config/http.php
+        self::assertSame($before, (string) file_get_contents($this->root . '/config/http.php'));
+
+        // Positive counterpart: scoped operation succeeds once OperationHttpPolicy is registered
+        $allowed = $exposeWithPolicy(['operation' => 'demo:scoped_read']);
+        self::assertTrue($allowed['ok']);
+        self::assertSame(['demo:scoped_read'], $allowed['exposed']);
+    }
+
+    public function testRefusesBlindEditWhenConfigHttpHasUnrecognisedShape(): void
+    {
+        $custom = "<?php\n\$list = [];\nreturn ['expose' => \$list, 'middleware' => []];\n";
+        file_put_contents($this->root . '/config/http.php', $custom);
+
+        $result = ($this->op('http:expose')->handler)(['operation' => 'demo:public_read']);
+
+        self::assertFalse($result['ok']);
+        self::assertSame('demo:public_read', $result['add_by_hand']);
+        self::assertSame($custom, (string) file_get_contents($this->root . '/config/http.php'));
+    }
+
+    public function testConfigSetRefusesHttpExposeAndPointsToHttpExposeOperation(): void
+    {
+        $set = null;
+        foreach (ConfigOperations::para($this->root)->operations() as $op) {
+            if ($op->name === 'config:set') {
+                $set = $op->handler;
+            }
+        }
+        self::assertNotNull($set);
+
+        $result = $set(['key' => 'http.expose', 'value' => ['demo:public_read']]);
+        self::assertFalse($result['ok']);
+        self::assertStringContainsString('config/http.php', (string) $result['error']);
+        self::assertStringContainsString('http:expose', (string) $result['hint']);
+
+        $mw = $set(['key' => 'http.middleware', 'value' => ['ExampleMiddleware']]);
+        self::assertFalse($mw['ok']);
+        self::assertStringContainsString('config/http.php', (string) $mw['error']);
+        self::assertFileDoesNotExist($this->root . MachineOverlay::RUTA);
+    }
+
+    public function testHouseOpenApiSourceReflectsExposedAndUnexposedOperations(): void
+    {
+        file_put_contents(
+            $this->root . '/config/boot.php',
+            "<?php\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), 'plugins' => []];\n",
+        );
+        $kernel = AppKernel::boot($this->root);
+        $source = new HouseOpenApiSource($kernel, 'Demo', '0.1.0');
+
+        self::assertSame([], $source->operations());
+
+        $exposed = ($this->op('http:expose')->handler)(['operation' => 'demo:public_read']);
+        self::assertTrue($exposed['ok']);
+        self::assertSame(['demo:public_read'], array_map(static fn (Operation $op): string => $op->name, $source->operations()));
+
+        $unexposed = ($this->op('http:unexpose')->handler)(['operation' => 'demo:public_read']);
+        self::assertTrue($unexposed['ok']);
+        self::assertSame([], $source->operations());
+
+        // Idempotent unexpose of absent operation
+        $again = ($this->op('http:unexpose')->handler)(['operation' => 'demo:public_read']);
+        self::assertTrue($again['ok']);
+        self::assertTrue($again['already_absent']);
+    }
+
+    public function testBootWitnessGatesConfigHttpWritesFailClosed(): void
+    {
+        $before = (string) file_get_contents($this->root . '/config/http.php');
+        $refusing = new DIContainer();
+        $refusing->registerService(BootWitnessInterface::class, new class () implements BootWitnessInterface {
+            public function writeIfItBoots(array $writes, callable $commit, bool $recovery = false, array $deletes = []): array
+            {
+                return ['refused' => 'Boot probe failed with simulated error.', 'said' => ['boot_checked' => true]];
+            }
+        });
+
+        $denied = ($this->op('http:expose', $refusing)->handler)(['operation' => 'demo:public_read']);
+        self::assertFalse($denied['ok']);
+        self::assertSame('Boot probe failed with simulated error.', $denied['error']);
+        self::assertTrue($denied['boot_checked']);
+        self::assertSame($before, (string) file_get_contents($this->root . '/config/http.php'));
+
+        $accepting = new DIContainer();
+        $accepting->registerService(BootWitnessInterface::class, new class () implements BootWitnessInterface {
+            public function writeIfItBoots(array $writes, callable $commit, bool $recovery = false, array $deletes = []): array
+            {
+                $commit();
+
+                return ['refused' => null, 'said' => ['boot_checked' => true]];
+            }
+        });
+
+        $ok = ($this->op('http:expose', $accepting)->handler)(['operation' => 'demo:public_read']);
+        self::assertTrue($ok['ok']);
+        self::assertTrue($ok['boot_checked']);
+        self::assertSame(['demo:public_read'], $ok['exposed']);
+    }
+
+    public function testPromotionAuthorizesConfigHttpOnlyWithHttpWriteScope(): void
+    {
+        $source = sys_get_temp_dir() . '/milpa-http-source-' . bin2hex(random_bytes(4));
+        mkdir($source . '/config', 0o777, true);
+        copy($this->root . '/config/http.php', $source . '/config/http.php');
+
+        try {
+            $policy = new PluginAuthoringPolicy($this->root);
+
+            $allowed = new ToolContext(principal: 'user:operator', scopes: [HttpExposureOperations::SCOPE]);
+            $policy->authorizePaths($allowed, [HttpExposureOperations::CONFIG_PATH], $source);
+
+            $denied = new ToolContext(principal: 'user:author', scopes: ['plugins.Demo:write']);
+            $this->expectException(MissingPermission::class);
+            $this->expectExceptionMessage(HttpExposureOperations::SCOPE);
+            $policy->authorizePaths($denied, [HttpExposureOperations::CONFIG_PATH], $source);
+        } finally {
+            @unlink($source . '/config/http.php');
+            @rmdir($source . '/config');
+            @rmdir($source);
+        }
+    }
+
+    public function testHandlesValidationAndRewriteEdgeCasesFailClosed(): void
+    {
+        self::assertFalse(($this->op('http:expose')->handler)(['operation' => '   '])['ok']);
+        self::assertFalse(($this->op('http:unexpose')->handler)(['operation' => ''])['ok']);
+
+        // Nested 'expose' key inside middleware does not confuse the top-level rewrite
+        $nested = "<?php\nreturn [\n    \"expose\" => [],\n    'middleware' => ['nested' => ['expose' => []]],\n];\n";
+        $rewritten = HttpExposureOperations::rewriteExposeList($nested, ['demo:public_read']);
+        self::assertNotNull($rewritten);
+        self::assertStringContainsString("'nested' => ['expose' => []]", $rewritten);
+        self::assertStringContainsString("'demo:public_read',", $rewritten);
+
+        // Duplicate top-level expose key or missing return/array refused
+        self::assertNull(HttpExposureOperations::rewriteExposeList("<?php\nreturn ['expose' => [], 'expose' => []];\n", ['a']));
+        self::assertNull(HttpExposureOperations::rewriteExposeList("<?php\n\$x = 1;\n", ['a']));
+        self::assertNull(HttpExposureOperations::rewriteExposeList("<?php\nreturn array('expose' => []);\n", ['a']));
+
+        // Broken or missing config/http.php refused cleanly
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn 'not-an-array';\n");
+        self::assertFalse(($this->op('http:expose')->handler)(['operation' => 'demo:public_read'])['ok']);
+
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => 'not-a-list'];\n");
+        self::assertFalse(($this->op('http:unexpose')->handler)(['operation' => 'demo:public_read'])['ok']);
+
+        unlink($this->root . '/config/http.php');
+        self::assertFalse(($this->op('http:expose')->handler)(['operation' => 'demo:public_read'])['ok']);
+    }
+}
+
+/** @internal Test fixture provider declaring public, scoped, CLI-only, and unjudgable operations. */
+final class StubHttpExposureProvider implements CommandProvider
+{
+    public function operations(): array
+    {
+        return [
+            new Operation(
+                name: 'demo:public_read',
+                description: 'Public HTTP read operation',
+                handler: static fn (array $input): array => ['ok' => true],
+                inputSchema: ['type' => 'object', 'properties' => []],
+                effects: EffectProfile::readOnly(),
+                surfaces: ['cli', 'mcp', 'http'],
+            ),
+            new Operation(
+                name: 'demo:scoped_read',
+                description: 'Scoped HTTP read operation',
+                handler: static fn (array $input): array => ['ok' => true],
+                inputSchema: ['type' => 'object', 'properties' => []],
+                scopes: ['demo:read'],
+                effects: EffectProfile::readOnly(),
+                surfaces: ['cli', 'mcp', 'http'],
+            ),
+            new Operation(
+                name: 'demo:cli_only',
+                description: 'CLI-only operation',
+                handler: static fn (array $input): array => ['ok' => true],
+                inputSchema: ['type' => 'object', 'properties' => []],
+                effects: EffectProfile::readOnly(),
+                surfaces: ['cli'],
+            ),
+            new Operation(
+                name: 'demo:unjudgable_privileged',
+                description: 'Privileged operation without scopes or permission',
+                handler: static fn (array $input): array => ['ok' => true],
+                inputSchema: ['type' => 'object', 'properties' => []],
+                mutating: true,
+                effects: new EffectProfile(
+                    mutation: Mutation::Persistent,
+                    externality: Externality::None,
+                    reversibility: Reversibility::ManualRecovery,
+                    authority: Authority::Privileged,
+                    subject: Subject::Executable,
+                ),
+                surfaces: ['cli', 'http'],
+            ),
+        ];
+    }
+}
