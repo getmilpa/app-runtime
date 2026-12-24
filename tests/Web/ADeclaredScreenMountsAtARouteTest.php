@@ -23,7 +23,6 @@ use Milpa\AppRuntime\Web\ScreenRoute;
 use Milpa\AppRuntime\Web\ScreenStore;
 use Milpa\Command\Operation;
 use Milpa\Container\DIContainer;
-use Milpa\Data\EntityInterface;
 use Milpa\Data\InMemoryRepository;
 use Milpa\Http\HttpMethod;
 use Milpa\Http\Routing\Route;
@@ -367,37 +366,6 @@ final class ADeclaredScreenMountsAtARouteTest extends TestCase
         self::assertSame(1, preg_match('~<section data-milpa-component="content".*?</section>~s', $html, $match), $html);
 
         return $match[0];
-    }
-}
-
-/** A generated-shape entity that declares what of it is public. */
-final readonly class MountedPost implements EntityInterface
-{
-    public const PUBLIC_WHEN = 'published';
-
-    public function __construct(
-        public int|string|null $id,
-        public string $title,
-        public string $body,
-        public bool $published,
-    ) {
-    }
-
-    public function id(): int|string|null
-    {
-        return $this->id;
-    }
-
-    /** @return array<string, mixed> */
-    public function toArray(): array
-    {
-        return ['id' => $this->id, 'title' => $this->title, 'body' => $this->body, 'published' => $this->published];
-    }
-
-    /** @param array<string, mixed> $row */
-    public static function fromArray(array $row): static
-    {
-        return new self($row['id'] ?? null, $row['title'], $row['body'], $row['published']);
     }
 }
 

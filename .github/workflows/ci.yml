@@ -29,7 +29,8 @@ jobs:
         uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: ${{ matrix.php }}
-          coverage: xdebug
+          coverage: pcov
+          ini-values: pcov.directory=.
 
       # The family's one copy of this gate lives in getmilpa/devtools. It reads this pull request's
       # title, body and commits (or the commits a push added) and needs nothing from the checkout.
@@ -67,11 +68,9 @@ jobs:
       - name: PHPStan
         run: vendor/bin/phpstan analyse src --no-progress
 
-      - name: PHPUnit + coverage floor
-        env:
-          XDEBUG_MODE: coverage
+      - name: PHPUnit (parallel) + coverage floor
         run: |
-          vendor/bin/phpunit --testsuite AppRuntime --coverage-clover=build/clover.xml
+          vendor/bin/paratest --processes=4 --testsuite AppRuntime --coverage-clover=build/clover.xml
           # 95, no 96: tres superficies sólo se prueban con una app arrancada y viven excluidas
           # en phpunit.xml, con el motivo escrito ahí. Medido sobre el resto: 95.97 %.
           php tools/coverage-floor.php build/clover.xml 95
