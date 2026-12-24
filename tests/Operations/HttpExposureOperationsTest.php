@@ -97,12 +97,12 @@ PHP);
     {
         $expose = $this->op('http:expose');
         $unexpose = $this->op('http:unexpose');
+        $openapi = $this->op('http:openapi');
 
-        foreach ([$expose, $unexpose] as $op) {
+        foreach ([$expose, $unexpose, $openapi] as $op) {
             self::assertTrue($op->mutating);
             self::assertFalse($op->requiresConfirmation);
             self::assertSame(['http:write'], $op->scopes);
-            self::assertSame('operation', $op->namedTarget);
             self::assertFalse($op->supportsSurface('http'));
             self::assertTrue($op->supportsSurface('cli'));
             self::assertTrue($op->supportsSurface('mcp'));
@@ -110,10 +110,13 @@ PHP);
             self::assertSame(Authority::Privileged, $op->effectCeiling()->authority);
             self::assertSame(Subject::Executable, $op->effectCeiling()->subject);
         }
+        self::assertSame('operation', $expose->namedTarget);
+        self::assertSame('operation', $unexpose->namedTarget);
 
         $router = new TrialRouter($this->root, new TrialRunner(), '/bin/true');
         self::assertTrue($router->isComposable($expose));
         self::assertTrue($router->isComposable($unexpose));
+        self::assertTrue($router->isComposable($openapi));
     }
 
     public function testExposesAndUnexposesDeclaredHttpOperationPreservingCommentsAndMiddleware(): void
@@ -342,6 +345,68 @@ PHP);
 
         unlink($this->root . '/config/http.php');
         self::assertFalse(($this->op('http:expose')->handler)(['operation' => 'demo:public_read'])['ok']);
+    }
+
+    public function testHttpOpenApiMountsUpdatesUnmountsAndPreservesCommentsAndMiddleware(): void
+    {
+        $mount = ($this->op('http:openapi')->handler)([]);
+        self::assertTrue($mount['ok'], json_encode($mount) ?: '');
+        self::assertSame('/openapi.json', $mount['openapi']);
+        self::assertSame('config/http.php', $mount['declared_in']);
+
+        $raw = (string) file_get_contents($this->root . '/config/http.php');
+        self::assertStringContainsString('// Keep this header comment intact.', $raw);
+        self::assertStringContainsString('// Preserve middleware entry verbatim.', $raw);
+        self::assertStringContainsString("'ExampleMiddleware'", $raw);
+        self::assertSame('/openapi.json', (require $this->root . '/config/http.php')['openapi'] ?? null);
+
+        // Idempotent repeat mount.
+        $again = ($this->op('http:openapi')->handler)(['path' => '/openapi.json/']);
+        self::assertTrue($again['ok']);
+        self::assertTrue($again['already_mounted'] ?? false);
+
+        // Update path cleanly.
+        $custom = ($this->op('http:openapi')->handler)(['path' => '/docs/spec.json']);
+        self::assertTrue($custom['ok']);
+        self::assertSame('/docs/spec.json', $custom['openapi']);
+        self::assertSame('/docs/spec.json', (require $this->root . '/config/http.php')['openapi'] ?? null);
+
+        // Unmount sets 'openapi' => false without losing expose or middleware.
+        $off = ($this->op('http:openapi')->handler)(['enabled' => false]);
+        self::assertTrue($off['ok']);
+        self::assertFalse($off['openapi']);
+        self::assertFalse((require $this->root . '/config/http.php')['openapi'] ?? true);
+
+        // Idempotent repeat unmount.
+        $offAgain = ($this->op('http:openapi')->handler)(['enabled' => false]);
+        self::assertTrue($offAgain['ok']);
+        self::assertTrue($offAgain['already_disabled'] ?? false);
+    }
+
+    public function testHttpOpenApiRefusesInvalidPathsAndConfigSetHttpOpenApi(): void
+    {
+        foreach (['', 'openapi.json', '/', '/openapi/{id}', '/openapi.json?a=1', '/openapi#top', '/a//b', '/open api'] as $bad) {
+            $res = ($this->op('http:openapi')->handler)(['path' => $bad]);
+            self::assertFalse($res['ok'], "Expected invalid path {$bad} to be refused");
+        }
+
+        self::assertFalse(($this->op('http:openapi')->handler)(['enabled' => 'yes'])['ok']);
+        self::assertFalse(($this->op('http:openapi')->handler)(['path' => 123])['ok']);
+
+        $configOps = (new ConfigOperations(new DIContainer(), $this->root))->operations();
+        $setOp = null;
+        foreach ($configOps as $op) {
+            if ($op->name === 'config:set') {
+                $setOp = $op;
+                break;
+            }
+        }
+        self::assertNotNull($setOp);
+        $refused = ($setOp->handler)(['key' => 'http.openapi', 'value' => '/openapi.json']);
+        self::assertFalse($refused['ok']);
+        self::assertStringContainsString('config/http.php', (string) ($refused['error'] ?? ''));
+        self::assertStringContainsString('http:openapi', (string) ($refused['hint'] ?? ''));
+        self::assertFileDoesNotExist($this->root . MachineOverlay::RUTA);
     }
 }
 
