@@ -1166,6 +1166,19 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
 
                 continue;
             }
+            // Governed HTTP operation exposure (`http:expose` / `http:unexpose`) rehearses inside a trial like
+            // `plugins.register`, and its artifact is `config/http.php`. Promotion preserves that narrow authority
+            // (`http:write`) and refuses any principal without it (greenhouse evidence/1321).
+            if ($path === \Milpa\AppRuntime\Operations\HttpExposureOperations::CONFIG_PATH) {
+                if (!$context->hasScope(\Milpa\AppRuntime\Operations\HttpExposureOperations::SCOPE)) {
+                    throw new MissingPermission(
+                        \Milpa\AppRuntime\Operations\HttpExposureOperations::SCOPE,
+                        "Missing required permission '" . \Milpa\AppRuntime\Operations\HttpExposureOperations::SCOPE . "' for HTTP operation exposure.",
+                    );
+                }
+
+                continue;
+            }
             if (!preg_match('~^(?:src|tests)/Plugins/([A-Za-z_][A-Za-z0-9_]*)/~D', $path, $match)) {
                 throw new \RuntimeException("Export '{$path}' is outside a plugin write set.");
             }

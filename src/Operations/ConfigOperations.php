@@ -396,6 +396,15 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
         if ($llave === '') {
             return ['ok' => false, 'error' => 'a key is required — the dotted path Config::get asks for'];
         }
+        if ($llave === 'http.expose' || $llave === 'http.middleware') {
+            return [
+                'ok' => false,
+                'error' => "Configuration key '{$llave}' is owned by config/http.php, not .milpa/agent.json (greenhouse evidence/1321).",
+                'hint' => $llave === 'http.expose'
+                    ? 'Use `http:expose` (or `http:unexpose`) to expose or remove operations in config/http.php.'
+                    : 'Declare global PSR-15 middleware directly in config/http.php.',
+            ];
+        }
 
         try {
             // AgentKeys is the type authority for both the catalogue and this write. A second map

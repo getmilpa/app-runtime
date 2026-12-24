@@ -68,6 +68,8 @@ final class TrialRouter
         'edit',
         'test',
         'plugins.register',
+        'http:expose',
+        'http:unexpose',
         'component:define',
         'screen:declare',
         'ui:theme:set',
