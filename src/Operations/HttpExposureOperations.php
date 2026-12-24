@@ -27,6 +27,8 @@ use Milpa\Command\Operation;
 use Milpa\Command\OperationHttpPolicy;
 use Milpa\Console\Consent;
 use Milpa\Interfaces\Di\DIContainerInterface;
+use Milpa\OpenApi\Http\OpenApiController;
+use Milpa\OpenApi\OpenApiSourceInterface;
 use Milpa\Plugin\Contracts\BootWitnessInterface;
 
 /**
@@ -53,7 +55,7 @@ final readonly class HttpExposureOperations implements CommandProvider
     }
 
     /**
-     * Returns the two governed HTTP exposure operations (`http:expose`, `http:unexpose`).
+     * Returns the governed HTTP exposure operations (`http:expose`, `http:unexpose`, `http:openapi`).
      *
      * @return list<Operation>
      */
@@ -96,6 +98,45 @@ final readonly class HttpExposureOperations implements CommandProvider
                 surfaces: ['cli', 'mcp'],
                 namedTarget: 'operation',
             ),
+            new Operation(
+                name: 'http:openapi',
+                description: 'Mount or unmount the live OpenAPI 3.1 HTTP specification endpoint (default GET /openapi.json) in config/http.php so OperationsHttpPlugin serves it. Requires milpa/openapi when enabling; off by default.',
+                handler: fn (array $input): array => $this->configureOpenApi($input),
+                inputSchema: self::openApiSchema(),
+                mutating: true,
+                scopes: [self::SCOPE],
+                effects: new EffectProfile(
+                    mutation: Mutation::Persistent,
+                    externality: Externality::None,
+                    reversibility: Reversibility::Guaranteed,
+                    authority: Authority::Privileged,
+                    subject: Subject::Executable,
+                    rollbackContract: 'http:openapi',
+                ),
+                surfaces: ['cli', 'mcp'],
+            ),
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private static function openApiSchema(): array
+    {
+        return [
+            'type' => 'object',
+            'additionalProperties' => false,
+            'properties' => [
+                'enabled' => [
+                    'type' => 'boolean',
+                    'default' => true,
+                    'description' => 'Mount the OpenAPI HTTP endpoint when true, or unmount it when false (default: true).',
+                ],
+                'path' => [
+                    'type' => 'string',
+                    'default' => '/openapi.json',
+                    'minLength' => 2,
+                    'description' => 'Literal GET path where the OpenAPI 3.1 JSON document is served (default: /openapi.json).',
+                ],
+            ],
         ];
     }
 
@@ -181,7 +222,7 @@ final readonly class HttpExposureOperations implements CommandProvider
 
         $updated = [...$current, $name];
 
-        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $name, exposed: true);
+        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $name, exposed: true, openApiMounted: $loaded['openapi'] !== false);
     }
 
     /**
@@ -218,7 +259,111 @@ final readonly class HttpExposureOperations implements CommandProvider
             static fn (string $entry): bool => $entry !== $name,
         ));
 
-        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $name, exposed: false);
+        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $name, exposed: false, openApiMounted: $loaded['openapi'] !== false);
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     *
+     * @return array<string, mixed>
+     */
+    private function configureOpenApi(array $input): array
+    {
+        $enabled = \array_key_exists('enabled', $input) ? $input['enabled'] : true;
+        if (!\is_bool($enabled)) {
+            return ['ok' => false, 'error' => "'enabled' must be a boolean."];
+        }
+
+        $root = $this->resolveRoot();
+        $loaded = $this->loadHttpConfig($root);
+        if ($loaded['error'] !== null) {
+            return ['ok' => false, 'error' => $loaded['error']];
+        }
+
+        $target = false;
+        if ($enabled) {
+            if (!interface_exists(OpenApiSourceInterface::class)) {
+                return [
+                    'ok' => false,
+                    'error' => 'milpa/openapi is not installed in this house. Enable it first (`capabilities:enable milpa/openapi --sign`) before mounting an OpenAPI HTTP endpoint.',
+                ];
+            }
+            if (!class_exists(OpenApiController::class)) {
+                return [
+                    'ok' => false,
+                    'error' => 'Upgrade milpa/openapi to >=0.3.0 (provides Milpa\\OpenApi\\Http\\OpenApiController) before mounting an OpenAPI HTTP endpoint.',
+                ];
+            }
+
+            $rawPath = \array_key_exists('path', $input) ? $input['path'] : '/openapi.json';
+            if (!\is_string($rawPath)) {
+                return ['ok' => false, 'error' => "'path' must be a literal GET path string of the form /<path>."];
+            }
+            $normalized = self::normalizeOpenApiPath($rawPath);
+            if ($normalized === null) {
+                return [
+                    'ok' => false,
+                    'error' => "OpenAPI HTTP path «{$rawPath}» must be a literal GET path starting with \"/\" (no root \"/\", parameters, query, fragment, empty segments, or spaces; form: /<path>).",
+                ];
+            }
+            $target = $normalized;
+        }
+
+        if ($loaded['openapi'] === $target) {
+            return [
+                'ok' => true,
+                'openapi' => $target,
+                'declared_in' => 'config/http.php',
+                $enabled ? 'already_mounted' : 'already_disabled' => true,
+            ];
+        }
+
+        $rewritten = self::rewriteOpenApiSetting($loaded['source'], $target);
+        if ($rewritten === null) {
+            return [
+                'ok' => false,
+                'error' => 'The shape of config/http.php is not one http:openapi recognises, so it was not edited blind.',
+            ];
+        }
+
+        $writeResult = $this->writeConfigFile($loaded['file'], $rewritten);
+        if (!$writeResult['ok']) {
+            return $writeResult;
+        }
+
+        return [
+            'ok' => true,
+            'openapi' => $target,
+            'declared_in' => 'config/http.php',
+            ...$writeResult['said'],
+            'hint' => \is_string($target)
+                ? "Active on the next boot/request — GET {$target} serves the live OpenAPI 3.1 document from config/http.php."
+                : 'Unmounted from config/http.php — OpenAPI HTTP endpoint inactive on the next boot/request.',
+        ];
+    }
+
+    /**
+     * Validates and normalizes a literal GET path for mounting the OpenAPI document, returning null if invalid.
+     */
+    public static function normalizeOpenApiPath(string $path): ?string
+    {
+        $trimmed = trim($path);
+        if (
+            $trimmed === ''
+            || !str_starts_with($trimmed, '/')
+            || str_contains($trimmed, '?')
+            || str_contains($trimmed, '#')
+            || str_contains($trimmed, '{')
+            || str_contains($trimmed, '}')
+            || str_contains($trimmed, '//')
+            || preg_match('~\A/[A-Za-z0-9._/-]*\z~', $trimmed) !== 1
+        ) {
+            return null;
+        }
+
+        $normalized = rtrim($trimmed, '/');
+
+        return $normalized === '' ? null : $normalized;
     }
 
     private function resolveRoot(): string
@@ -227,31 +372,40 @@ final readonly class HttpExposureOperations implements CommandProvider
     }
 
     /**
-     * @return array{file: string, source: string, expose: list<string>, error: ?string}
+     * @return array{file: string, source: string, expose: list<string>, openapi: string|false, error: ?string}
      */
     private function loadHttpConfig(string $root): array
     {
         $file = $root . '/config/http.php';
         if (!is_file($file)) {
-            return ['file' => $file, 'source' => '', 'expose' => [], 'error' => 'config/http.php does not exist in this house.'];
+            return ['file' => $file, 'source' => '', 'expose' => [], 'openapi' => false, 'error' => 'config/http.php does not exist in this house.'];
         }
 
         $source = file_get_contents($file);
         if ($source === false || trim($source) === '') {
-            return ['file' => $file, 'source' => '', 'expose' => [], 'error' => 'Could not read config/http.php.'];
+            return ['file' => $file, 'source' => '', 'expose' => [], 'openapi' => false, 'error' => 'Could not read config/http.php.'];
         }
 
         $config = require $file;
         if (!\is_array($config)) {
-            return ['file' => $file, 'source' => $source, 'expose' => [], 'error' => 'config/http.php must return an array.'];
+            return ['file' => $file, 'source' => $source, 'expose' => [], 'openapi' => false, 'error' => 'config/http.php must return an array.'];
         }
 
         $expose = $config['expose'] ?? [];
         if (!\is_array($expose) || !array_is_list($expose) || array_filter($expose, 'is_string') !== $expose) {
-            return ['file' => $file, 'source' => $source, 'expose' => [], 'error' => "config/http.php 'expose' must be a list of operation names."];
+            return ['file' => $file, 'source' => $source, 'expose' => [], 'openapi' => false, 'error' => "config/http.php 'expose' must be a list of operation names."];
         }
 
-        return ['file' => $file, 'source' => $source, 'expose' => $expose, 'error' => null];
+        $rawOpenApi = $config['openapi'] ?? false;
+        if ($rawOpenApi === false) {
+            $openapi = false;
+        } elseif (\is_string($rawOpenApi) && trim($rawOpenApi) !== '') {
+            $openapi = self::normalizeOpenApiPath($rawOpenApi) ?? false;
+        } else {
+            return ['file' => $file, 'source' => $source, 'expose' => $expose, 'openapi' => false, 'error' => "config/http.php 'openapi' must be false or a literal GET path string."];
+        }
+
+        return ['file' => $file, 'source' => $source, 'expose' => $expose, 'openapi' => $openapi, 'error' => null];
     }
 
     /**
@@ -313,6 +467,7 @@ final readonly class HttpExposureOperations implements CommandProvider
         array $updated,
         string $operation,
         bool $exposed,
+        bool $openApiMounted,
     ): array {
         $rewritten = self::rewriteExposeList($source, $updated);
         if ($rewritten === null) {
@@ -323,6 +478,32 @@ final readonly class HttpExposureOperations implements CommandProvider
             ];
         }
 
+        $writeResult = $this->writeConfigFile($file, $rewritten, $operation);
+        if (!$writeResult['ok']) {
+            return $writeResult;
+        }
+
+        $hint = $exposed
+            ? (!$openApiMounted && interface_exists(OpenApiSourceInterface::class)
+                ? 'Active on the next boot/request — run `routes:list` or `openapi:export`, or publish GET /openapi.json with `http:openapi`.'
+                : 'Active on the next boot/request — run `routes:list` or `openapi:export` to inspect the exposed HTTP surface.')
+            : 'Removed from config/http.php — inactive on the next boot/request.';
+
+        return [
+            'ok' => true,
+            'operation' => $operation,
+            'exposed' => $updated,
+            'declared_in' => 'config/http.php',
+            ...$writeResult['said'],
+            'hint' => $hint,
+        ];
+    }
+
+    /**
+     * @return array{ok: true, said: array<string, mixed>}|array{ok: false, error: string, add_by_hand?: string}
+     */
+    private function writeConfigFile(string $file, string $rewritten, ?string $addByHand = null): array
+    {
         $written = false;
         $write = static function () use ($file, $rewritten, &$written): void {
             $written = file_put_contents($file, $rewritten) !== false;
@@ -347,19 +528,117 @@ final readonly class HttpExposureOperations implements CommandProvider
             return ['ok' => false, 'error' => $boot['refused'], ...$boot['said']];
         }
         if (!$written) {
-            return ['ok' => false, 'error' => 'Could not write config/http.php.', 'add_by_hand' => $operation];
+            $error = ['ok' => false, 'error' => 'Could not write config/http.php.'];
+            if ($addByHand !== null) {
+                $error['add_by_hand'] = $addByHand;
+            }
+
+            return $error;
         }
 
-        return [
-            'ok' => true,
-            'operation' => $operation,
-            'exposed' => $updated,
-            'declared_in' => 'config/http.php',
-            ...$boot['said'],
-            'hint' => $exposed
-                ? 'Active on the next boot/request — run `routes:list` or `openapi:export` to inspect the exposed HTTP surface.'
-                : 'Removed from config/http.php — inactive on the next boot/request.',
-        ];
+        return ['ok' => true, 'said' => $boot['said']];
+    }
+
+    /**
+     * Lexes `config/http.php` and updates or inserts ONLY the top-level `'openapi' => <string|false>`
+     * entry, preserving comments, docblocks, `'expose'`, and `'middleware'` byte-for-byte.
+     * Returns null on any unrecognised or ambiguous file shape (fail-closed).
+     */
+    public static function rewriteOpenApiSetting(string $source, string|false $target): ?string
+    {
+        $tokens = token_get_all($source);
+        $count = \count($tokens);
+        $offsets = [];
+        $cursor = 0;
+        for ($i = 0; $i < $count; ++$i) {
+            $offsets[$i] = $cursor;
+            $text = \is_array($tokens[$i]) ? $tokens[$i][1] : $tokens[$i];
+            $cursor += \strlen($text);
+        }
+
+        $returnIndex = null;
+        for ($i = 0; $i < $count; ++$i) {
+            if (\is_array($tokens[$i]) && $tokens[$i][0] === \T_RETURN) {
+                $returnIndex = $i;
+                break;
+            }
+        }
+        if ($returnIndex === null) {
+            return null;
+        }
+
+        $rootOpen = self::nextSignificant($tokens, $returnIndex + 1);
+        if ($rootOpen === null || $tokens[$rootOpen] !== '[') {
+            return null;
+        }
+
+        $rootClose = self::matchingBracket($tokens, $rootOpen);
+        if ($rootClose === null) {
+            return null;
+        }
+
+        $formatted = $target === false ? 'false' : var_export($target, true);
+        $matches = [];
+        $depth = 0;
+        for ($i = $rootOpen; $i <= $rootClose; ++$i) {
+            $tok = $tokens[$i];
+            if ($tok === '[' || $tok === '(') {
+                ++$depth;
+                continue;
+            }
+            if ($tok === ']' || $tok === ')') {
+                --$depth;
+                if ($depth === 0) {
+                    break;
+                }
+                continue;
+            }
+
+            if ($depth !== 1 || !\is_array($tok) || $tok[0] !== \T_CONSTANT_ENCAPSED_STRING) {
+                continue;
+            }
+
+            if (self::unquoteString($tok[1]) !== 'openapi') {
+                continue;
+            }
+
+            $arrow = self::nextSignificant($tokens, $i + 1);
+            if ($arrow === null || !\is_array($tokens[$arrow]) || $tokens[$arrow][0] !== \T_DOUBLE_ARROW) {
+                continue;
+            }
+
+            $valIndex = self::nextSignificant($tokens, $arrow + 1);
+            if ($valIndex === null || !\is_array($tokens[$valIndex])) {
+                return null;
+            }
+            $valKind = $tokens[$valIndex][0];
+            $valText = $tokens[$valIndex][1];
+            if (
+                $valKind !== \T_CONSTANT_ENCAPSED_STRING
+                && !($valKind === \T_STRING && \in_array(strtolower($valText), ['false', 'null'], true))
+            ) {
+                return null;
+            }
+
+            $matches[] = [$offsets[$valIndex], $offsets[$valIndex] + \strlen($valText)];
+        }
+
+        if (\count($matches) > 1) {
+            return null;
+        }
+
+        if (\count($matches) === 1) {
+            [$start, $end] = $matches[0];
+
+            return substr($source, 0, $start) . $formatted . substr($source, $end);
+        }
+
+        $beforeClose = substr($source, 0, $offsets[$rootClose]);
+        $trimmedBefore = rtrim($beforeClose);
+        $needsComma = $trimmedBefore !== '' && !str_ends_with($trimmedBefore, ',') && !str_ends_with($trimmedBefore, '[');
+        $insertion = ($needsComma ? ',' : '') . "\n    'openapi' => {$formatted},\n";
+
+        return $trimmedBefore . $insertion . substr($source, $offsets[$rootClose]);
     }
 
     /**

@@ -396,13 +396,15 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
         if ($llave === '') {
             return ['ok' => false, 'error' => 'a key is required — the dotted path Config::get asks for'];
         }
-        if ($llave === 'http.expose' || $llave === 'http.middleware') {
+        if ($llave === 'http.expose' || $llave === 'http.middleware' || $llave === 'http.openapi') {
             return [
                 'ok' => false,
                 'error' => "Configuration key '{$llave}' is owned by config/http.php, not .milpa/agent.json (greenhouse evidence/1321).",
-                'hint' => $llave === 'http.expose'
-                    ? 'Use `http:expose` (or `http:unexpose`) to expose or remove operations in config/http.php.'
-                    : 'Declare global PSR-15 middleware directly in config/http.php.',
+                'hint' => match ($llave) {
+                    'http.expose' => 'Use `http:expose` (or `http:unexpose`) to expose or remove operations in config/http.php.',
+                    'http.openapi' => 'Use `http:openapi` to mount or unmount the OpenAPI HTTP endpoint in config/http.php.',
+                    default => 'Declare global PSR-15 middleware directly in config/http.php.',
+                },
             ];
         }
 

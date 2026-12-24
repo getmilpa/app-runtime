@@ -70,6 +70,7 @@ final class TrialRouter
         'plugins.register',
         'http:expose',
         'http:unexpose',
+        'http:openapi',
         'component:define',
         'screen:declare',
         'ui:theme:set',
