@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.250.0](https://github.com/getmilpa/app-runtime/compare/v0.249.0...v0.250.0) (2026-12-24)
+
+
+### Features
+
+* **http:** add governed http:openapi operation for config/http.php ([#978](https://github.com/getmilpa/app-runtime/issues/978)) ([78181ef](https://github.com/getmilpa/app-runtime/commit/78181efaeceb36dfb6d822a2fc37935369629f73))
+
 ## [0.249.0](https://github.com/getmilpa/app-runtime/compare/v0.248.4...v0.249.0) (2026-12-24)
 
 
