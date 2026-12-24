@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.249.0](https://github.com/getmilpa/app-runtime/compare/v0.248.4...v0.249.0) (2026-12-24)
+
+
+### Features
+
+* **http:** add governed http:expose and http:unexpose operations ([#975](https://github.com/getmilpa/app-runtime/issues/975)) ([5bffcab](https://github.com/getmilpa/app-runtime/commit/5bffcab0c5d6d86a8e203c1f7318ecc426c76eef))
+
 ## [0.248.4](https://github.com/getmilpa/app-runtime/compare/v0.248.3...v0.248.4) (2026-12-23)
 
 
