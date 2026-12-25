@@ -81,10 +81,41 @@ jobs:
           echo "Checked ${#files[@]} PHP files"
           exit "$status"
 
+      # A main push starts cold. PRs may reuse only the snapshot for their exact base and toolchain.
+      - name: Identify the code style cache
+        id: style_key
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test -s .php-cs-fixer.dist.php
+          test -s composer.lock
+          version=$(php -r 'echo PHP_VERSION;')
+          rules=$(sha256sum .php-cs-fixer.dist.php | cut -d ' ' -f 1)
+          lock=$(sha256sum composer.lock | cut -d ' ' -f 1)
+          echo "key=php-cs-fixer-v1-$GITHUB_REPOSITORY-$RUNNER_OS-$RUNNER_ARCH-$version-$rules-$lock-$BASE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the code style cache from main
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        id: style_restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/php-cs-fixer.cache
+          key: ${{ steps.style_key.outputs.key }}
+
       - name: Code style (family standard, php-cs-fixer dry-run)
+        shell: bash
         env:
           PHP_CS_FIXER_IGNORE_ENV: 1
-        run: vendor/bin/php-cs-fixer fix --dry-run --diff
+          EXACT_HIT: ${{ steps.style_restore.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          cache="$RUNNER_TEMP/php-cs-fixer.cache"
+          if [[ "$EXACT_HIT" != true ]]; then
+            rm -f -- "$cache"
+          fi
+          vendor/bin/php-cs-fixer fix --dry-run --diff --config=.php-cs-fixer.dist.php --cache-file="$cache"
 
       - name: PHPStan
         run: vendor/bin/phpstan analyse src --no-progress
@@ -101,3 +132,10 @@ jobs:
 
       - name: Attribution gate
         run: php tools/verify-attribution.php
+
+      - name: Save the code style cache for pull requests
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/php-cs-fixer.cache
+          key: ${{ steps.style_key.outputs.key }}
