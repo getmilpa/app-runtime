@@ -1,6 +1,18 @@
 # Changelog
 
 
+## [0.250.2](https://github.com/getmilpa/app-runtime/compare/v0.250.1...v0.250.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* resolve the CLI php binary instead of server SAPIs in PhpBinary ([#984](https://github.com/getmilpa/app-runtime/issues/984)) ([ba2da03](https://github.com/getmilpa/app-runtime/commit/ba2da03a76e9968f32923a8164ef9ef633239d82))
+
+
+### Performance Improvements
+
+* copy trial workspaces in PHP and reuse successful confinement probes ([#986](https://github.com/getmilpa/app-runtime/issues/986)) ([d835bc5](https://github.com/getmilpa/app-runtime/commit/d835bc5cfa904c623f54c5f0c2bd4971f7641f13))
+
 ## [0.250.1](https://github.com/getmilpa/app-runtime/compare/v0.250.0...v0.250.1) (2026-12-25)
 
 
