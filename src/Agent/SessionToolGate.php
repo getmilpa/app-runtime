@@ -71,14 +71,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
     /** @var null|list<\Milpa\Command\Consent\ConsentGrant> the yeses the ledger holds, derived once */
     private ?array $recordedGrants = null;
 
-    /**
-     * The digest a person said yes to, per workspace this gate admitted a promotion of (greenhouse decisions/0628):
-     * the promotion collapses its trial, so the record reads it from here.
-     *
-     * @var array<string, string>
-     */
-    private array $promotionDigests = [];
-
     /** Cause of the last synchronous refusal, cleared before every new judgment. */
     private ?string $recoveryRefusedTool = null;
 
@@ -107,6 +99,8 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
 
     private readonly SessionToolReceipts $receipts;
     private readonly SessionWorkspaceEvidence $workspace;
+    private readonly SessionGateQuestions $questions;
+    private readonly SessionPromotionConsent $promotions;
 
     /** Only the closed producer bound to this gate can request an append witness.
      * @param array<string, mixed> $arguments
@@ -215,6 +209,21 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             $this->trialRouter,
         );
         $this->workspace = new SessionWorkspaceEvidence($this->sessions, $this->session, $this->trialRouter);
+        $this->questions = new SessionGateQuestions(
+            $this->sessions,
+            $this->session,
+            $this->policy,
+            $this->permissionWindow,
+            $this->houseRoot,
+            $this->trialRouter,
+        );
+        $this->promotions = new SessionPromotionConsent(
+            $this->sessions,
+            $this->session,
+            $this->questions,
+            $this->trialRouter,
+            $this->houseRoot,
+        );
     }
 
     /**
@@ -360,7 +369,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         }
         $duda = $this->intentUnderdetermined($operacion, $arguments, $deliveryTarget);
         if ($duda !== null && $deliveryTarget === null) {
-            return $this->pause($duda);
+            return $this->questions->pause($duda);
         }
 
         // NO REPETIR LO QUE YA FALLÓ DOS VECES IGUAL (Q-P19-R). Va después del contrato de intención
@@ -448,7 +457,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         // mode carries it on alone, and a yes recorded by name for this session admits no other trial: the yes names
         // the bytes it was shown.
         if ($operacion->name === 'sandbox:promote') {
-            return $this->aPersonsYesCoversWhatThisPromotionLands($operacion, $arguments, $composicion);
+            return $this->promotions->judge($operacion, $arguments, $composicion, $this->askingFromAnswer);
         }
 
         $decision = $this->policy->decide(
@@ -492,7 +501,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             // AND SINCE decisions/0184 THE ARM ASKS ONLY IF NO CONFIRMED INTENT CLAIM ALREADY
             // ANSWERS IT — the admissibility ruling lives in {@see self::askUnlessAConfirmedIntentAdmits()}.
             PolicyDecision::AskPermission => $this->askUnlessAConfirmedIntentAdmits($operacion, $arguments, $composicion),
-            PolicyDecision::RequireSignature => $this->pause(
+            PolicyDecision::RequireSignature => $this->questions->pause(
                 $this->policy->signatureQuestion($operacion->name, $arguments),
             ),
         };
@@ -625,9 +634,9 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
                 return null;
             }
 
-            $permission = $this->policy->permissionQuestion($operacion->name, $arguments, $this->vence());
+            $permission = $this->questions->permission($operacion->name, $arguments);
 
-            return $this->conElHechoAdentro(
+            return $this->questions->withFact(
                 CapabilityConsent::question($permission, $arguments),
                 $operacion->name,
                 $arguments,
@@ -637,19 +646,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             );
         }
 
-        $keptArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
-
-        return new \Milpa\Agent\PendingQuestion(
-            id: 'intent-' . substr(sha1($operacion->name . '|' . $valor), 0, 12),
-            question: "The request does not name «{$valor}». Confirm {$operacion->name} on «{$valor}»?" . $this->whatAYesDoes(),
-            options: AffirmativeAnswer::OPTIONS,
-            why: json_encode(
-                ['operation' => $operacion->name, 'arguments' => \is_array($keptArguments) ? $keptArguments : $arguments],
-                \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES,
-            ) ?: null,
-            expiresAt: $this->vence()?->format(\DateTimeInterface::ATOM),
-            reason: 'target_not_named',
-        );
+        return $this->questions->target($operacion, $arguments, $valor);
     }
 
     /**
@@ -816,32 +813,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
     }
 
     /**
-     * What a yes does, said in the question itself — where it is true (greenhouse decisions/0600).
-     *
-     * The house takes up the call a person said yes to ({@see AnsweredCall}): «the agent will run it» stopped being
-     * what happens, so the question says who will. It is true of a session a SEAT runs — the one whose next leg the
-     * house opens with the call. A session a person drives with their own key is not taken up, and neither is one
-     * of a house this gate cannot read: there the question stays as it was. What asks for a signature never passes
-     * here: it is not answered, it is signed.
-     */
-    private function whatAYesDoes(): string
-    {
-        if ($this->houseRoot === null) {
-            return '';
-        }
-
-        return SeatFrontier::forRoot($this->houseRoot, $this->sessions)->seatOf($this->session->id) === null ? '' : ' If you say yes, the house runs it.';
-    }
-
-    /** Cuándo vence la pregunta que se está por hacer, o `null` si el host no puso plazo. */
-    private function vence(): ?\DateTimeImmutable
-    {
-        return $this->permissionWindow === null
-            ? null
-            : (new \DateTimeImmutable())->add($this->permissionWindow);
-    }
-
-    /**
      * TWO DOORS, ONE FACT. The session allows an operation by NAME (`Session::allows`); the tool-runtime gate
      * admits a CALL by its exact arguments (`ConsentGrant::covers`), and the grant every door derives from
      * the ledger (`SessionGrants::of`) carries the arguments the human was shown. When a recorded yes is what
@@ -982,9 +953,9 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             return null;
         }
 
-        $pausa = $this->pause(
-            $this->conElHechoAdentro(
-                $this->policy->permissionQuestion($operacion->name, $arguments, $this->vence()),
+        $pausa = $this->questions->pause(
+            $this->questions->withFact(
+                $this->questions->permission($operacion->name, $arguments),
                 $operacion->name,
                 $arguments,
                 // THE DECLARED CEILING AND WHAT THIS CALL COMPOSED TO, as facts the system writes
@@ -996,7 +967,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
                 // WHAT WOULD ENTER, shown at the pause. Only a promotion carries it: the human
                 // authorises a trial's consequences seeing the diff, not a workspace id
                 // (greenhouse decisions/0069, 0068). Any other pause gets null and is unchanged.
-                $this->cambiosDeUnaPromocion($operacion->name, $arguments),
+                $this->questions->promotionChanges($operacion->name, $arguments),
                 $because,
             ),
         );
@@ -1117,7 +1088,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
      */
     public function approvedPromotion(string $workspace): ?string
     {
-        return $this->promotionDigests[$workspace] ?? null;
+        return $this->promotions->approvedPromotion($workspace);
     }
 
     /**
@@ -1179,114 +1150,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         );
     }
 
-    /** Apenda la pregunta —la sesión queda esperando— y devuelve lo que se le dice a quien preguntó. */
-    /** Lo que un humano necesita leer de un hecho que trae más de lo que le importa. */
-    private static function conQué(?string $why): string
-    {
-        $hecho = json_decode((string) $why, true);
-        if (! \is_array($hecho) || ! \array_key_exists('arguments', $hecho)) {
-            return (string) $why;
-        }
-
-        return json_encode($hecho['arguments'], \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES)
-            ?: (string) $why;
-    }
-
-    /**
-     * La misma pregunta, con la operación y los argumentos guardados como dato — y, desde los sobres
-     * (decisions/0067), el techo declarado y lo que esta llamada compuso.
-     *
-     * @param array<string, mixed>       $arguments
-     * @param array<string, mixed>|null  $base      el techo DECLARADO de la operación (`EffectProfile::toArray()`)
-     * @param array<string, mixed>|null  $composed  lo que ESTA llamada compuso, para apretar desde un hecho visto
-     * @param array<string, string>|null $cambios   el diff que una promoción aplicaría (path => added|modified|deleted)
-     * @param array<string, mixed>|null  $details   the promotion manifest or the explicit target confirmation
-     */
-    private function conElHechoAdentro(
-        \Milpa\Agent\PendingQuestion $pregunta,
-        string $operacion,
-        array $arguments,
-        ?array $base = null,
-        ?array $composed = null,
-        ?array $cambios = null,
-        ?string $because = null,
-        ?array $details = null,
-    ): \Milpa\Agent\PendingQuestion {
-        $keptArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
-        $hecho = ['operation' => $operacion, 'arguments' => \is_array($keptArguments) ? $keptArguments : $arguments];
-        // What a promotion lands, beside the arguments like `cambios` (greenhouse decisions/0628): the digest the
-        // yes is bound to, each changed file as the person reads it, and what the house recorded of the trial.
-        if ($details !== null) {
-            $hecho += $details;
-        }
-        if ($base !== null) {
-            $hecho['base'] = $base;
-        }
-        if ($composed !== null) {
-            $hecho['composed'] = $composed;
-        }
-        // The diff rides ALONGSIDE the arguments, never inside them: the grant reads `arguments`
-        // (decisions/0031), so `cambios` is display for the human and cannot pollute what is granted.
-        if ($cambios !== null && $cambios !== []) {
-            $hecho['cambios'] = $cambios;
-        }
-        // Why the house asks about work a mode would have carried on with (greenhouse decisions/0588): beside
-        // the arguments, for the person, never inside them.
-        if ($because !== null) {
-            $hecho['because'] = $because;
-        }
-
-        return new \Milpa\Agent\PendingQuestion(
-            id: $pregunta->id,
-            // …AND WHAT A YES DOES (greenhouse decisions/0600): the house runs the call, so the question says so.
-            question: $pregunta->question . $this->whatAYesDoes(),
-            // THIS GATE READS THE ANSWER, SO THIS GATE SAYS WHICH ONES IT OFFERS (greenhouse decisions/0518):
-            // a permission question offers `yes`/`no` whatever milpa/agent release drafted it — agent ≤0.51.1
-            // still drafts «sí» — so the wire does not depend on the order two packages are released in.
-            options: $pregunta->reason === 'permission' ? AffirmativeAnswer::OPTIONS : $pregunta->options,
-            why: json_encode($hecho, \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES) ?: $pregunta->why,
-            expiresAt: $pregunta->expiresAt,
-            reason: $pregunta->reason,
-        );
-    }
-
-    private function pause(\Milpa\Agent\PendingQuestion $pregunta): string
-    {
-        $redactedQuestion = \Milpa\AppRuntime\Config\SecretRedaction::inText($pregunta->question, $this->houseRoot);
-        $redactedWhy = $pregunta->why !== null
-            ? \Milpa\AppRuntime\Config\SecretRedaction::inText($pregunta->why, $this->houseRoot)
-            : null;
-        if ($redactedQuestion !== $pregunta->question || $redactedWhy !== $pregunta->why) {
-            $pregunta = new \Milpa\Agent\PendingQuestion(
-                id: $pregunta->id,
-                question: $redactedQuestion,
-                options: $pregunta->options,
-                why: $redactedWhy,
-                expiresAt: $pregunta->expiresAt,
-                reason: $pregunta->reason,
-            );
-        }
-
-        $this->sessions->ask($this->session->id, $pregunta);
-
-        $linea = $pregunta->question;
-        if ($pregunta->why !== null) {
-            // LA PROYECCIÓN LEE EL ÁTOMO, no lo escupe. `why` guarda el hecho —operación y
-            // argumentos— para que nadie tenga que reconstruirlo del texto; lo que el humano
-            // necesita ver es CON QUÉ, no el sobre en el que viaja. Volcar el JSON entero convertía
-            // una pregunta legible en un dump, que es la proyección comiéndose al átomo.
-            $linea .= "\n  con: " . self::conQué($pregunta->why);
-        }
-        // AQUÍ NO SE DICE CÓMO CONTESTAR, y antes sí: la línea `contesta con: coa agent:answer …`
-        // viajaba dentro del texto de la pausa, así que aparecía TAMBIÉN dentro del TUI — una
-        // instrucción de shell en una superficie donde se contesta con Enter, mandando a la gente
-        // fuera de la pantalla donde ya le estaban preguntando.
-        //
-        // La pregunta y sus opciones son del dominio; **cómo se contesta es de cada superficie**. La
-        // CLI lo pone en su `hint`, que es el campo que existe para eso; el TUI pinta su widget.
-        return $linea;
-    }
-
     /**
      * Defense-in-depth companion to {@see SessionPolicy::decide()} when paired with an older
      * `milpa/agent` release: an outbound third-party or durable public/unknown mutation never
@@ -1316,14 +1179,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         };
     }
 
-    /**
-     * La operación detrás de un nombre de herramienta.
-     *
-     * La traducción la hace {@see McpProjector::toolName()} y no una regla escrita aquí: si un día
-     * cambia cómo se nombran las herramientas, esta compuerta dejaría de encontrar sus operaciones y
-     * las dejaría pasar TODAS en silencio. Preguntarle al proyector es lo que impide que una
-     * convención duplicada se desincronice sin ruido.
-     */
     /**
      * Does THIS call really change the world, once its ceiling is composed (greenhouse decisions/0058)?
      *
@@ -1380,13 +1235,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         return $composicion;
     }
 
-    /**
-     * The verified facts of the session's owner, admitted live — or null when it has no owner.
-     *
-     * greenhouse decisions/0056: what the session stores is the signed assertion, and the grade is
-     * produced by re-verifying it here, each time. Without an owner there are no facts, and authority
-     * does not descend — the gate behaves exactly as it did before this existed.
-     */
     /**
      * The question a final answer put in prose, asked by the house (greenhouse decisions/0473).
      *
@@ -1453,148 +1301,12 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
     }
 
     /**
-     * Whether a person said yes to exactly what this promotion lands, and the question when nobody did
-     * (greenhouse decisions/0628).
+     * The verified facts of the session's owner, admitted live — or null when it has no owner.
      *
-     * ── WHY A PERSON, IN EVERY MODE ──────────────────────────────────────────────────────────────────────────────
-     *
-     * A promoted trial boots in the live house with the house's secrets (decisions/0606 §3): applying is the
-     * governed act. In `auto` the agent wrote the code, judged it and applied it, and nobody saw it — measured
-     * (evidence/1216): one grant to write the plugin, and the agent promoted its own code three to six times per run.
-     * Rod chose (decisions/0628, answer b) that promoting what an agent wrote takes a person's yes on its digest,
-     * also in `auto`. The agent still writes, rehearses and proposes alone.
-     *
-     * ── WHAT THE YES COVERS ──────────────────────────────────────────────────────────────────────────────────────
-     *
-     * One trial, with the content it had when the person was shown it: the question carries
-     * {@see WhatAPromotionLands::digest()}, and only a recorded yes whose fact names this workspace AND the digest the
-     * trial has now admits the call. A trial that changed since is asked again, and so is another trial: a yes by
-     * name, a launch grant or a yes to another digest admits nothing here. What the person reads rides beside the
-     * arguments, never inside them.
-     *
-     * A trial that changes nothing passes on to the promotion, which refuses it: there is nothing to land and
-     * nothing to ask. A trial this gate cannot open is refused here, because nothing can be shown for it.
-     *
-     * @param array<string, mixed> $arguments
+     * greenhouse decisions/0056: what the session stores is the signed assertion, and the grade is
+     * produced by re-verifying it here, each time. Without an owner there are no facts, and authority
+     * does not descend — the gate behaves exactly as it did before this existed.
      */
-    private function aPersonsYesCoversWhatThisPromotionLands(Operation $operacion, array $arguments, ?ProfileComposition $composicion): ?string
-    {
-        $workspace = $arguments['workspace'] ?? null;
-        if (\is_string($workspace)) {
-            // What a yes admitted before is not carried into this call: each call is admitted, or not, by what it
-            // would land now.
-            unset($this->promotionDigests[$workspace]);
-        }
-        // A FOREIGN SESSION ARGUMENT IS REFUSED BEFORE ANYTHING LANDS (greenhouse decisions/0640, A2): the
-        // promotion belongs to the session whose person consented to it, never to another session named by
-        // an agent's argument. Naming this gate's own session is accepted and recorded by the gate.
-        if (\array_key_exists('session', $arguments) && $arguments['session'] !== null && $arguments['session'] !== '') {
-            if (! \is_string($arguments['session']) || $arguments['session'] !== $this->session->id) {
-                $named = \is_string($arguments['session']) ? $arguments['session'] : get_debug_type($arguments['session']);
-
-                return "This promotion names session «{$named}», not this session «{$this->session->id}», so nothing was promoted. Omit `session` or name «{$this->session->id}».";
-            }
-        }
-        $root = $this->trialRouter?->root() ?? $this->houseRoot;
-        if (! \is_string($workspace) || preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/', $workspace) !== 1 || $root === null) {
-            return 'This promotion names no trial the house can show a person, so it does not run. Promote a trial by the workspace its run returned.';
-        }
-        $trial = TrialWorkspace::open($root, $workspace);
-        if ($trial === null) {
-            // A trial already promoted is answered by the promotion itself, which writes nothing again (decisions/0586).
-            return TrialWorkspace::promotedPaths($root, $workspace) !== null
-                ? null
-                : "There is no trial «{$workspace}» in this house, so there is nothing to promote.";
-        }
-        $digest = WhatAPromotionLands::digest($trial);
-        if ($trial->diff() === []) {
-            // Nothing to land, nothing to ask. The empty diff is what is admitted: if the trial gains a change before
-            // the promotion copies it, the promotion sees another digest and refuses ({@see approvedPromotion()}).
-            $this->promotionDigests[$workspace] = $digest;
-
-            return null;
-        }
-
-        foreach ($this->session->decisions as $decision) {
-            if (($decision['reason'] ?? null) !== 'permission'
-                || ! AffirmativeAnswer::is($decision['answer'])
-                || ! ($decision['by'] ?? null) instanceof Principal
-                || ($decision['executor'] ?? null) === LaunchGrants::EXECUTOR
-            ) {
-                continue;
-            }
-            $hecho = json_decode(\is_string($decision['why'] ?? null) ? $decision['why'] : '', true);
-            if (\is_array($hecho)
-                && ($hecho['operation'] ?? null) === 'sandbox:promote'
-                && (\is_array($hecho['arguments'] ?? null) ? ($hecho['arguments']['workspace'] ?? null) : null) === $workspace
-                && ($hecho['digest'] ?? null) === $digest
-            ) {
-                $this->promotionDigests[$workspace] = $digest;
-
-                return null;
-            }
-        }
-
-        $asked = $this->policy->permissionQuestion('sandbox:promote', $arguments, $this->vence());
-        $files = \count($trial->diff());
-        // ATTRIBUTION AND CONSEQUENCE OF NO (greenhouse decisions/0641, B + C): a question raised by
-        // the house from prose says it is the house's, and every promotion question says that saying
-        // no discards the trial (0071).
-        $lead = $this->askingFromAnswer
-            ? "The answer names trial «{$workspace}», which is not promoted"
-            : "The agent wants to promote trial «{$workspace}» into the house";
-
-        return $this->pause($this->conElHechoAdentro(
-            // WHAT THE YES DOES, SAID (the first independent review of decisions/0628, L6): it covers these changes of
-            // this trial, not the operation for the rest of the session.
-            new \Milpa\Agent\PendingQuestion(
-                id: $asked->id,
-                question: "{$lead}: {$files} changed file(s), {$digest}. "
-                    . 'Do you promote exactly these changes? If you say no, the trial is discarded.',
-                options: $asked->options,
-                why: $asked->why,
-                expiresAt: $asked->expiresAt,
-                reason: $asked->reason,
-            ),
-            'sandbox:promote',
-            $arguments,
-            $operacion->effectCeiling()->toArray(),
-            $composicion?->effective->toArray(),
-            $this->cambiosDeUnaPromocion('sandbox:promote', $arguments),
-            'What it lands boots in the live house with the house\'s secrets, so a person says yes to these exact changes, in every mode.',
-            [
-                'digest' => $digest,
-                'lands' => WhatAPromotionLands::forAPerson($trial, $this->houseRoot ?? $root),
-                'judged' => WhatAPromotionLands::judged($this->sessions->stream($this->session->id), $workspace),
-            ],
-        ));
-    }
-
-    /**
-     * The diff a promotion would apply, or `null` when this pause is not a promotion.
-     *
-     * Read live from the trial named in the arguments (greenhouse decisions/0069): the human sees
-     * what enters at the moment of authorising it, and the house — not the model — puts it there.
-     *
-     * @param array<string, mixed> $arguments
-     *
-     * @return array<string, string>|null
-     */
-    private function cambiosDeUnaPromocion(string $operation, array $arguments): ?array
-    {
-        if ($operation !== 'sandbox:promote' || $this->trialRouter === null) {
-            return null;
-        }
-        $workspace = $arguments['workspace'] ?? null;
-        if (! \is_string($workspace) || $workspace === '') {
-            return null;
-        }
-
-        $cambios = $this->trialRouter->diffForWorkspace($workspace);
-
-        return $cambios === [] ? null : $cambios;
-    }
-
     private function hechosDelDuenio(): ?ContextFacts
     {
         $asercion = $this->session->ownershipAssertion();
@@ -1620,6 +1332,11 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
 
     /**
      * The operational contract of a tool: an app Operation, else a producer-declared one.
+     *
+     * La traducción la hace {@see McpProjector::toolName()} y no una regla escrita aquí: si un día
+     * cambia cómo se nombran las herramientas, esta compuerta dejaría de encontrar sus operaciones y
+     * las dejaría pasar TODAS en silencio. Preguntarle al proyector es lo que impide que una
+     * convención duplicada se desincronice sin ruido.
      *
      * The name stays `operationFor` while its meaning widened (greenhouse decisions/0078): it no
      * longer «finds an app Operation», it RESOLVES THE CONTRACT this call is judged by. Step 1 is the
