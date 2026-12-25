@@ -7,45 +7,38 @@
  *
  * @license Apache-2.0
  *
- * @link https://github.com/getmilpa/app-runtime
+ * @link    https://github.com/getmilpa/app-runtime
  */
 
 declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
-use Milpa\Command\Consent\OperationId;
-use Milpa\Command\Operation;
 use Milpa\AppRuntime\Auth\HostPermissionPolicy;
 use Milpa\AppRuntime\Standing\HouseStandingJudge;
 use Milpa\AppRuntime\Standing\NotAbsorbed;
-use Milpa\AppRuntime\Standing\StandingLedger;
-use Milpa\AppRuntime\Standing\OperationPin;
 use Milpa\AppRuntime\Standing\StandingDecision;
+use Milpa\AppRuntime\Standing\StandingLedger;
+use Milpa\Command\Consent\OperationId;
+use Milpa\Command\Operation;
 use Milpa\Console\McpProjector;
 use Milpa\Console\OperationBoundary;
 use Milpa\Console\OperationPermissionPolicy;
 use Milpa\Console\PermissionCallPolicy;
 use Milpa\Interfaces\Event\MilpaEventDispatcherInterface;
-use Milpa\ToolRuntime\Policy\AuthorizationResult;
 use Milpa\ToolRuntime\Contracts\CallPolicy;
 use Milpa\ToolRuntime\Contracts\ToolContext;
+use Milpa\ToolRuntime\Policy\AuthorizationResult;
 use Milpa\ToolRuntime\PolicyGate;
 use Milpa\ToolRuntime\ToolDefinition;
 
 /** The house's authoring policy: current permission, concrete write set, and full export. */
 final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
 {
-    /** The scope `screen:declare` requires — the only authority that may promote the declared screens. */
-    private const SCREEN_SCOPE = 'milpa:component:data-table:*';
-
     public const BUILD = ['make', 'implement', 'edit', 'test'];
 
     /** The trial's own doors: each judges the export or the workspace it touches, whatever admitted the run. */
     private const SANDBOX = ['sandbox_promote', 'sandbox_undo', 'sandbox_discard'];
-
-    /** The plugin state `plugins:write` exports: the registry the boot reads and the lock, by what each one is. */
-    private const PLUGIN_STATE = ['storage/plugins.json' => 'registry', 'milpa.lock' => 'lock'];
 
     /** The one mutation a finite caller runs without a word: stopping a standing grant (greenhouse decisions/0615). */
     private const SUSPEND = 'standing_suspend';
@@ -63,8 +56,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     private \ArrayObject $permissioned;
 
     /**
-     * Every operation of the catalogue, by its identity — shared with every copy of this policy. The judge of
-     * standing grants reads it: for what a call acts on, and for the instruments a grant names.
+     * Every operation of the catalogue, by its identity — shared with every copy of this policy.
      *
      * @var \ArrayObject<string, Operation>
      */
@@ -72,11 +64,17 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
 
     /**
      * The identities two DIFFERENT operations of the catalogue answer to, with where each of them is written — shared
-     * with every copy of this policy. A house takes such a catalogue as the published runtime does; a grant does not.
+     * with every copy of this policy.
      *
      * @var \ArrayObject<string, list<string>>
      */
     private \ArrayObject $twice;
+
+    private readonly AuthoringWriteSetPolicy $writeSet;
+
+    private readonly AuthoringTrialExecutor $trialExecutor;
+
+    private readonly StandingExecutionGate $standingGate;
 
     /**
      * @param (\Closure(): ?\Milpa\Agent\SessionStore)|null $sessions
@@ -103,7 +101,15 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         $this->permissioned = new \ArrayObject();
         $this->catalogued = new \ArrayObject();
         $this->twice = new \ArrayObject();
-        OperationPin::processStarted(); // asked here, where a process builds its boundary: the second it started in
+        $this->writeSet = new AuthoringWriteSetPolicy($this->root);
+        $this->trialExecutor = new AuthoringTrialExecutor($this->root, $this->runner, $this->sessions, $this->writeSet);
+        $this->standingGate = new StandingExecutionGate(
+            $this->root,
+            $this->standing(...),
+            $this->operationNamed(...),
+            $this->answeredTwice(...),
+        );
+        \Milpa\AppRuntime\Standing\OperationPin::processStarted(); // asked here, where a process builds its boundary: the second it started in
     }
 
     /**
@@ -125,8 +131,6 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     /** Install the host boundary for both the CLI catalogue and HTTP/agent projections. */
     public static function install(\Milpa\Interfaces\Di\DIContainerInterface $container, string $root): void
     {
-        // The verdict follows the runs of the dispatcher the HTTP surface announces them on — only for the policy
-        // that becomes the boundary, so a second install never subscribes a mark nobody takes.
         $events = !$container->has(OperationBoundary::class) && $container->has(MilpaEventDispatcherInterface::class)
             ? $container->get(MilpaEventDispatcherInterface::class) : null;
         $policy = new self(
@@ -135,10 +139,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             judged: $events instanceof MilpaEventDispatcherInterface ? JudgedPermission::listen($events) : null,
             permissions: static fn (): mixed => $container->has(OperationPermissionPolicy::class) ? $container->get(OperationPermissionPolicy::class) : null,
             capabilities: static fn (): ?BuiltCapabilities => BuiltCapabilities::ofContainer($container),
-            // Whether THIS house's boundary is the house's own: asked when a seat is judged, never kept.
         );
-        // THE JUDGE MCP AND A FINITE TERMINAL CALLER ANSWER TO (GHSA-xj7j-99jx-52hh, greenhouse decisions/0545): the
-        // host's own resolver, the one its HTTP policy asks. A host that brought its own judge keeps it.
         if (!$container->has(OperationPermissionPolicy::class)) {
             $container->registerService(OperationPermissionPolicy::class, new HostPermissionPolicy($container));
         }
@@ -153,23 +154,6 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     /**
      * Tells the installed boundary which of the catalogue's operations are typed by `permission`, and hands the
      * catalogue back unchanged.
-     *
-     * A tool definition carries `scopes` and never `permission`, so without this a permission-typed mutation reads,
-     * at authorization, as one that declares no authority — and the terminal asks this policy before it asks the
-     * permission judge.
-     *
-     * TWO OPERATIONS UNDER ONE IDENTITY ARE TOLD, AND NO GRANT IS HONOURED OVER THAT NAME (greenhouse decisions/0615,
-     * the third review's L5 and the fourth's M4). The judge of standing grants reads the operation this keeps under a
-     * name, and a terminal runs the one it finds first under it: with two — `lab:scan` and `lab_scan` are one — they
-     * would not mean the same one. That was first closed by refusing such a catalogue WHOLE, here, where every
-     * surface hands its catalogue: and a house that never gave a grant refused every command it was asked, the ones
-     * that would have taken the second operation away among them, where the published runtime ran. So the catalogue
-     * is taken as it always was, the identity is remembered ({@see self::answeredTwice()}), and it is the JUDGE that
-     * does not take it: no grant is given over such a name, and one given before the twin appeared is not honoured.
-     * The same operation declared twice is one operation, and a catalogue told again replaces what was told before.
-     *
-     * AND WHAT EACH OPERATION IS, AS THIS PROCESS LOADED IT, IS READ HERE AND KEPT (fourth review, M1) — in a house
-     * that keeps a book; in one that does not, nothing is read ({@see self::remembers()}).
      *
      * @param list<Operation> $operations
      *
@@ -220,7 +204,6 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     /**
      * Whether a leg with trials on runs this operation OUTSIDE its own process, by what the operation declares: as
      * work confined in the house, or rehearsed in a copy ({@see HouseWork::declaresWork()}, {@see TrialRouter::eligible()}).
-     * A run in this process is heard whole by the judge of standing grants; one that leaves it, only when it narrows.
      */
     public function runsElsewhereOnALeg(Operation $operation): bool
     {
@@ -229,7 +212,6 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
 
     /**
      * The judge of this house — its policy AS THE BOUNDARY every operation runs through — or `null`: it has none.
-     * A leg is handed this, because what leaves its process does not pass through that boundary (the fifth review).
      */
     public static function judgeOf(\Milpa\Interfaces\Di\DIContainerInterface $container): ?self
     {
@@ -239,8 +221,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     }
 
     /**
-     * Why this house does not judge standing grants BY EVERY DOOR — or `null`: it does. Asked of the two services
-     * a door can ask: the boundary an act is written down by, and the call policy a gate lends through.
+     * Why this house does not judge standing grants BY EVERY DOOR — or `null`: it does.
      */
     public static function whyItDoesNotJudge(\Milpa\Interfaces\Di\DIContainerInterface $container): ?string
     {
@@ -256,12 +237,6 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
 
     /**
      * Why this house opens no door to this caller — or `null`: it does.
-     *
-     * ONE QUESTION, ASKED WHERE A DOOR IS BUILT (the sixth review, 6-M4; it replaces a check inside the house's call
-     * policy, one inside its boundary and one on the leg — each of which an app takes out by registering the
-     * service it lives in, and with both registered a stopped grant stopped nobody in process). With a book, in a
-     * house that does not judge by every door, a key that is not a person is refused HERE: where the terminal reads
-     * who is calling, where a leg is made, and where the web surface is told what it serves — before any gate.
      */
     public static function closedTo(\Milpa\Interfaces\Di\DIContainerInterface $container, string $root, ?ToolContext $caller): ?string
     {
@@ -276,11 +251,6 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     /**
      * The house's policy behind what a gate holds: itself, or the one the console's guard of permissions wraps —
      * however many of those guards there are — or `null`.
-     *
-     * The projector wraps a gate's policy the moment one operation typed by `permission` is told to a registry, and
-     * the guard keeps what it wraps private: it is read by reflection, and that THROWS the day the guard keeps it
-     * elsewhere. It looked behind ONE guard; what a container holds may itself be one (the fifth review). Anything
-     * else — an app's own policy, a decorator of the app's — is not the house's, and this says so: `null`.
      */
     public static function behind(?CallPolicy $held): ?self
     {
@@ -340,16 +310,9 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     {
         try {
             $name = $tool->name;
-            // WHAT WAS LENT FOR THE ASKING IS READ BY THE GATE AND BY NOTHING ELSE (greenhouse decisions/0615, «Lo que
-            // la revisión encontró», 1 and 2). Everything below asks the caller as it is on its own — whatever tool the
-            // words were lent for, and whether or not a grant passes. What was lent only tells this policy that the
-            // gate's question about a word was answered with a loan, and so has to be asked again.
             $handed = $context;
             $context = HouseStandingJudge::withoutLent($context);
             $lent = $handed !== $context;
-            // THE BOOK IS ASKED BEFORE ANYTHING ELSE ANSWERS (greenhouse decisions/0615 §5; «Lo que la segunda revisión
-            // encontró», 5). A book that does not verify refuses every enrolled seat whatever it calls — and a door
-            // that answered before asking let a seat promote a trial with the book broken.
             $stopped = $this->standing()->stops($context);
             if ($stopped !== null) {
                 return AuthorizationResult::denied($stopped);
@@ -359,27 +322,10 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
                 throw new \RuntimeException('Recorded repair requires agent:read or agent:answer.');
             }
             if ($name === 'sandbox_promote' || $name === 'sandbox_undo') {
-                $this->checkExport($context, $name, $arguments);
+                $this->writeSet->checkExport($context, $name, $arguments);
+
                 return AuthorizationResult::allowed();
             }
-            // A CALL THAT A STANDING GRANT NAMES IS JUDGED BY THAT GRANT, AT THIS MOMENT (greenhouse decisions/0615).
-            // When the grant stands, the seat was handed the operation's words for the asking ({@see contextFor()}),
-            // so the gate's question about a word decided nothing; this one does. The book is read now — not when the session started, not
-            // from anyone's memory — and a grant that is suspended refuses its whole class, the harmless act included.
-            // A pass lends exactly this call. A grant that names the operation but not THESE arguments lends nothing:
-            // the call is judged as it was before any grant existed.
-            //
-            // BEFORE the question of who holds every scope, on purpose: a grant governs the seat it names whatever
-            // that seat holds on its own — a condition that a scope given separately walks around is not a condition.
-            // The operator's own terminal and a key no grant names are not this judge's: it says nothing of them.
-            //
-            // THE OPERATION IN HAND IS THE ONE THAT IS JUDGED (the fifth review, 5-M3). This looked the operation up by
-            // name in what this process had been TOLD — and the web kernel installs the boundary and, by the call the
-            // HTTP surface makes to build its routes, was told nothing: the judge was not asked, and a covered act of a
-            // seat that holds the word of its own ran under a grant that was stopped, with nothing written before it.
-            // The boundary has the operation; it is judged whether or not anybody told this process of it. And a
-            // process that was not told cannot say which operation measures or watches a grant: where a grant names
-            // the call, it does not go on as if none did.
             $told = $this->operationNamed($name);
             $operation = $inHand ?? $told;
             $decided = $operation === null ? null : $this->standing()->decide($context, $operation, $arguments, $this->operationNamed(...), $this->answeredTwice(...));
@@ -398,25 +344,14 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
                 return AuthorizationResult::allowed();
             }
             if ($lent && $decided?->passes() !== true) {
-                // The gate was answered with a loan and no grant passes this call: its question, asked again of what the
-                // caller holds on its own — in its own sentence, because this is the refusal it would have given.
                 $scoped = (new PolicyGate())->authorizeScopes($context, $name, $tool->scopes);
                 if (!$scoped->allowed) {
                     return $scoped;
                 }
             }
-            // ANYONE THE HOUSE RECOGNIZES MAY STOP A STANDING GRANT (decisions/0615 §4): stopping gives nobody
-            // authority, so the operation asks for no word and is let through here — the one mutation that is.
-            // «Recognizes» is the ledger's word: a key or a passkey it holds live, not whatever name a surface gives
-            // a client nobody authenticated.
             if ($name === self::SUSPEND && $this->recognizes($context->principal)) {
                 return AuthorizationResult::allowed();
             }
-            // A VERB OF A CAPABILITY BUILT IN THIS HOUSE RUNS FOR A SEAT ONLY IF A PERSON ADMITTED IT (greenhouse
-            // decisions/0590). The word it declares as its scope is its author's, and the author may be the seat:
-            // measured on the published train, a capability naming its scope after one the seat already held was
-            // read and written by it with no human act. So for an enrolled key the admission is the whole verdict —
-            // its declared scopes are not asked here, and holding them is not asked either.
             $admissions = $this->admissions();
             $built = $admissions?->seatOf($context->principal) === null ? null : $admissions->verb($name);
             if ($admissions !== null && $built !== null) {
@@ -426,23 +361,22 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
                     ? AuthorizationResult::allowed()
                     : AuthorizationResult::denied($missing->sentence() . $this->whoGrantsIt($name, $arguments));
             }
-            if (in_array($name, self::BUILD, true)) {
-                $this->writePaths($context, $name, $arguments);
+            if (\in_array($name, self::BUILD, true)) {
+                $this->writeSet->writePaths($context, $name, $arguments);
                 if (!$this->runner->available()) {
                     throw new \RuntimeException('Plugin authoring requires an available write-confined trial; the host cannot execute this call directly.');
                 }
             } elseif ($name === 'sandbox_discard') {
-                $workspace = $this->workspace($arguments);
+                $workspace = $this->writeSet->workspace($arguments);
                 $record = json_decode((string) @file_get_contents($workspace->baseDirectory() . '/authoring.json'), true);
-                $plugin = is_array($record) ? ($record['plugin'] ?? null) : null;
-                $this->requirePlugin($context, $plugin);
+                $plugin = \is_array($record) ? ($record['plugin'] ?? null) : null;
+                $this->writeSet->requirePlugin($context, $plugin);
             } elseif ($permissioned !== null) {
-                // `Operation` holds `scopes` XOR `permission`: empty scopes here are a permission to judge, by the same
-                // judge MCP and the terminal ask — never a pass, and never "declares no authority" (decisions/0545).
                 return $this->judgePermission($permissioned, $context, $arguments);
             } elseif ($tool->mutating && $tool->scopes === []) {
                 throw new \RuntimeException("Mutation '{$name}' declares no authority for a finite principal.");
             }
+
             return AuthorizationResult::allowed();
         } catch (MissingPermission $missing) {
             return AuthorizationResult::denied($missing->getMessage() . $this->whoGrantsIt($tool->name, $arguments, $missing->permission));
@@ -454,95 +388,26 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     /**
      * The caller as the tool runtime's gate is to see it for ONE call to this tool (greenhouse decisions/0590).
      *
-     * That gate asks for the word a tool declares before it asks this policy, and for a seat calling a built verb
-     * the word is not the question: the admission is, and this policy answers it right after. So that one call
-     * carries the verb's own declared words — admitted or not; the verdict is this policy's. Any other caller, and
-     * any other tool, gets the context back as it came: nothing is written to the seat, and no other operation
-     * that asks for the same word ever sees it.
-     *
      * @param array<string, mixed>|null $arguments the arguments of the call, or null when only the tool is asked
      *                                             about (is it offered to this caller)
      */
     public function contextFor(ToolContext $context, string $tool, ?array $arguments = null): ToolContext
     {
-        // Whatever was lent to this context for ANOTHER tool — the call around this one — is taken back before this
-        // tool is asked about: a nested call starts from the caller as it is on its own (decisions/0615, review 2).
-        $context = HouseStandingJudge::withoutLent($context);
-        $admissions = $context->hasScope('*') ? null : $this->admissions();
-        $verb = $admissions?->seatOf($context->principal) === null ? null : $admissions->verb($tool);
-        $words = $verb === null ? [] : array_values(array_diff($verb->operation->scopes, $context->scopes));
-        if ($words !== []) {
-            $context = new ToolContext(
-                principal: $context->principal,
-                channel: $context->channel,
-                scopes: [...$context->scopes, ...$words],
-                request_id: $context->request_id,
-                ip: $context->ip,
-                userAgent: $context->userAgent,
-                extra: $context->extra,
-                mode: $context->mode,
-                resultBudget: $context->resultBudget,
-            );
-        }
-        // THE SAME HANDING-OVER FOR A CALL A STANDING GRANT NAMES FOR THIS SEAT (greenhouse decisions/0615): the words
-        // the operation declares, for the gate's question about this one call — so that the question that decides is
-        // this policy's judge and not a word the seat lacks. With the call's arguments in hand a word is lent only
-        // when a grant names THIS call; a call no grant names is handed nothing. What is lent is marked with the tool
-        // it was lent for, and every reader after the gate takes it back.
-        //
-        // ONLY ON A GRANT THAT IS IN FORCE AND VERIFIED. One that is suspended, superseded, revoked, expired or not
-        // honoured lends nothing, even for the asking, and the context goes on as it came: the gate refuses the seat
-        // for the word it lacks, and the door that asked has that refusal cite the judge ({@see refusalAtTheGate()}).
-        $operation = $verb === null ? $this->operationNamed($tool) : null;
-        if ($operation === null) {
-            return $context;
-        }
-        $standing = $this->standing();
-        if ($arguments === null) {
-            $lent = $standing->offers($context, $operation, $this->operationNamed(...), $this->answeredTwice(...));
-
-            return $lent === [] ? $context : HouseStandingJudge::withLent($context, $tool, $lent);
-        }
-        $lent = $standing->lends($context, $operation, $standing->decide($context, $operation, $arguments, $this->operationNamed(...), $this->answeredTwice(...)));
-
-        return $lent === [] ? $context : HouseStandingJudge::withLent($context, $tool, $lent);
+        return $this->standingGate->contextFor($context, $tool, $arguments, $this->admissions());
     }
 
     /**
-     * What the house adds to the gate's refusal of a call for a word the caller lacks — or null: it adds nothing,
-     * and the gate's own answer stands (greenhouse decisions/0615, sent back by the coordinator on 2026-10-11).
-     *
-     * A seat whose call a standing grant names, when that grant does not stand, is lent nothing and is refused for
-     * the word. That refusal alone would name the wrong thing to fix — the seat was never meant to hold the word —
-     * so the house's doors follow it with the judge's reason. Nothing rides in the context for this: the judge is
-     * asked again, about the caller as it is on its own.
+     * What the house adds to the gate's refusal of a call for a word the caller lacks — or null.
      *
      * @param ToolContext          $seen      the caller as {@see contextFor()} returned it for this call
      * @param list<string>         $scopes    the words the tool declares
      * @param array<string, mixed> $arguments the arguments of the call
-     * @param string|null          $said      what the gate answered, when the door has it: only its refusal for the
-     *                                        missing word is added to
-     * @param bool                 $written   whether this is the call itself — whose refusal the house writes down —
-     *                                        or only a question about it
+     * @param string|null          $said      what the gate answered, when the door has it
+     * @param bool                 $written   whether this is the call itself or only a question about it
      */
     public function refusalAtTheGate(ToolContext $seen, string $tool, array $scopes, array $arguments, ?string $said = null, bool $written = true): ?string
     {
-        $scoped = (new PolicyGate())->authorizeScopes($seen, $tool, $scopes);
-        if ($scoped->allowed || ($said !== null && $said !== $scoped->reason)) {
-            return null;
-        }
-        $operation = $this->operationNamed($tool);
-        $standing = $this->standing();
-        $decided = $operation === null ? null : $standing->decide(HouseStandingJudge::withoutLent($seen), $operation, $arguments, $this->operationNamed(...), $this->answeredTwice(...));
-        $because = $decided?->refusal();
-        if ($decided === null || $because === null) {
-            return null;
-        }
-        if ($written) {
-            $standing->refused($decided);
-        }
-
-        return $scoped->reason . ' ' . $because;
+        return $this->standingGate->refusalAtTheGate($seen, $tool, $scopes, $arguments, $said, $written);
     }
 
     /** Whether the house's ledger of identities holds this principal live: a key or a passkey it recognized. */
@@ -599,16 +464,6 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     /**
      * For a refusal the seat's frontier would offer, the sentence that says who grants it — otherwise nothing.
      *
-     * A missing scope stays a refusal (decisions/0317); what it gains is the one fact the model could not know:
-     * a person can grant it in the panel, so it is not a gap in the house. Unsaid, a resident in evidence/1071
-     * declared `plugins.Blog:write` the scaffolder's chicken-and-egg and ended its leg as a false `HOUSE_DEBT`.
-     * The frontier decides (decisions/0496): an invented name, or a session no one enrolled, gets nothing added.
-     *
-     * A PERSON'S SESSION IS TOLD WHOSE DECISION IT IS (decisions/0609, path 1): it is nobody's seat, so the frontier
-     * offers nothing for it and it read the bare sentence — and a model with no way out declared a debt of the house
-     * (evidence/1175). It is told what is true of it instead ({@see toAPersonsSession()}). What a seat reads is
-     * untouched: a session a person opened is nobody's seat, so the two never meet.
-     *
      * @param array<string, mixed> $arguments
      * @param string|null          $lacked    the permission this refusal names, when it names one
      */
@@ -627,16 +482,13 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             return '';
         }
         if (($offered['kind'] ?? null) === 'capability') {
-            // Admitting is another act than granting a scope (greenhouse decisions/0590): a person sees the verb's
-            // contract and approves its digest. And the house does not replay a call of the domain after it
-            // (decisions/0577 resumes only what a trial confines), so the sentence must not promise that it will.
             return ' Whoever enrolled this seat admits it, seeing its contract — Agent → Decisions in the panel, or'
                 . ' `identity:grant` with the digest the house shows. This is a person\'s decision, not a gap in the'
                 . ' house: do not declare HOUSE_DEBT for it. The leg ends here and waits for that admission; after'
                 . ' it, `continue` and make this same call again.';
         }
 
-        return $offered === null ? '' : sprintf(
+        return $offered === null ? '' : \sprintf(
             ' Whoever enrolled this seat can grant «%s» in the panel (Agent → Decisions). This is a person\'s decision,'
             . ' not a gap in the house: do not declare HOUSE_DEBT for it. The leg ends here and waits for that grant;'
             . ' after it, `continue` runs this same call again.',
@@ -645,14 +497,11 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     }
 
     /**
-     * What a session a PERSON opened is told after a refusal for a permission of a plugin (greenhouse decisions/0609,
-     * I1). Information, and nothing else: it grants nothing, it runs nothing, and it promises nothing the house will
-     * do — nobody can grant that scope to a person's session (decisions/0493), so there is nothing to wait for. It
-     * says whose decision this is, that it is no debt of the house, and the act that works today.
+     * What a session a PERSON opened is told after a refusal for a permission of a plugin (greenhouse decisions/0609, I1).
      */
     public static function toAPersonsSession(string $permission): string
     {
-        return sprintf(
+        return \sprintf(
             " A person opened this session, with a passkey, and in this house a seat builds, not a person's session: no one"
             . ' can grant «%1$s» to it. This is how the house is decided, not a gap in the house: do not declare'
             . " HOUSE_DEBT for it, and do not make this call again. What works today is the person's own act — to seat a resident"
@@ -664,10 +513,6 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     /**
      * The permission a recorded call still lacks under this authority, or null (greenhouse decisions/0493).
      *
-     * The refusal is judged again, not read back: the same resource checks {@see authorize()} runs before
-     * a call executes, asked with the scopes the principal holds NOW. A refusal already granted, or a call
-     * that failed for any other reason, names no permission.
-     *
      * @param array<string, mixed> $arguments the arguments the call was recorded with
      */
     public function missingPermission(ToolContext $context, string $tool, array $arguments): ?string
@@ -678,9 +523,6 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     /**
      * The refusal a recorded call still earns under this authority, with the plugin it targets — or null.
      *
-     * The same judgement as {@see missingPermission()}, kept whole: a reader that must know WHICH plugin
-     * a missing write scope is for reads it here, never from the scope's spelling (decisions/0496).
-     *
      * @param array<string, mixed> $arguments the arguments the call was recorded with
      */
     public function missing(ToolContext $context, string $tool, array $arguments): ?MissingPermission
@@ -689,13 +531,13 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             return null;
         }
         try {
-            if (in_array($tool, self::BUILD, true)) {
-                $this->writePaths($context, $tool, $arguments);
+            if (\in_array($tool, self::BUILD, true)) {
+                $this->writeSet->writePaths($context, $tool, $arguments);
             } elseif ($tool === 'sandbox_promote' || $tool === 'sandbox_undo') {
-                $this->checkExport($context, $tool, $arguments);
+                $this->writeSet->checkExport($context, $tool, $arguments);
             } elseif ($tool === 'sandbox_discard') {
-                $record = json_decode((string) @file_get_contents($this->workspace($arguments)->baseDirectory() . '/authoring.json'), true);
-                $this->requirePlugin($context, is_array($record) ? ($record['plugin'] ?? null) : null);
+                $record = json_decode((string) @file_get_contents($this->writeSet->workspace($arguments)->baseDirectory() . '/authoring.json'), true);
+                $this->writeSet->requirePlugin($context, \is_array($record) ? ($record['plugin'] ?? null) : null);
             }
         } catch (MissingPermission $missing) {
             return $missing;
@@ -715,43 +557,11 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      */
     public function writePaths(ToolContext $context, string $name, array $arguments): ?array
     {
-        if ($context->hasScope('*') && !($name === 'edit' && array_key_exists('source', $arguments))) {
-            return null;
-        }
-        $plugin = $arguments['plugin'] ?? null;
-        if ($name === 'test') {
-            [$plugin] = $this->resolveScopedTestTarget($arguments, $context);
-        }
-        if ($name === 'edit' && isset($arguments['mode'])) {
-            throw new \RuntimeException('Scoped authoring currently requires a complete implementation in one call.');
-        }
-        // implement's parts live beside the scaffold inside this same write set. Each part still
-        // runs in a confined trial and requires an authorized promotion; only finish publishes PHP
-        // after the existing verifier accepts the assembled source (greenhouse decisions/0332).
-        $plugin = $this->requirePlugin($context, $plugin);
-        $requestedWorkspace = $arguments['workspace'] ?? null;
-        if (\is_string($requestedWorkspace) && preg_match(TrialRouter::WORKSPACE_PATTERN, $requestedWorkspace) === 1) {
-            $open = TrialWorkspace::open($this->root, $requestedWorkspace);
-            $bound = $open === null ? null : TrialRouter::boundPlugin($open);
-            if ($bound !== null && $bound !== $plugin) {
-                throw new \RuntimeException("Trial workspace «{$requestedWorkspace}» is bound to plugin «{$bound}» and cannot be reused for plugin «{$plugin}».");
-            }
-        }
-        $paths = ['src/Plugins/' . $plugin, 'tests/Plugins/' . $plugin];
-        foreach ($paths as $path) {
-            CandidateTreeInspector::regularPath($this->root, $path);
-        }
-        return $paths;
+        return $this->writeSet->writePaths($context, $name, $arguments);
     }
 
     /**
      * Resolve the target plugin and confined `tests/Plugins/<Plugin>` path for a scoped `test` call.
-     *
-     * Explicit `path` must stay inside `tests/Plugins/<Plugin>`. When `path` is omitted, a caller
-     * naming `plugin`, targeting an open composable `workspace` bound to one plugin, or passing a
-     * `filter` while holding a single `plugins.<Plugin>:write` grant for an existing plugin test
-     * directory resolves to `tests/Plugins/<Plugin>`, keeping empty, unscoped, or ambiguous calls
-     * fail-closed (greenhouse decisions/0648).
      *
      * @param array<string, mixed> $arguments
      *
@@ -759,63 +569,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      */
     public function resolveScopedTestTarget(array $arguments, ?ToolContext $context = null): array
     {
-        $path = $arguments['path'] ?? null;
-        if ($path !== null && $path !== '') {
-            if (!is_string($path) || !preg_match('~^tests/Plugins/([A-Za-z_][A-Za-z0-9_]*)(?:/|$)~D', $path, $match)) {
-                throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
-            }
-            $explicitPlugin = $arguments['plugin'] ?? null;
-            if (is_string($explicitPlugin) && trim($explicitPlugin) !== '' && trim($explicitPlugin) !== $match[1]) {
-                throw new \RuntimeException('Scoped test path and plugin disagree.');
-            }
-            CandidateTreeInspector::regularPath($this->root, $path);
-
-            return [$match[1], $path];
-        }
-
-        $plugin = null;
-        $candidate = $arguments['plugin'] ?? null;
-        if (is_string($candidate) && trim($candidate) !== '') {
-            $trimmed = trim($candidate);
-            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $trimmed) !== 1) {
-                throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
-            }
-            $plugin = $trimmed;
-        } elseif (is_string($arguments['workspace'] ?? null) && preg_match(TrialRouter::WORKSPACE_PATTERN, $arguments['workspace']) === 1) {
-            $open = TrialWorkspace::open($this->root, $arguments['workspace']);
-            $plugin = $open === null ? null : TrialRouter::boundPlugin($open);
-        } elseif ($context !== null && !$context->hasScope('*')
-            && is_string($arguments['filter'] ?? null) && trim($arguments['filter']) !== '') {
-            $granted = $this->uniqueGrantedPlugin($context);
-            if ($granted !== null && is_dir($this->root . '/tests/Plugins/' . $granted)) {
-                $plugin = $granted;
-            }
-        }
-
-        if ($plugin === null) {
-            throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
-        }
-
-        $resolved = 'tests/Plugins/' . $plugin;
-        CandidateTreeInspector::regularPath($this->root, $resolved);
-
-        return [$plugin, $resolved];
-    }
-
-    /**
-     * The sole plugin this caller holds a scoped write grant for, or `null` when zero or multiple
-     * plugins are granted (fail-closed — never guess between two plugins).
-     */
-    private function uniqueGrantedPlugin(ToolContext $context): ?string
-    {
-        $plugins = [];
-        foreach ($context->scopes as $scope) {
-            if (preg_match('/^plugins\.([A-Za-z_][A-Za-z0-9_]*):write$/D', $scope, $match) === 1) {
-                $plugins[$match[1]] = true;
-            }
-        }
-
-        return \count($plugins) === 1 ? array_key_first($plugins) : null;
+        return $this->writeSet->resolveScopedTestTarget($arguments, $context);
     }
 
     /**
@@ -826,26 +580,12 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      */
     public function execute(Operation $operation, array $input, ?ToolContext $authority, \Closure $next): mixed
     {
-        // WHAT A MEASURING OR A WATCHING OPERATION ANSWERS, THE HOUSE WRITES DOWN ITSELF (greenhouse decisions/0615
-        // §2, §4). Noted before the run — which content it is about to measure — and written after it, from the
-        // result the handler returned: a verdict never arrives as an argument. An operation no grant names as an
-        // instrument or a watcher leaves no trace here, and in a house with no grant nothing is even read.
-        $standing = $this->standing();
-        $noted = $standing->witnessing($operation, $input);
-        if ($noted !== null) {
-            // A RUN OF AN INSTRUMENT OR A WATCHER THE HOUSE WILL NOT RECORD FROM A WRITER THAT SPENT ITS BUDGET
-            // (Option C): the judge answers it with a no BEFORE it runs, so nothing is produced to drop.
-            $denied = $standing->overspent($authority);
-            if ($denied !== null) {
-                throw new \RuntimeException($denied);
-            }
-        }
-        $result = $this->governed($operation, $input, $authority, $next);
-        if ($noted !== null) {
-            $standing->witnessed($noted, $operation, $input, $result, $authority, true);
-        }
-
-        return $result;
+        return $this->standingGate->executeWitnessed(
+            $operation,
+            $input,
+            $authority,
+            fn (): mixed => $this->governed($operation, $input, $authority, $next),
+        );
     }
 
     /**
@@ -857,25 +597,14 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      */
     private function governed(Operation $operation, array $input, ?ToolContext $authority, \Closure $next): mixed
     {
-        // The boundary reads the caller as it is on its own: what was lent for the gate's question stays at the gate.
         $handed = $authority ?? ToolContext::cli();
         $context = HouseStandingJudge::withoutLent($handed);
         $name = McpProjector::toolName($operation->name);
-        // …and it asks the book before the one door below that answers without a verdict (review, second, 5).
         $stopped = $this->standing()->stops($context);
         if ($stopped !== null) {
             throw new \RuntimeException($stopped);
         }
-        // A PERMISSION IS JUDGED FOR THE OPERATION THAT RUNS (greenhouse decisions/0544). `Operation` holds `scopes`
-        // XOR `permission`, so empty scopes are not "declares no authority" when the host's HTTP policy admitted this
-        // very run. Asked on every run, so a verdict never waits for a later one; authoring and sandbox calls keep
-        // their own checks.
-        if ($this->judged?->take($operation) === true && !in_array($name, [...self::BUILD, ...self::SANDBOX], true)) {
-            // …UNLESS A STANDING GRANT NAMES THE CALL (the sweep of «are you the house's policy?», beside the fifth
-            // review's 5-M3). The HTTP policy answered for a permission; whether a grant lets a call pass is this
-            // judge's, and this door ran the handler with no verdict of it. No grant is given over an operation
-            // that asks for a permission and not for a word — the door refuses — so this is the line written by
-            // hand, or the operation that came to ask for one after a grant named it: it is refused, not run.
+        if ($this->judged?->take($operation) === true && !\in_array($name, [...self::BUILD, ...self::SANDBOX], true)) {
             $named = $this->standing()->decide($context, $operation, $input, $this->operationNamed(...), $this->answeredTwice(...));
             if ($named?->named() === true) {
                 throw new \RuntimeException(\sprintf(
@@ -892,40 +621,33 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             $operation->inputSchema ?? [],
             $operation->handler,
             scopes: $operation->scopes,
-            mutating: $operation->mutating
+            mutating: $operation->mutating,
         );
-        // THE VERDICT IS ASKED OF THE CALLER AS IT WAS HANDED, so that this policy knows whether the gate's question
-        // about a word was answered with a loan — and asks it again, of what the caller holds on its own, when no grant
-        // passes THIS call. A word lent for one call does not open the boundary for another (review, second, 7).
         $decided = null;
         $verdict = $this->verdict($handed, $tool, $input, $operation->permission !== null ? $operation : null, $decided, $operation);
         if (!$verdict->allowed) {
             throw new \RuntimeException((string) $verdict->reason);
         }
         if ($decided?->passes() !== true) {
-            return $this->carriedOut($operation, $input, $context, $name, $next);
+            return $this->trialExecutor->run($operation, $input, $context, $name, $next);
         }
-        // Then the act goes the way any call of that operation goes: a build call still runs in its trial.
-        return $this->underAGrant($context, $operation, $input, fn (): mixed => $this->carriedOut($operation, $input, $context, $name, $next));
+
+        return $this->standingGate->underAGrant(
+            $context,
+            $operation,
+            $input,
+            fn (): mixed => $this->trialExecutor->run($operation, $input, $context, $name, $next),
+        );
     }
 
     /**
-     * The judge's boundary for a run that does NOT pass through {@see execute()} in this process (greenhouse
-     * decisions/0615, «Lo que la segunda revisión encontró», 1).
-     *
-     * A leg rehearses a mutation in a copy of the house and runs work in the domain in another process; neither
-     * reaches the handler its registry holds, and the process that does run it is handed no caller. So an act a
-     * standing grant covers ran on a leg with nothing written before it, no judgment under the lock and no look
-     * afterwards — the three things this house says of every act it lets pass. Whoever starts such a run asks here,
-     * with the run in hand: a call no grant has to do with runs as it always did; one a grant names is judged again
-     * with the book locked, written down, run, and looked at again.
+     * The judge's boundary for a run that does NOT pass through {@see execute()} in this process.
      *
      * @template T
      *
      * @param array<string, mixed> $input
      * @param \Closure(): T        $run      the run, wherever it happens
-     * @param \Closure(T): mixed   $answered what the act itself answered, read out of what the run gave back — or
-     *                                       `null` when it gave no answer at all
+     * @param \Closure(T): mixed   $answered what the act itself answered, read out of what the run gave back
      *
      * @return T
      *
@@ -933,173 +655,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      */
     public function crossing(?ToolContext $authority, Operation $operation, array $input, \Closure $run, \Closure $answered): mixed
     {
-        $context = HouseStandingJudge::withoutLent($authority ?? ToolContext::cli());
-        $standing = $this->standing();
-        // WHAT SPEAKS ABOUT AN ACT IS HEARD ON THIS DOOR TOO — AND ONLY WHAT STOPS (fourth review, H1; decided by Rod,
-        // 2026-10-12: D14). The judge was put on this door for the act a grant covers, and not for what
-        // speaks about it: a watcher or an instrument that a leg runs as work, or rehearses, answered the seat «fired»
-        // or «no», the process that ran it saw no book, and the house wrote nothing — the grant stayed in force and
-        // the next covered act ran. So the run is noted before and read after, here, as {@see self::execute()} does
-        // for a run in this process. From a run that left it only what NARROWS is taken: a «fired» and a no, whatever
-        // content that run read. A yes and a sign of calm are not — the house did not run that code, and for a green
-        // a candidate is measured in the house.
-        $noted = $standing->witnessing($operation, $input);
-        if ($noted !== null && ($denied = $standing->overspent($authority)) !== null) {
-            // The leg's instrument or watcher, run by a writer that spent its budget: refused before it runs, as it is
-            // at the terminal's door ({@see self::execute()}, Option C). Nothing ran, nothing is written.
-            throw new NotAbsorbed($denied);
-        }
-        $heard = static function (mixed $result) use ($standing, $noted, $operation, $input, $answered, $authority): mixed {
-            if ($noted !== null) {
-                $standing->witnessed($noted, $operation, $input, $answered($result), $authority, false);
-            }
-
-            return $result;
-        };
-        if ($standing->decide($context, $operation, $input, $this->operationNamed(...), $this->answeredTwice(...))?->named() !== true) {
-            return $heard($run());
-        }
-
-        return $heard($this->underAGrant($context, $operation, $input, $run, $answered));
-    }
-
-    /**
-     * THE ACT A STANDING GRANT COVERS IS WRITTEN DOWN BEFORE IT RUNS, AND LOOKED AT AGAIN AFTER (decisions/0615).
-     *
-     * Before: the judgment is asked AGAIN with the book locked, and the line that says under which grant, on which
-     * content and on which receipts is written under that same lock — a suspension that landed after the first
-     * reading stops the act, and if the line cannot be written nothing runs. After: what it acted on is read again,
-     * and the act says what it consumed; if either is not what was judged, the grant is suspended.
-     *
-     * @template T
-     *
-     * @param array<string, mixed>      $input
-     * @param \Closure(): T             $run
-     * @param (\Closure(T): mixed)|null $answered how to read the act's own answer out of what the run gave back, when
-     *                                            the run is not the act itself; an act that gave none did not return
-     *
-     * @return T|array<array-key, mixed> An array result may include a standing-book warning.
-     *
-     * @throws NotAbsorbed when the grant does not stand any more, or the line could not be written: nothing ran
-     */
-    private function underAGrant(ToolContext $context, Operation $operation, array $input, \Closure $run, ?\Closure $answered = null): mixed
-    {
-        $standing = $this->standing();
-        // AN ACT THE HOUSE WILL NOT LEND A WRITER THAT SPENT ITS BUDGET (Option C): refused before it is written down,
-        // so a writer that spent its budget is stopped across every grant it holds, not only at an instrument's run.
-        $denied = $standing->overspent($context);
-        if ($denied !== null) {
-            throw new NotAbsorbed($denied);
-        }
-        try {
-            $absorbed = $standing->absorbing($context, $operation, $input, $this->operationNamed(...), $this->answeredTwice(...));
-        } catch (\RuntimeException $unwritten) {
-            throw new NotAbsorbed($unwritten->getMessage(), previous: $unwritten);
-        }
-        if ($absorbed?->passes() !== true) {
-            if ($absorbed !== null) {
-                $standing->refused($absorbed);
-            }
-            throw new NotAbsorbed($absorbed?->refusal() ?? "No standing grant names this call of «{$operation->name}» any more: the one it was judged under is gone. Nothing ran.");
-        }
-        try {
-            $result = $run();
-        } catch (\Throwable $failure) {
-            $standing->absorbed($absorbed, $operation, null, false);
-            throw $failure;
-        }
-        try {
-            // A SEAT THAT IS LENT AN ACT IS TOLD WHEN THE BOOK IS FILLING (decided by Rod, 2026-10-13: D18) — in what
-            // the act answered, when that is a list of things said: it is the seat that can tell a person in time.
-            $filling = \is_array($result) && !isset($result['standing_book']) ? StandingLedger::forRoot($this->root)->nearlyFull() : null;
-
-            return $filling === null ? $result : $result + ['standing_book' => $filling];
-        } finally {
-            $said = $answered !== null ? $answered($result) : $result;
-            $standing->absorbed($absorbed, $operation, $said, $answered === null || $said !== null);
-        }
-    }
-
-    /**
-     * The run itself, once the call is allowed: straight through, or — for an authoring call of a finite caller —
-     * in a write-confined trial whose result says how to apply it.
-     *
-     * @param array<string, mixed> $input
-     * @param \Closure(): mixed    $next
-     */
-    private function carriedOut(Operation $operation, array $input, ToolContext $context, string $name, \Closure $next): mixed
-    {
-        $recorded = RecordedEdit::usesSource($operation, $input);
-        if (($context->hasScope('*') && !$recorded) || !in_array($name, self::BUILD, true)) {
-            return $next();
-        }
-        $prepared = null;
-        if ($recorded) {
-            $sessions = $this->sessions === null ? null : ($this->sessions)();
-            if ($sessions === null) {
-                throw new \RuntimeException('Recorded repair requires the host session store.');
-            }
-            $prepared = (new RecordedEdit($this->root, $sessions))->prepare($input, $context);
-        }
-        $router = new TrialRouter($this->root, $this->runner, dirname(__DIR__, 2) . '/resources/trial-run.php', confinedTesting: true);
-        $plan = $router->planFor($operation, $input);
-        if ($plan === null) {
-            throw new \RuntimeException('This authoring call cannot run in a confined trial.');
-        }
-        if ($prepared !== null) {
-            RecordedEdit::assertBaseline($plan->workspace->copy, $prepared['provenance']['subject'], $prepared['provenance']['baseline_sha256']);
-        }
-        $executionInput = $prepared['input'] ?? TrialRouter::stripWorkspace($input);
-        if ($prepared === null && $operation->name === 'test' && (!is_string($executionInput['path'] ?? null) || trim($executionInput['path']) === '')) {
-            [, $executionInput['path']] = $this->resolveScopedTestTarget($input, $context);
-            unset($executionInput['plugin']);
-        }
-        try {
-            $run = $this->runner->run(
-                $plan->workspace,
-                $prepared === null ? $operation->name : 'implement',
-                $executionInput,
-                $this->writePaths($context, $name, $input)
-            );
-        } catch (TrialStagingRefusal $refusal) {
-            return $refusal->result();
-        }
-        $state = TrialCallOutcome::state($plan, $run);
-        if ($state->name === 'pending_corrupt') {
-            return (new TrialStagingRefusal($state))->result();
-        }
-        $data = ['workspace' => $plan->workspace->id, 'output' => $run->output,
-            ...($prepared === null ? [] : ['repair' => $prepared['provenance']])];
-        return $run->ok()
-            ? $data + ['ok' => true, 'ran_in_trial' => true, 'applied' => false,
-                'changed' => TrialCallOutcome::stepDelta([], $run->report)] + $state->project(TrialRouter::composes($operation, $input))
-            : $data + ['ok' => false, 'error' => $run->output['error'] ?? ($run->stderr !== '' ? $run->stderr : 'the trial did not succeed')]
-                + $state->feedback();
-    }
-
-    /**
-     * Inspect every path before a handler may write the first one.
-     *
-     * @param array<string, mixed> $arguments
-     */
-    private function checkExport(ToolContext $context, string $name, array $arguments): void
-    {
-        $id = $arguments['workspace'] ?? null;
-        if (!is_string($id) || !preg_match('/^[A-Za-z0-9_-]+$/D', $id)) {
-            throw new \RuntimeException('A workspace must name one trial directory.');
-        }
-        $workspace = TrialWorkspace::open($this->root, $id);
-        if ($name === 'sandbox_promote' && $workspace !== null) {
-            $this->authorizePaths($context, array_keys($workspace->diff()), $workspace->copy);
-            return;
-        }
-        // A repeated promotion and its inverse require the same write set (0586).
-        // Both consult only a confined host receipt, never a link in the trial directory.
-        $paths = TrialWorkspace::promotedPaths($this->root, $id);
-        if ($paths === null) {
-            throw new \RuntimeException($name === 'sandbox_promote' ? "No trial '{$id}' to inspect." : 'No recorded promotion to undo.');
-        }
-        $this->authorizePaths($context, $paths, $this->root . '/var/trials/' . $id . '/pre');
+        return $this->standingGate->crossing($authority, $operation, $input, $run, $answered);
     }
 
     /**
@@ -1109,177 +665,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      */
     public function authorizePaths(ToolContext $context, array $paths, string $source): void
     {
-        foreach ($paths as $path) {
-            CandidateTreeInspector::regularPath($this->root, $path);
-            CandidateTreeInspector::regularPath($source, $path);
-            if ($context->hasScope('*')) {
-                continue;
-            }
-            // `plugins:register` is rehearsed like every other reversible local mutation, but its
-            // artifact is the house's explicit plugin list rather than a file below one plugin's
-            // source tree. Promotion must preserve that operation's own narrow authority: the
-            // principal that may write plugin configuration may export this one file, and nothing
-            // else under config/. Without this branch the trial truthfully returned a
-            // sandbox:promote next step that could never cross the same boundary.
-            if ($path === 'config/plugins.php') {
-                if (!$context->hasScope('plugins.config:write')) {
-                    throw new MissingPermission('plugins.config:write', "Missing required permission 'plugins.config:write' for plugin configuration.");
-                }
-
-                continue;
-            }
-            // The plugin switch crosses the same way (greenhouse decisions/0532). `plugins.enable` / `plugins.disable`
-            // write the registry the boot reads, and `plugins.lock` writes the lock — all three under
-            // `plugins:write`. Since 0530 they run inside a leg's trial, and without this branch a seat could
-            // switch a plugin in the rehearsal and never in the house. The same authority, and nothing else.
-            if (isset(self::PLUGIN_STATE[$path])) {
-                if (!$context->hasScope('plugins:write')) {
-                    throw new MissingPermission('plugins:write', "Missing required permission 'plugins:write' for the plugin " . self::PLUGIN_STATE[$path] . '.');
-                }
-
-                continue;
-            }
-            // The same shape for the house's declared screens (greenhouse decisions/0463): a screen is
-            // rehearsed in a trial like any work and crosses on promotion — with the authority of the
-            // operation that writes it, and nothing else under config/.
-            if ($path === \Milpa\AppRuntime\Web\ScreenStore::DEFAULT_PATH) {
-                if (!$context->hasScope(self::SCREEN_SCOPE)) {
-                    throw new MissingPermission(self::SCREEN_SCOPE, "Missing required permission '" . self::SCREEN_SCOPE . "' for declared screens.");
-                }
-
-                continue;
-            }
-            // The house's visual language crosses the same way (decisions/0465), with the authority of
-            // the operation that writes it.
-            if ($path === \Milpa\AppRuntime\Web\ComponentWords::PATH) {
-                if (!$context->hasScope(\Milpa\AppRuntime\Web\ComponentWordOperations::SCOPE)) {
-                    throw new MissingPermission(\Milpa\AppRuntime\Web\ComponentWordOperations::SCOPE, "Missing required permission '" . \Milpa\AppRuntime\Web\ComponentWordOperations::SCOPE . "' for the house's words.");
-                }
-
-                continue;
-            }
-            // The house's parametric visual theme crosses under its dedicated theme authority (decisions/0651).
-            if ($path === \Milpa\AppRuntime\Web\ThemeStore::PATH) {
-                if (!$context->hasScope(\Milpa\AppRuntime\Web\ThemeOperations::SCOPE)) {
-                    throw new MissingPermission(\Milpa\AppRuntime\Web\ThemeOperations::SCOPE, "Missing required permission '" . \Milpa\AppRuntime\Web\ThemeOperations::SCOPE . "' for the house's visual theme.");
-                }
-
-                continue;
-            }
-            // Governed HTTP operation exposure (`http:expose` / `http:unexpose`) rehearses inside a trial like
-            // `plugins.register`, and its artifact is `config/http.php`. Promotion preserves that narrow authority
-            // (`http:write`) and refuses any principal without it (greenhouse evidence/1321).
-            if ($path === \Milpa\AppRuntime\Operations\HttpExposureOperations::CONFIG_PATH) {
-                if (!$context->hasScope(\Milpa\AppRuntime\Operations\HttpExposureOperations::SCOPE)) {
-                    throw new MissingPermission(
-                        \Milpa\AppRuntime\Operations\HttpExposureOperations::SCOPE,
-                        "Missing required permission '" . \Milpa\AppRuntime\Operations\HttpExposureOperations::SCOPE . "' for HTTP operation exposure.",
-                    );
-                }
-
-                continue;
-            }
-            if (!preg_match('~^(?:src|tests)/Plugins/([A-Za-z_][A-Za-z0-9_]*)/~D', $path, $match)) {
-                throw new \RuntimeException("Export '{$path}' is outside a plugin write set.");
-            }
-            $this->requirePlugin($context, $match[1]);
-        }
-    }
-
-    /** @param array<string, mixed> $arguments */
-    private function workspace(array $arguments): TrialWorkspace
-    {
-        $id = $arguments['workspace'] ?? null;
-        if (!is_string($id) || !preg_match('/^[A-Za-z0-9_-]+$/D', $id)) {
-            throw new \RuntimeException('A workspace must name one trial directory.');
-        }
-        $workspace = TrialWorkspace::open($this->root, $id);
-        if ($workspace === null) {
-            throw new \RuntimeException("No trial '{$id}' to inspect.");
-        }
-        return $workspace;
-    }
-
-    /** Require a canonical resource and the exact Permission-compatible scope for it. */
-    private function requirePlugin(ToolContext $context, mixed $plugin): string
-    {
-        if (!is_string($plugin) || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin)) {
-            throw new \RuntimeException('Scoped authoring requires one canonical plugin name.');
-        }
-        $permission = 'plugins.' . $plugin . ':write';
-        // THE BUILDING PERMIT OF A SEAT IS WHAT THE LEDGER SAYS NOW (greenhouse decisions/0590, rule 10). An
-        // admission closes it for every seat, and a leg that started before carries the word until it ends: read
-        // from that context, a seat could go on writing a capability a person had just admitted by its contract.
-        $closed = $this->closedFor($context, $permission);
-        if (!$context->hasScope($permission) || $closed !== null) {
-            $message = "Missing required permission '{$permission}' for plugin '{$plugin}'.";
-            if ($closed !== null) {
-                $message .= \sprintf(
-                    ' Its building permit was closed when «%s» was admitted — by %s, %s: a capability is in works or admitted, never both.'
-                    . ' A person reopens the works by granting it again over the existing plugin; while it stands, no seat uses the verbs of «%1$s».',
-                    $plugin,
-                    $closed['closed_by'],
-                    $closed['at'],
-                );
-            }
-            $matching = [];
-            foreach (array_filter($context->scopes, 'is_string') as $scope) {
-                if (preg_match('/^plugins\.([A-Za-z_][A-Za-z0-9_]*):write$/D', $scope, $parts) !== 1) {
-                    continue;
-                }
-                if ($parts[1] !== $plugin && strcasecmp($parts[1], $plugin) === 0) {
-                    $matching[$scope] = true;
-                }
-            }
-            if (count($matching) === 1) {
-                $scope = array_key_first($matching);
-                $message .= " Plugin identifiers and grants are case-sensitive. The current grant is '{$scope}'."
-                    . ' Verify the installed plugin identifier before requesting a different permission.';
-            }
-            // A fact of the disk, not a guess about the goal: this policy never reads the session. The
-            // skeleton only shows `<Something>Plugin` directories, and a resident told to build «a plugin
-            // named Blog» asked for `BlogPlugin` three times on the bare refusal (evidence/1028).
-            if (!$this->pluginExists($plugin)) {
-                $message .= " No plugin '{$plugin}' exists in this house yet. A new plugin takes exactly the name the task gives it.";
-            }
-            throw new MissingPermission($permission, $message, $plugin);
-        }
-        return $plugin;
-    }
-
-    /**
-     * The closure that took this permit from the caller's seat and that no grant has undone — or null: the caller
-     * is no seat of this ledger, its ledger entry holds the permit now, or no admission ever closed it.
-     *
-     * Only a key this ledger enrolled is asked: whoever carries the word from elsewhere — the terminal's operator,
-     * a passkey, a key recognized by static policy — is judged by what its context holds, as before.
-     *
-     * @return array{permit: string, capability: string, closed_by: string, at: string, admitted: array{seat: string, scope: string}}|null
-     */
-    private function closedFor(ToolContext $context, string $permission): ?array
-    {
-        $principal = $context->principal;
-        if (!\is_string($principal) || !str_starts_with($principal, 'key:')) {
-            return null;
-        }
-        $seat = substr($principal, 4);
-        $ledger = new \Milpa\AppRuntime\Identity\FileEnrollmentStore($this->root . '/storage/identity/enrollments.json');
-        try {
-            $scopes = \Milpa\AppRuntime\Identity\IdentityKey::isFingerprint($seat) ? $ledger->scopesFor($seat) : null;
-            if ($scopes === null || \in_array($permission, $scopes, true)) {
-                return null;
-            }
-            $last = null;
-            foreach ($ledger->closuresFor($seat) as $closure) {
-                if ($closure['permit'] === $permission) {
-                    $last = $closure;
-                }
-            }
-
-            return $last;
-        } catch (\Throwable) {
-            return null; // a ledger that cannot be read closes nothing: the context's own word is still asked
-        }
+        $this->writeSet->authorizePaths($context, $paths, $source);
     }
 
     /**
@@ -1287,6 +673,6 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      */
     public function pluginExists(string $plugin): bool
     {
-        return preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) === 1 && is_dir($this->root . '/src/Plugins/' . $plugin);
+        return $this->writeSet->pluginExists($plugin);
     }
 }

@@ -1,0 +1,93 @@
+<?php
+
+/**
+ * This file is part of Milpa App Runtime.
+ *
+ * (c) Rodrigo Vicente - TeamX Agency — https://teamx.agency <hola@teamx.agency>
+ *
+ * @license Apache-2.0
+ *
+ * @link    https://github.com/getmilpa/app-runtime
+ */
+
+declare(strict_types=1);
+
+namespace Milpa\AppRuntime\Agent;
+
+use Milpa\Command\Operation;
+use Milpa\ToolRuntime\Contracts\ToolContext;
+
+/**
+ * Executes an authorized authoring call inside a write-confined trial when the caller
+ * is finite or performing a recorded repair.
+ */
+final class AuthoringTrialExecutor
+{
+    /**
+     * @param (\Closure(): ?\Milpa\Agent\SessionStore)|null $sessions
+     */
+    public function __construct(
+        private readonly string $root,
+        private readonly TrialRunner $runner,
+        private readonly ?\Closure $sessions,
+        private readonly AuthoringWriteSetPolicy $writeSet,
+    ) {
+    }
+
+    /**
+     * Run the call straight through, or in a write-confined trial whose result says how to apply it.
+     *
+     * @param array<string, mixed> $input
+     * @param \Closure(): mixed    $next
+     */
+    public function run(Operation $operation, array $input, ToolContext $context, string $name, \Closure $next): mixed
+    {
+        $recorded = RecordedEdit::usesSource($operation, $input);
+        if (($context->hasScope('*') && !$recorded) || !\in_array($name, PluginAuthoringPolicy::BUILD, true)) {
+            return $next();
+        }
+        $prepared = null;
+        if ($recorded) {
+            $sessions = $this->sessions === null ? null : ($this->sessions)();
+            if ($sessions === null) {
+                throw new \RuntimeException('Recorded repair requires the host session store.');
+            }
+            $prepared = (new RecordedEdit($this->root, $sessions))->prepare($input, $context);
+        }
+        $router = new TrialRouter($this->root, $this->runner, \dirname(__DIR__, 2) . '/resources/trial-run.php', confinedTesting: true);
+        $plan = $router->planFor($operation, $input);
+        if ($plan === null) {
+            throw new \RuntimeException('This authoring call cannot run in a confined trial.');
+        }
+        if ($prepared !== null) {
+            RecordedEdit::assertBaseline($plan->workspace->copy, $prepared['provenance']['subject'], $prepared['provenance']['baseline_sha256']);
+        }
+        $executionInput = $prepared['input'] ?? TrialRouter::stripWorkspace($input);
+        if ($prepared === null && $operation->name === 'test' && (!\is_string($executionInput['path'] ?? null) || trim($executionInput['path']) === '')) {
+            [, $executionInput['path']] = $this->writeSet->resolveScopedTestTarget($input, $context);
+            unset($executionInput['plugin']);
+        }
+        try {
+            $run = $this->runner->run(
+                $plan->workspace,
+                $prepared === null ? $operation->name : 'implement',
+                $executionInput,
+                $this->writeSet->writePaths($context, $name, $input),
+            );
+        } catch (TrialStagingRefusal $refusal) {
+            return $refusal->result();
+        }
+        $state = TrialCallOutcome::state($plan, $run);
+        if ($state->name === 'pending_corrupt') {
+            return (new TrialStagingRefusal($state))->result();
+        }
+        $data = ['workspace' => $plan->workspace->id, 'output' => $run->output,
+            ...($prepared === null ? [] : ['repair' => $prepared['provenance']])];
+
+        return $run->ok()
+            ? $data + ['ok' => true, 'ran_in_trial' => true, 'applied' => false,
+                'changed' => TrialCallOutcome::stepDelta([], $run->report)] + $state->project(TrialRouter::composes($operation, $input))
+            : $data + ['ok' => false, 'error' => $run->output['error'] ?? ($run->stderr !== '' ? $run->stderr : 'the trial did not succeed')]
+                + $state->feedback();
+    }
+}
