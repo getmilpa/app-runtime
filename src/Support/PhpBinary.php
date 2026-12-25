@@ -110,6 +110,6 @@ final class PhpBinary
      */
     private static function isNonCliName(string $name): bool
     {
-        return preg_match('/^(?:php-?(?:fpm|cgi|dbg)|frankenphp|apache2|httpd|lsphp)(?:[0-9._-].*)?$/i', $name) === 1;
+        return preg_match('/\A(?:php-?(?:fpm|cgi|dbg)|frankenphp|apache2|httpd|lsphp)(?:[0-9._-].*)?\z/is', $name) === 1;
     }
 }
