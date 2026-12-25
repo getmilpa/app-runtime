@@ -1,6 +1,6 @@
 # Apache-2.0 · (c) Rodrigo Vicente - TeamX Agency
 parameters:
-    level: 6
+    level: 8
     paths:
         - src
     # ai-gateway is optional and older supported installations lack this method.
