@@ -14,10 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
-use Milpa\AppRuntime\Support\ContratoInstalado;
 use Milpa\AppRuntime\Operations\SessionArgumentOperation;
 use Milpa\AppRuntime\Operations\SessionResultOperation;
-use Milpa\Agent\PolicyDecision;
 use Milpa\Agent\Principal;
 use Milpa\Agent\ProgressReceipt;
 use Milpa\Agent\Session;
@@ -68,9 +66,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
      */
     public const PROGRESS_STALLED = 'session.progress_stalled';
 
-    /** @var null|list<\Milpa\Command\Consent\ConsentGrant> the yeses the ledger holds, derived once */
-    private ?array $recordedGrants = null;
-
     /** Cause of the last synchronous refusal, cleared before every new judgment. */
     private ?string $recoveryRefusedTool = null;
 
@@ -101,6 +96,8 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
     private readonly SessionWorkspaceEvidence $workspace;
     private readonly SessionGateQuestions $questions;
     private readonly SessionPromotionConsent $promotions;
+    private readonly SessionToolIntent $intent;
+    private readonly SessionCallAuthorization $authorization;
 
     /** Only the closed producer bound to this gate can request an append witness.
      * @param array<string, mixed> $arguments
@@ -224,6 +221,15 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             $this->trialRouter,
             $this->houseRoot,
         );
+        $this->intent = new SessionToolIntent($this->session, $this->petition, $this->workspace);
+        $this->authorization = new SessionCallAuthorization(
+            $this->sessions,
+            $this->session,
+            $this->policy,
+            $this->questions,
+            $this->intent,
+            $this->debtSignals,
+        );
     }
 
     /**
@@ -337,7 +343,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         // Read its native provenance on each continuation. This binding belongs only to the
         // draft contract: neither activation revision ids nor other operations inherit it.
         $deliveryTarget = null;
-        if ($operacion->name === 'screen:draft' && $this->contratoDeclaradoPor($operacion) === 'name'
+        if ($operacion->name === 'screen:draft' && $this->intent->namedTarget($operacion) === 'name'
             && IntentAdmissibility::tier($operacion->effectCeiling()) !== IntentAdmissibility::NEVER) {
             try {
                 $expected = DeliveryExpectation::read($this->sessions->stream($this->session->id), $this->session->id);
@@ -460,51 +466,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             return $this->promotions->judge($operacion, $arguments, $composicion, $this->askingFromAnswer);
         }
 
-        $decision = $this->policy->decide(
-            $this->session,
-            $operacion->name,
-            $composicion !== null && $composicion->effective->mutation !== Mutation::None,
-            // A READ THE OTHER DOOR WILL NOT ADMIT WITHOUT A YES asks for it here (greenhouse decisions/0227):
-            // SessionPolicy's read arm never asks, but McpProjector projects `Consent::demanded()` as
-            // `requiresConfirmation` and the tool-runtime gate on `cli` then wants a covering grant — an
-            // operation with no EffectProfile carries Unknown on every axis (GOV-05: unclassified is not
-            // safe). So the session door asks first, once per call shape, and the recorded yes is the grant
-            // the other door reads. A read whose declared profile does not demand consent (`readOnly()`, `#[Reads]`)
-            // never enters here; one whose profile still leaves subject and authority Unknown does, by the same rule.
-            $operacion->requiresConfirmation || (! $operacion->mutating && Consent::demanded($operacion)),
-            // El techo se pide AQUÍ, por llamada, y no se guarda en el constructor: si el padre baja
-            // a `ask` a media corrida del hijo, la siguiente herramienta ya lo siente. Un techo
-            // cacheado se queda viejo exactamente cuando el humano acaba de decidir supervisar —
-            // la clase de defecto que Q-P20-B midió (la foto contra el estado vigente).
-            $this->sessions->ceilingFor($this->session->id),
-            // For a mutation, the composed (possibly trial-lowered) ceiling. For a READ there is
-            // nothing to compose, but a read can still carry externality — the egress axis — so the
-            // declared ceiling is handed over instead of null, and the policy judges the crossing.
-            composed: $composicion !== null ? $composicion->effective : $operacion->effectCeiling(),
-            composition: $composicion,
-        );
-
-        return match ($decision) {
-            // ALLOWED BY NAME IS NOT YET ALLOWED FOR THIS CALL (greenhouse decisions/0226): when the yes that
-            // admits this call was recorded for OTHER arguments, the human is asked again — for these.
-            PolicyDecision::Allow => $this->aRecordedYesCoversTheseArguments($operacion, $arguments)
-                && ! $this->nobodyConsentedToWhatTheOtherDoorDemands($operacion, $arguments, $composicion)
-                && ! $this->outboundMutationWaitsOnAPerson($operacion, $composicion)
-                && ! $this->workWaitsOnAPerson($work, $operacion, $arguments)
-                ? null
-                : $this->askUnlessAConfirmedIntentAdmits($operacion, $arguments, $composicion, $work?->asks),
-            // EL «why» SE GUARDA ESTRUCTURADO, igual que el de la pregunta de intención (:254).
-            // `SessionPolicy` lo escribe como el JSON pelón de los argumentos, y así el operativo
-            // que después quiera saber QUÉ autorizó el humano tendría que sacar la operación del
-            // TEXTO de la pregunta. Un consentimiento que sólo se puede reconstruir leyendo prosa no
-            // es un hecho: es una redacción (greenhouse decisions/0031).
-            // AND SINCE decisions/0184 THE ARM ASKS ONLY IF NO CONFIRMED INTENT CLAIM ALREADY
-            // ANSWERS IT — the admissibility ruling lives in {@see self::askUnlessAConfirmedIntentAdmits()}.
-            PolicyDecision::AskPermission => $this->askUnlessAConfirmedIntentAdmits($operacion, $arguments, $composicion),
-            PolicyDecision::RequireSignature => $this->questions->pause(
-                $this->policy->signatureQuestion($operacion->name, $arguments),
-            ),
-        };
+        return $this->authorization->decide($operacion, $arguments, $composicion, $work, $this->operations);
     }
 
     /**
@@ -523,114 +485,12 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
      */
     private function intentUnderdetermined(Operation $operacion, array $arguments, ?string $deliveryTarget = null): ?\Milpa\Agent\PendingQuestion
     {
-        // SE PREGUNTA SI EL CONTRATO EXISTE, no se asume. `namedTarget` nació en milpa/command 0.5 y
-        // este `src/` viaja con `composer create-project`: puede convivir con un vendor que su dueño
-        // no actualizó —lock viejo, update parcial que no resuelve— y ahí la propiedad no está.
-        //
-        // Encontrado en la máquina de Rod, y el daño fue desproporcionado: el warning de PHP se
-        // escribe sobre la pantalla del TUI y la destruye, así que un desajuste de versiones se veía
-        // como un stack trace encima de la conversación. Leer defensivamente cuesta una línea; el
-        // pin declara la exigencia y esto la sobrevive cuando el pin no se cumplió todavía.
-        $campo = $this->contratoDeclaradoPor($operacion);
-        if ($campo === null || $this->petition === '') {
+        $valor = $this->intent->unconfirmedTarget($operacion, $arguments, $deliveryTarget);
+        if ($valor === null) {
             return null;
-        }
-
-        $valor = $arguments[$campo] ?? null;
-        if (!\is_string($valor) || trim($valor) === '') {
-            return null;
-        }
-
-        // The structured target is exact, unlike the legacy free-text petition comparison.
-        // Returning here resolves only intent; the caller still applies policy and scopes.
-        if ($valor === $deliveryTarget) {
-            return null;
-        }
-
-        // D-05 (greenhouse decisions/0187): the intent contract asks about the TARGET unless BOTH
-        // (a) the call is non-grave AND (b) the operation CREATES its named target.
-        //
-        // Two questions were being conflated, and only one is a human's: «you did not name this» vs.
-        // «you did not authorise the necessary component». WHICH class realises the plan —
-        // `implement TareaService` materialising the component the objective implies — is the MODEL's
-        // interpretive domain (product→human, interpretation→model, mechanics→house), so a
-        // materialising op opts out. But WHICH existing plugin to disable, or note to delete, is
-        // target SELECTION, not interpretation — Q-P19-K, the measured defect that CREATED this
-        // contract («apaga el plugin viejo» → runs disabled different plugins) — so a SELECTING op
-        // still names its target even when reversible. The `createsNamedTarget` flag draws that line;
-        // it fails closed (default false → keep asking), so only an op that declares it materialises
-        // is relaxed.
-        //
-        // Gravity gates it too: the admissibility table (decisions/0184) marks privileged authority,
-        // egress and destructive/unknown reversibility NEVER, and those keep asking regardless of the
-        // flag. Judged by the DECLARED ceiling — a descent only lowers, so this never asks LESS for a
-        // grave op.
-        if (
-            IntentAdmissibility::tier($operacion->effectCeiling()) !== IntentAdmissibility::NEVER
-            && $this->createsItsNamedTarget($operacion)
-        ) {
-            return null;
-        }
-
-        // A RESUME IS NOT A NEW PETITION (greenhouse decisions/0009). The prompt of a resumed
-        // run is literally «sigue», which names nothing by construction — and the series' three
-        // non-converters all died on «the petition does not name X» while the human's standing
-        // errand named X in lowercase. The target is compared against the STANDING ask: this
-        // run's prompt AND the session's goal. Still mechanical, still no model in the circuit;
-        // a target named in neither keeps pausing — ADR-0044 lives.
-        $standing = $this->petition . "\n" . (string) $this->session->goal;
-        if (TargetNameMatcher::matches($standing, trim($valor))) {
-            return null;
-        }
-
-        // WHAT THE SESSION ITSELF BROUGHT INTO THE HOUSE IS NOT A TARGET SOMEONE SELECTED (greenhouse decisions/0596).
-        //
-        // D-05 drew the line by the verb: `implement` creates and is not asked, `edit` selects what exists and is.
-        // The record of the lab's houses drew it elsewhere — of 34 times a house asked a person to confirm an
-        // `edit`, 28 were about a class that same session had brought into the house a moment before, and not one
-        // about a class the record shows in the house from before the session. Each ended a leg (evidence/1137:
-        // two runs of three; evidence/1128: both long runs). Correcting what one has just materialised is still
-        // the model's interpretive domain; touching what was already there is selection, and keeps being asked.
-        //
-        // So for an operation that DECLARES it amends its named target, the target is named when THIS session's
-        // record says where it came from. Read from facts the house wrote, with no model in the circuit, and
-        // fail-closed like everything above: an operation that does not declare it, a grave one whatever it
-        // declares, or a record that does not say, falls through to the question.
-        if (
-            IntentAdmissibility::tier($operacion->effectCeiling()) !== IntentAdmissibility::NEVER
-            && $this->amendsItsNamedTarget($operacion)
-            && $this->workspace->ownsNamedSource($operacion, $arguments, trim($valor))
-        ) {
-            return null;
-        }
-
-        // WHAT A PERSON OPENED KNOWINGLY, BY ITS NAME AND FOR THIS SESSION, IS NAMED FOR THIS SESSION.
-        //
-        // Decided by Rod, 2026-10-08 (greenhouse decisions/0602).
-        //
-        // Extending a capability that exists is bracketed by two acts of a person: the grant that reopens its works
-        // —informed, the plugin's name repeated (decisions/0510)— and the admission that closes them (decisions/0590,
-        // rule 10). Measured (evidence/1158): after that grant this contract asked whether to edit the class of the
-        // very call just granted, and whether to `make` on the plugin whose name the person had just typed; one
-        // extension took a grant, four answers and an admission, and the same changes sent with `implement` took one
-        // answer. So for an authoring operation the target is named when THIS session's record says a person opened
-        // the works of the plugin the call writes in, and they still stand. Fail-closed like everything above.
-        if (
-            IntentAdmissibility::tier($operacion->effectCeiling()) !== IntentAdmissibility::NEVER
-            && $this->workspace->hasOpenedWorks($operacion, $arguments)
-        ) {
-            return null;
-        }
-
-        // A confirmed claim names the target on replay. Privileged operations still need permission.
-        // For the built-in installer, ask for both decisions together and check both on resume.
-        foreach ($this->confirmedClaimArguments($operacion) as $claim) {
-            if (($claim[$campo] ?? null) === trim($valor)) {
-                return null;
-            }
         }
         if (CapabilityConsent::native($operacion)) {
-            if (CapabilityConsent::confirmed($this->grants(), $arguments)) {
+            if ($this->authorization->capabilityConfirmed($arguments, $this->operations)) {
                 return null;
             }
 
@@ -649,14 +509,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         return $this->questions->target($operacion, $arguments, $valor);
     }
 
-    /**
-     * El argumento que esta operación exige nombrado, leído SIN asumir que el contrato existe.
-     *
-     * Recibe `object` y no `Operation` a propósito: el análisis estático ve el paquete instalado
-     * AQUÍ, donde `namedTarget` siempre existe, y con el tipo estrecho concluiría —con razón, desde
-     * su vista— que la comprobación sobra. En runtime no sobra: este `src/` viaja con
-     * `composer create-project` y convive con el vendor que su dueño tenga.
-     */
     /**
      * Whether a detected stall stands unanswered by semantic progress (greenhouse decisions/0338).
      *
@@ -785,283 +637,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             || $operation instanceof SessionDebtReadOperation;
     }
 
-    private function contratoDeclaradoPor(object $operacion): ?string
-    {
-        return ContratoInstalado::cadena($operacion, 'namedTarget');
-    }
-
-    /**
-     * Whether the operation declares it CREATES its named target (greenhouse decisions/0187, D-05).
-     *
-     * Read defensively for the same reason {@see contratoDeclaradoPor()} is: this `src/` travels with
-     * `composer create-project` and can run against a `milpa/command` vendor that predates the flag.
-     * Absent property → `false`, which is the fail-closed answer this gate wants anyway: keep asking.
-     */
-    private function createsItsNamedTarget(object $operacion): bool
-    {
-        return property_exists($operacion, 'createsNamedTarget') && $operacion->createsNamedTarget === true;
-    }
-
-    /**
-     * Whether the operation declares it AMENDS its named target (greenhouse decisions/0596).
-     *
-     * Read defensively, as {@see createsItsNamedTarget()} is: an absent property is `false`, and `false` keeps asking.
-     */
-    private function amendsItsNamedTarget(object $operacion): bool
-    {
-        return property_exists($operacion, 'amendsNamedTarget') && $operacion->amendsNamedTarget === true;
-    }
-
-    /**
-     * TWO DOORS, ONE FACT. The session allows an operation by NAME (`Session::allows`); the tool-runtime gate
-     * admits a CALL by its exact arguments (`ConsentGrant::covers`), and the grant every door derives from
-     * the ledger (`SessionGrants::of`) carries the arguments the human was shown. When a recorded yes is what
-     * admits this call, this asks the other door's question first: does a recorded yes cover THESE arguments?
-     * If none does, the human is asked again — for these — instead of the call falling to the other door as a
-     * plain failure that no cursor records (greenhouse decisions/0226).
-     *
-     * A yes by name with NO fact behind it (a session older than the structured fact) has nothing to compare
-     * against: nothing changes for it here, the other door judges it as it always did. Only a recorded yes FOR
-     * OTHER ARGUMENTS asks again.
-     *
-     * @param array<string, mixed> $arguments
-     */
-    private function aRecordedYesCoversTheseArguments(Operation $operacion, array $arguments): bool
-    {
-        $requiresExactArguments = Consent::demanded($operacion)
-            || ($operacion->mutating && self::crossesOutboundMutationPerimeter($operacion->effectCeiling()));
-        if (! $requiresExactArguments || ! \in_array($operacion->name, $this->session->permissions, true)) {
-            return true;
-        }
-
-        return SessionGrants::covers($this->grants(), $operacion->name, $arguments)
-            ?? !CapabilityConsent::wasAsked($this->session, $operacion->name);
-    }
-
-    /** @return list<\Milpa\Command\Consent\ConsentGrant> Derived once from this gate's immutable session. */
-    private function grants(): array
-    {
-        return $this->recordedGrants ??= SessionGrants::of($this->session->decisions, $this->session->id, new \DateTimeImmutable(), $this->operations, $this->session);
-    }
-
-    /**
-     * Whether a mode that does not pause let through a call the other door will refuse for want of a yes.
-     *
-     * ── TWO JUDGES, ONE DECLARATION (greenhouse decisions/0550) ─────────────────────────────────────────────────
-     *
-     * `auto` and `acknowledge` carry on alone — and the session's policy answers Allow for a mutation by the mode.
-     * But the tool-runtime gate the call meets next asks {@see Consent::demanded()}: an operation that changes which
-     * code runs with an authority the caller does not hold needs someone's yes, and a mode is nobody's. So the call
-     * passed this door and died at the next one with «needs explicit consent … none was presented» — a sentence the
-     * model cannot act on. Measured on fresh cattle: a resident in `auto` reached `recipe_apply`, was refused, and
-     * the leg ended `progress_stalled` five steps later with nothing built; in `ask` the same call was asked once and
-     * ran. `0227` closed this split for reads; this closes it for the calls the mode admitted.
-     *
-     * ONLY FOR THE CLASS NO GRANT CAN ADMIT. `0226` chose that an Allow the mode bought is judged by the other door,
-     * not re-asked here, and for an act a launch grant can cover that still holds: the operator who wants it in
-     * `auto` grants it at launch. What a grant can never cover — {@see LaunchGrants::onlyAPersonsYesAdmits()}: an
-     * act that decides whom the house believes or reaches beyond it, `recipe:apply` among them — had no way to run in
-     * `auto` at all, so here, and only here, the mode's Allow becomes the question `ask` would have asked.
-     *
-     * A call stays admitted when somebody already consented to the operation in this session (the arguments are
-     * {@see aRecordedYesCoversTheseArguments()}'s question), or when a trial confines it: the trial router runs it
-     * where its writes can be discarded and promotion is its own judged act.
-     *
-     * @param array<string, mixed> $arguments
-     */
-    private function nobodyConsentedToWhatTheOtherDoorDemands(
-        Operation $operacion,
-        array $arguments,
-        ?ProfileComposition $composicion,
-    ): bool {
-        if ($composicion !== null && $composicion->confinedByTrial()) {
-            return false;
-        }
-
-        return LaunchGrants::onlyAPersonsYesAdmits($operacion)
-            && Consent::demanded($operacion, $arguments)
-            && ! \in_array($operacion->name, $this->session->permissions, true);
-    }
-
-    /**
-     * Whether this work call waits on a person: the house cannot undo it, or cannot confine it, and nobody said
-     * yes to exactly this call (greenhouse decisions/0588, rules 2 and 7).
-     *
-     * A trial bought «this can be thrown away», and that is why a mode that does not pause could carry on alone.
-     * Work runs in the house. So the same question is asked of the house: with a pre-image it keeps, or a reversal
-     * the operation guarantees, the mode carries on as before; without either — or without a sandbox to confine
-     * the call, or with a store on the network — a person is asked, and the yes covers the arguments they were
-     * shown and no others. Once per call.
-     *
-     * @param array<string, mixed> $arguments
-     */
-    private function workWaitsOnAPerson(?WorkPlan $work, Operation $operacion, array $arguments): bool
-    {
-        if ($work === null || $work->asks === null) {
-            return false;
-        }
-
-        return SessionGrants::covers($this->grants(), $operacion->name, $arguments) !== true;
-    }
-
-    /**
-     * The perm: pause of the AskPermission arm — unless a confirmed intent claim already answers it.
-     *
-     * «La intención describe qué quiere el humano. La policy decide qué autoridad compra haberlo
-     * dicho.» — the policy decides what authority saying it buys (Rod, greenhouse decisions/0184).
-     * Measured at evidence/0444: the operator answered the INTENT question and the consent gate
-     * still refused the very same call — two human ceremonies buying the same right. The confirmed
-     * intent is a CLAIM, already structured in the session's decisions, and {@see IntentAdmissibility}
-     * is the policy's ruling on whether that claim is admissible EVIDENCE for the consent this arm
-     * was about to ask for — judged against the COMPOSED profile of this call when there is one, the
-     * declared ceiling otherwise: the same profile the policy just judged, so the evidence is
-     * weighed against the question that was actually asked.
-     *
-     * NOT A SECOND JUDGE: this runs only after {@see SessionPolicy::decide()} routed the call to
-     * AskPermission. It can only ever answer that question with the human's own recorded yes — it
-     * never widens, never decides Allow for anything the policy did not route here, and the
-     * RequireSignature arm never consults it. The claim appends nothing to the session: no
-     * PermissionGranted is minted; admissibility is re-judged where consent is judged, at judgment
-     * time, from recorded facts — exactly like the grants the authority layer re-derives.
-     *
-     * AUDIT RESIDUE, PAID (the DebtSignal arc, greenhouse decisions/0183): an admitted skip now
-     * leaves its mark as a `session.debt_signaled` OBSERVATION — zero authority, zero behavior —
-     * never as the permission event this ruling does not license. And the deliberate double
-     * ceremony of a NEVER-tier exact claim is counted the same way, right beside the perm:
-     * question it doubles (the plugins.register case of evidence/0444).
-     *
-     * @param array<string, mixed> $arguments
-     */
-    private function askUnlessAConfirmedIntentAdmits(
-        Operation $operacion,
-        array $arguments,
-        ?ProfileComposition $composicion,
-        ?string $because = null,
-    ): ?string {
-        $techo = $composicion !== null ? $composicion->effective : $operacion->effectCeiling();
-        if ($this->aConfirmedIntentAdmits($operacion, $arguments, $techo)) {
-            // THE NAMED RESIDUE OF evidence/0445, PAID: the zero-authority skip becomes visible
-            // as a SIGNAL, not as authority — the ConsentBridge digest travels, never the raw
-            // arguments. Emitted right here, at the site that holds the proof: this frame just
-            // resolved the admitting claim.
-            $this->debtSignals?->emit(DebtSignal::ADMITTED_INTENT_SKIP, [
-                'operation' => $operacion->name,
-                'tier' => IntentAdmissibility::tier($techo),
-                'argumentsDigest' => ConsentBridge::digest($arguments),
-            ]);
-
-            return null;
-        }
-
-        $pausa = $this->questions->pause(
-            $this->questions->withFact(
-                $this->questions->permission($operacion->name, $arguments),
-                $operacion->name,
-                $arguments,
-                // THE DECLARED CEILING AND WHAT THIS CALL COMPOSED TO, as facts the system writes
-                // at the pause (decisions/0067): `base` is what a structural counter is meet-ed
-                // against — never taken from the human's payload — and `composed` is what the
-                // human tightens from, shown rather than remembered.
-                $operacion->effectCeiling()->toArray(),
-                $composicion?->effective->toArray(),
-                // WHAT WOULD ENTER, shown at the pause. Only a promotion carries it: the human
-                // authorises a trial's consequences seeing the diff, not a workspace id
-                // (greenhouse decisions/0069, 0068). Any other pause gets null and is unchanged.
-                $this->questions->promotionChanges($operacion->name, $arguments),
-                $because,
-            ),
-        );
-
-        // THE DOUBLE CEREMONY, COUNTED WHERE IT HAPPENS (the plugins.register case of
-        // evidence/0444): the human confirmed EXACTLY this call and the tier still rules NEVER, so
-        // the perm: question above is deliberate policy — and deliberate policy is still friction
-        // the Measuring Stick deserves to see. Observed AFTER the ask so the signal sits adjacent
-        // to the question it counts; it prevents nothing and answers nothing.
-        if (IntentAdmissibility::tier($techo) === IntentAdmissibility::NEVER
-            && $this->anExactConfirmedClaimNames($operacion, $arguments)
-        ) {
-            $this->debtSignals?->emit(DebtSignal::HIGH_TIER_DOUBLE_CEREMONY, [
-                'operation' => $operacion->name,
-                'tier' => IntentAdmissibility::NEVER,
-            ]);
-        }
-
-        return $pausa;
-    }
-
-    /**
-     * Whether this session carries a confirmed intent claim admissible for THIS exact call.
-     *
-     * The same fact-read the intent-contract cycle performs in {@see self::intentUnderdetermined()}:
-     * the decision inherits `reason` and `why` from the question, so the claim is compared as code
-     * and JSON — never the question's prose. A claim answered «no» never admits; a claim for another
-     * operation never admits; a claim from another session cannot even appear, because these
-     * decisions are THIS session's stream. Whether an exact claim is ENOUGH for this profile is
-     * {@see IntentAdmissibility}'s table — and its unjudgeable answer is «ask».
-     *
-     * @param array<string, mixed> $arguments
-     */
-    private function aConfirmedIntentAdmits(Operation $operacion, array $arguments, EffectProfile $techo): bool
-    {
-        foreach ($this->confirmedClaimArguments($operacion) as $confirmados) {
-            if (IntentAdmissibility::admits($confirmados, $arguments, $techo)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * Whether the human confirmed EXACTLY this call — the strict start alone, no tier ruling.
-     *
-     * What the `high_tier_double_ceremony` signal observes (greenhouse decisions/0183): the
-     * exactness is {@see IntentAdmissibility::exact()} itself, so the observation can never
-     * disagree with the judgment about what «exact» means.
-     *
-     * @param array<string, mixed> $arguments
-     */
-    private function anExactConfirmedClaimNames(Operation $operacion, array $arguments): bool
-    {
-        foreach ($this->confirmedClaimArguments($operacion) as $confirmados) {
-            if (IntentAdmissibility::exact($confirmados, $arguments)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * Every argument set this session holds a confirmed intent claim for, on THIS operation.
-     *
-     * The ONE fact-read behind both consumers above: the decision inherits `reason` and `why` from
-     * the question, so the claim is read as code and JSON — never the question's prose. A claim
-     * answered «no» never appears; a claim for another operation never appears; a claim from
-     * another session cannot even appear, because these decisions are THIS session's stream.
-     *
-     * @return list<array<string, mixed>>
-     */
-    private function confirmedClaimArguments(Operation $operacion): array
-    {
-        $claims = [];
-        foreach (ContratoInstalado::arreglo($this->session, 'decisions') as $decision) {
-            if (($decision['reason'] ?? null) !== 'target_not_named') {
-                continue;
-            }
-            $why = SessionGrants::affirmedFact($decision);
-            if (($why['operation'] ?? null) !== $operacion->name) {
-                continue;
-            }
-            if (!\is_array($why['arguments'] ?? null)) {
-                continue;
-            }
-            $claims[] = $why['arguments'];
-        }
-
-        return $claims;
-    }
-
     /**
      * A CALL TO SOMETHING THE SESSION WAS NOT OFFERED IS KEPT (greenhouse decisions/0601; decided by Rod on
      * 2026-10-08). The loop answered it by itself and nothing reached this gate: no question was asked and nothing
@@ -1148,35 +723,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             $argumentsDigest,
             ...($landed !== null && HouseWork::canBeRecordedBy($this->sessions) ? [$landed] : []),
         );
-    }
-
-    /**
-     * Defense-in-depth companion to {@see SessionPolicy::decide()} when paired with an older
-     * `milpa/agent` release: an outbound third-party or durable public/unknown mutation never
-     * passes unattended under `auto`/`acknowledge` without an explicit grant in this session.
-     */
-    private function outboundMutationWaitsOnAPerson(Operation $operacion, ?ProfileComposition $composicion): bool
-    {
-        if (! $operacion->mutating || ($composicion !== null && $composicion->confinedByTrial())) {
-            return false;
-        }
-        $effective = $composicion !== null ? $composicion->effective : $operacion->effectCeiling();
-
-        return self::crossesOutboundMutationPerimeter($effective)
-            && ! $this->session->allows($operacion->name, $effective);
-    }
-
-    /**
-     * Whether a mutating call crosses the external house perimeter in a way where a session yes
-     * must stay bound to the exact arguments shown to the human.
-     */
-    private static function crossesOutboundMutationPerimeter(EffectProfile $profile): bool
-    {
-        return match ($profile->externality) {
-            Externality::ThirdParty => true,
-            Externality::Public => $profile->mutation !== Mutation::Ephemeral,
-            default => false,
-        };
     }
 
     /**
