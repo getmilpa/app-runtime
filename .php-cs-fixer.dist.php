@@ -8,7 +8,7 @@ $finder = Finder::create()
     ->exclude(['vendor', 'node_modules', 'storage', 'bootstrap/cache']);
 
 return (new Config())
-    ->setParallelConfig(new PhpCsFixer\Runner\Parallel\ParallelConfig(4, 50))
+    ->setParallelConfig(PhpCsFixer\Runner\Parallel\ParallelConfigFactory::detect())
     ->setRiskyAllowed(true)
     ->setRules([
         '@PSR12' => true,
