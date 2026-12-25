@@ -22,6 +22,7 @@ use Milpa\Live\Components\WebLibrary;
 use Milpa\Live\Contracts\Component\ComponentDefinitionInterface;
 use Milpa\Live\Contracts\Component\DeclaresComponents;
 use Milpa\Live\Rendering\ComponentRendererRegistry;
+use Milpa\Live\ValueObjects\ComponentContract;
 use Milpa\Live\ValueObjects\RenderTarget;
 
 /**
@@ -198,7 +199,7 @@ final class ComponentDeclarations
      *
      * @param class-string $class
      */
-    private function contractOf(string $class): ?object
+    private function contractOf(string $class): ?ComponentContract
     {
         if (!class_exists($class) || !is_subclass_of($class, ComponentDefinitionInterface::class)) {
             return null;
@@ -218,17 +219,17 @@ final class ComponentDeclarations
      *
      * @return array<string, mixed>
      */
-    private function row(object $contract, string $declarer): array
+    private function row(ComponentContract $contract, string $declarer): array
     {
         $values = [
-            'summary' => $contract->summary ?? '',
-            'propsSchema' => $contract->propsSchema ?? [],
-            'stateSchema' => $contract->stateSchema ?? [],
+            'summary' => $contract->summary,
+            'propsSchema' => $contract->propsSchema,
+            'stateSchema' => $contract->stateSchema,
             'actions' => $this->actions($contract),
-            'dataSources' => $contract->dataSources ?? [],
-            'designContract' => $contract->designContract ?? null,
-            'defaultTemplate' => $contract->defaultTemplate ?? null,
-            'renderTargets' => $this->renderTargets((string) $contract->name),
+            'dataSources' => $contract->dataSources,
+            'designContract' => $contract->designContract,
+            'defaultTemplate' => $contract->defaultTemplate,
+            'renderTargets' => $this->renderTargets($contract->name),
             'declaredBy' => $declarer,
         ];
 
@@ -318,10 +319,10 @@ final class ComponentDeclarations
      *
      * @return array<string, array<string, mixed>>
      */
-    private function actions(object $contract): array
+    private function actions(ComponentContract $contract): array
     {
         $normalised = [];
-        foreach (array_keys($contract->actions ?? []) as $name) {
+        foreach (array_keys($contract->actions) as $name) {
             $name = (string) $name;
             $action = $contract->action($name);
             if ($action === null) {

@@ -206,6 +206,8 @@ final class PublicSource
     /**
      * The entity's fields, read from its constructor — the shape `make` writes and `fromArray()` fills.
      *
+     * @param class-string<EntityInterface> $entity
+     *
      * @return list<string>
      */
     private static function fields(string $entity): array

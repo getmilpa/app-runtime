@@ -31,7 +31,7 @@ final readonly class ScreenReviewController
         try {
             return $this->page->show($request->withQueryParams(['component' => 'screen-review'] + $request->getQueryParams()));
         } catch (\DomainException $e) {
-            return new Response(409, ['Content-Type' => 'application/json','Cache-Control' => 'no-store'], json_encode(['error' => $e->getMessage()]));
+            return new Response(409, ['Content-Type' => 'application/json','Cache-Control' => 'no-store'], json_encode(['error' => $e->getMessage()], JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR));
         }
     }
 }

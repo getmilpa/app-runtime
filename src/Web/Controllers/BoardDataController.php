@@ -45,7 +45,7 @@ final class BoardDataController
                 break;
             }
         }
-        if ($board === null) {
+        if ($board === null || !\is_callable($board->handler)) {
             return new Response(404, ['Content-Type' => 'application/json'], '{"error":"agent:board is not offered by this app"}');
         }
 

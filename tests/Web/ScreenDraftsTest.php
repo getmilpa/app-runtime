@@ -132,6 +132,19 @@ final class ScreenDraftsTest extends TestCase
         $this->refuses('invalid_name', fn () => $this->drafts->draft('bad/name', 'draft-counter', []));
         self::assertNull($this->active->screen('tasks'));
     }
+    public function testARevisionWithAMatchingHashStillNeedsACompleteScreenToRestore(): void
+    {
+        $this->seed();
+        $record = $this->drafts->draft('tasks', 'draft-counter', ['locale' => 'es']);
+        $this->drafts->promote($record['id']);
+        unset($record['id'], $record['before']['props']);
+        $id = ScreenDrafts::hash($record);
+        file_put_contents($this->root . '/drafts/' . $id . '.json', json_encode($record, JSON_THROW_ON_ERROR));
+
+        $this->refuses('revision_changed', fn () => $this->drafts->rollback($id));
+        self::assertSame($record['definition'], $this->active->screen('tasks'));
+    }
+
     public function testCanonicalValuesIgnoreMapOrderButPreserveListOrder(): void
     {
         self::assertSame(ScreenDrafts::hash(['b' => 2,'a' => 1]), ScreenDrafts::hash(['a' => 1,'b' => 2]));
