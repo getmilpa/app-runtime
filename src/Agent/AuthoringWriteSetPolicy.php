@@ -1,0 +1,340 @@
+<?php
+
+/**
+ * This file is part of Milpa App Runtime.
+ *
+ * (c) Rodrigo Vicente - TeamX Agency — https://teamx.agency <hola@teamx.agency>
+ *
+ * @license Apache-2.0
+ *
+ * @link    https://github.com/getmilpa/app-runtime
+ */
+
+declare(strict_types=1);
+
+namespace Milpa\AppRuntime\Agent;
+
+use Milpa\AppRuntime\Identity\FileEnrollmentStore;
+use Milpa\AppRuntime\Identity\IdentityKey;
+use Milpa\AppRuntime\Operations\HttpExposureOperations;
+use Milpa\AppRuntime\Web\ComponentWordOperations;
+use Milpa\AppRuntime\Web\ComponentWords;
+use Milpa\AppRuntime\Web\ScreenStore;
+use Milpa\AppRuntime\Web\ThemeOperations;
+use Milpa\AppRuntime\Web\ThemeStore;
+use Milpa\ToolRuntime\Contracts\ToolContext;
+
+/**
+ * Write-set confinement, trial export checks, and plugin building-permit enforcement
+ * for {@see PluginAuthoringPolicy}.
+ */
+final class AuthoringWriteSetPolicy
+{
+    /** The scope `screen:declare` requires — the only authority that may promote the declared screens. */
+    private const SCREEN_SCOPE = 'milpa:component:data-table:*';
+
+    /** The plugin state `plugins:write` exports: the registry the boot reads and the lock, by what each one is. */
+    private const PLUGIN_STATE = ['storage/plugins.json' => 'registry', 'milpa.lock' => 'lock'];
+
+    public function __construct(
+        private readonly string $root,
+    ) {
+    }
+
+    /**
+     * Resolve the exact write set; null preserves the explicitly unrestricted local mode.
+     *
+     * @param array<string, mixed> $arguments
+     *
+     * @return list<string>|null
+     */
+    public function writePaths(ToolContext $context, string $name, array $arguments): ?array
+    {
+        if ($context->hasScope('*') && !($name === 'edit' && array_key_exists('source', $arguments))) {
+            return null;
+        }
+        $plugin = $arguments['plugin'] ?? null;
+        if ($name === 'test') {
+            [$plugin] = $this->resolveScopedTestTarget($arguments, $context);
+        }
+        if ($name === 'edit' && isset($arguments['mode'])) {
+            throw new \RuntimeException('Scoped authoring currently requires a complete implementation in one call.');
+        }
+        // implement's parts live beside the scaffold inside this same write set. Each part still
+        // runs in a confined trial and requires an authorized promotion; only finish publishes PHP
+        // after the existing verifier accepts the assembled source (greenhouse decisions/0332).
+        $plugin = $this->requirePlugin($context, $plugin);
+        $requestedWorkspace = $arguments['workspace'] ?? null;
+        if (\is_string($requestedWorkspace) && preg_match(TrialRouter::WORKSPACE_PATTERN, $requestedWorkspace) === 1) {
+            $open = TrialWorkspace::open($this->root, $requestedWorkspace);
+            $bound = $open === null ? null : TrialRouter::boundPlugin($open);
+            if ($bound !== null && $bound !== $plugin) {
+                throw new \RuntimeException("Trial workspace «{$requestedWorkspace}» is bound to plugin «{$bound}» and cannot be reused for plugin «{$plugin}».");
+            }
+        }
+        $paths = ['src/Plugins/' . $plugin, 'tests/Plugins/' . $plugin];
+        foreach ($paths as $path) {
+            CandidateTreeInspector::regularPath($this->root, $path);
+        }
+
+        return $paths;
+    }
+
+    /**
+     * Resolve the target plugin and confined `tests/Plugins/<Plugin>` path for a scoped `test` call.
+     *
+     * @param array<string, mixed> $arguments
+     *
+     * @return array{0: string, 1: string}
+     */
+    public function resolveScopedTestTarget(array $arguments, ?ToolContext $context = null): array
+    {
+        $path = $arguments['path'] ?? null;
+        if ($path !== null && $path !== '') {
+            if (!\is_string($path) || !preg_match('~^tests/Plugins/([A-Za-z_][A-Za-z0-9_]*)(?:/|$)~D', $path, $match)) {
+                throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
+            }
+            $explicitPlugin = $arguments['plugin'] ?? null;
+            if (\is_string($explicitPlugin) && trim($explicitPlugin) !== '' && trim($explicitPlugin) !== $match[1]) {
+                throw new \RuntimeException('Scoped test path and plugin disagree.');
+            }
+            CandidateTreeInspector::regularPath($this->root, $path);
+
+            return [$match[1], $path];
+        }
+
+        $plugin = null;
+        $candidate = $arguments['plugin'] ?? null;
+        if (\is_string($candidate) && trim($candidate) !== '') {
+            $trimmed = trim($candidate);
+            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $trimmed) !== 1) {
+                throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
+            }
+            $plugin = $trimmed;
+        } elseif (\is_string($arguments['workspace'] ?? null) && preg_match(TrialRouter::WORKSPACE_PATTERN, $arguments['workspace']) === 1) {
+            $open = TrialWorkspace::open($this->root, $arguments['workspace']);
+            $plugin = $open === null ? null : TrialRouter::boundPlugin($open);
+        } elseif ($context !== null && !$context->hasScope('*')
+            && \is_string($arguments['filter'] ?? null) && trim($arguments['filter']) !== '') {
+            $granted = $this->uniqueGrantedPlugin($context);
+            if ($granted !== null && is_dir($this->root . '/tests/Plugins/' . $granted)) {
+                $plugin = $granted;
+            }
+        }
+
+        if ($plugin === null) {
+            throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
+        }
+
+        $resolved = 'tests/Plugins/' . $plugin;
+        CandidateTreeInspector::regularPath($this->root, $resolved);
+
+        return [$plugin, $resolved];
+    }
+
+    /**
+     * Inspect every path before a handler may write the first one.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    public function checkExport(ToolContext $context, string $name, array $arguments): void
+    {
+        $id = $arguments['workspace'] ?? null;
+        if (!\is_string($id) || !preg_match('/^[A-Za-z0-9_-]+$/D', $id)) {
+            throw new \RuntimeException('A workspace must name one trial directory.');
+        }
+        $workspace = TrialWorkspace::open($this->root, $id);
+        if ($name === 'sandbox_promote' && $workspace !== null) {
+            $this->authorizePaths($context, array_keys($workspace->diff()), $workspace->copy);
+
+            return;
+        }
+        // A repeated promotion and its inverse require the same write set (0586).
+        // Both consult only a confined host receipt, never a link in the trial directory.
+        $paths = TrialWorkspace::promotedPaths($this->root, $id);
+        if ($paths === null) {
+            throw new \RuntimeException($name === 'sandbox_promote' ? "No trial '{$id}' to inspect." : 'No recorded promotion to undo.');
+        }
+        $this->authorizePaths($context, $paths, $this->root . '/var/trials/' . $id . '/pre');
+    }
+
+    /**
+     * Reject the entire export when any source or destination is outside the current write set.
+     *
+     * @param list<string> $paths
+     */
+    public function authorizePaths(ToolContext $context, array $paths, string $source): void
+    {
+        foreach ($paths as $path) {
+            CandidateTreeInspector::regularPath($this->root, $path);
+            CandidateTreeInspector::regularPath($source, $path);
+            if ($context->hasScope('*')) {
+                continue;
+            }
+            if ($path === 'config/plugins.php') {
+                if (!$context->hasScope('plugins.config:write')) {
+                    throw new MissingPermission('plugins.config:write', "Missing required permission 'plugins.config:write' for plugin configuration.");
+                }
+
+                continue;
+            }
+            if (isset(self::PLUGIN_STATE[$path])) {
+                if (!$context->hasScope('plugins:write')) {
+                    throw new MissingPermission('plugins:write', "Missing required permission 'plugins:write' for the plugin " . self::PLUGIN_STATE[$path] . '.');
+                }
+
+                continue;
+            }
+            if ($path === ScreenStore::DEFAULT_PATH) {
+                if (!$context->hasScope(self::SCREEN_SCOPE)) {
+                    throw new MissingPermission(self::SCREEN_SCOPE, "Missing required permission '" . self::SCREEN_SCOPE . "' for declared screens.");
+                }
+
+                continue;
+            }
+            if ($path === ComponentWords::PATH) {
+                if (!$context->hasScope(ComponentWordOperations::SCOPE)) {
+                    throw new MissingPermission(ComponentWordOperations::SCOPE, "Missing required permission '" . ComponentWordOperations::SCOPE . "' for the house's words.");
+                }
+
+                continue;
+            }
+            if ($path === ThemeStore::PATH) {
+                if (!$context->hasScope(ThemeOperations::SCOPE)) {
+                    throw new MissingPermission(ThemeOperations::SCOPE, "Missing required permission '" . ThemeOperations::SCOPE . "' for the house's visual theme.");
+                }
+
+                continue;
+            }
+            if ($path === HttpExposureOperations::CONFIG_PATH) {
+                if (!$context->hasScope(HttpExposureOperations::SCOPE)) {
+                    throw new MissingPermission(
+                        HttpExposureOperations::SCOPE,
+                        "Missing required permission '" . HttpExposureOperations::SCOPE . "' for HTTP operation exposure.",
+                    );
+                }
+
+                continue;
+            }
+            if (!preg_match('~^(?:src|tests)/Plugins/([A-Za-z_][A-Za-z0-9_]*)/~D', $path, $match)) {
+                throw new \RuntimeException("Export '{$path}' is outside a plugin write set.");
+            }
+            $this->requirePlugin($context, $match[1]);
+        }
+    }
+
+    /**
+     * Open the trial workspace named in `$arguments`, failing closed when missing or invalid.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    public function workspace(array $arguments): TrialWorkspace
+    {
+        $id = $arguments['workspace'] ?? null;
+        if (!\is_string($id) || !preg_match('/^[A-Za-z0-9_-]+$/D', $id)) {
+            throw new \RuntimeException('A workspace must name one trial directory.');
+        }
+        $workspace = TrialWorkspace::open($this->root, $id);
+        if ($workspace === null) {
+            throw new \RuntimeException("No trial '{$id}' to inspect.");
+        }
+
+        return $workspace;
+    }
+
+    /** Require a canonical resource and the exact Permission-compatible scope for it. */
+    public function requirePlugin(ToolContext $context, mixed $plugin): string
+    {
+        if (!\is_string($plugin) || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin)) {
+            throw new \RuntimeException('Scoped authoring requires one canonical plugin name.');
+        }
+        $permission = 'plugins.' . $plugin . ':write';
+        // THE BUILDING PERMIT OF A SEAT IS WHAT THE LEDGER SAYS NOW (greenhouse decisions/0590, rule 10).
+        $closed = $this->closedFor($context, $permission);
+        if (!$context->hasScope($permission) || $closed !== null) {
+            $message = "Missing required permission '{$permission}' for plugin '{$plugin}'.";
+            if ($closed !== null) {
+                $message .= \sprintf(
+                    ' Its building permit was closed when «%s» was admitted — by %s, %s: a capability is in works or admitted, never both.'
+                    . ' A person reopens the works by granting it again over the existing plugin; while it stands, no seat uses the verbs of «%1$s».',
+                    $plugin,
+                    $closed['closed_by'],
+                    $closed['at'],
+                );
+            }
+            $matching = [];
+            foreach (array_filter($context->scopes, 'is_string') as $scope) {
+                if (preg_match('/^plugins\.([A-Za-z_][A-Za-z0-9_]*):write$/D', $scope, $parts) !== 1) {
+                    continue;
+                }
+                if ($parts[1] !== $plugin && strcasecmp($parts[1], $plugin) === 0) {
+                    $matching[$scope] = true;
+                }
+            }
+            if (\count($matching) === 1) {
+                $scope = array_key_first($matching);
+                $message .= " Plugin identifiers and grants are case-sensitive. The current grant is '{$scope}'."
+                    . ' Verify the installed plugin identifier before requesting a different permission.';
+            }
+            if (!$this->pluginExists($plugin)) {
+                $message .= " No plugin '{$plugin}' exists in this house yet. A new plugin takes exactly the name the task gives it.";
+            }
+            throw new MissingPermission($permission, $message, $plugin);
+        }
+
+        return $plugin;
+    }
+
+    /** Whether the house already has this plugin: its source directory, the one its write scope would open. */
+    public function pluginExists(string $plugin): bool
+    {
+        return preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) === 1 && is_dir($this->root . '/src/Plugins/' . $plugin);
+    }
+
+    /**
+     * The sole plugin this caller holds a scoped write grant for, or `null` when zero or multiple
+     * plugins are granted (fail-closed — never guess between two plugins).
+     */
+    private function uniqueGrantedPlugin(ToolContext $context): ?string
+    {
+        $plugins = [];
+        foreach ($context->scopes as $scope) {
+            if (preg_match('/^plugins\.([A-Za-z_][A-Za-z0-9_]*):write$/D', $scope, $match) === 1) {
+                $plugins[$match[1]] = true;
+            }
+        }
+
+        return \count($plugins) === 1 ? array_key_first($plugins) : null;
+    }
+
+    /**
+     * The closure that took this permit from the caller's seat and that no grant has undone — or null.
+     *
+     * @return array{permit: string, capability: string, closed_by: string, at: string, admitted: array{seat: string, scope: string}}|null
+     */
+    private function closedFor(ToolContext $context, string $permission): ?array
+    {
+        $principal = $context->principal;
+        if (!\is_string($principal) || !str_starts_with($principal, 'key:')) {
+            return null;
+        }
+        $seat = substr($principal, 4);
+        $ledger = new FileEnrollmentStore($this->root . '/storage/identity/enrollments.json');
+        try {
+            $scopes = IdentityKey::isFingerprint($seat) ? $ledger->scopesFor($seat) : null;
+            if ($scopes === null || \in_array($permission, $scopes, true)) {
+                return null;
+            }
+            $last = null;
+            foreach ($ledger->closuresFor($seat) as $closure) {
+                if ($closure['permit'] === $permission) {
+                    $last = $closure;
+                }
+            }
+
+            return $last;
+        } catch (\Throwable) {
+            return null; // a ledger that cannot be read closes nothing: the context's own word is still asked
+        }
+    }
+}
