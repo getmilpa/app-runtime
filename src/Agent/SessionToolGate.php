@@ -14,15 +14,12 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
-use Milpa\ToolRuntime\ToolResult;
 use Milpa\AppRuntime\Support\ContratoInstalado;
 use Milpa\AppRuntime\Operations\SessionArgumentOperation;
 use Milpa\AppRuntime\Operations\SessionResultOperation;
 use Milpa\Agent\PolicyDecision;
 use Milpa\Agent\Principal;
 use Milpa\Agent\ProgressReceipt;
-use Milpa\Agent\EffectObservation;
-use Milpa\Agent\SessionEvent;
 use Milpa\Agent\Session;
 use Milpa\Agent\SessionPolicy;
 use Milpa\Agent\SessionStore;
@@ -39,12 +36,9 @@ use Milpa\Command\Effect\Externality;
 use Milpa\Command\Effect\Mutation;
 use Milpa\Command\Effect\ProfileComposition;
 use Milpa\Command\Effect\Subject;
-use Milpa\Command\Consent\OperationId;
 use Milpa\Command\Operation;
 use Milpa\Console\Consent;
 use Milpa\Console\McpProjector;
-use Milpa\DevTools\Operations\EditHandler;
-use Milpa\DevTools\Operations\ImplementHandler;
 
 /**
  * Une la política de la sesión con el bucle del agente (P16.4/P16.5).
@@ -108,9 +102,11 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
      */
     public const UNJUDGEABLE = 'UNJUDGEABLE';
 
-    /** @var array<int, array{tool: string, arguments: array<string, mixed>, recorded: bool, planned: bool, confirmation: ?ConsentGrant}> actual synchronous bridge attempts */
-    private array $receiptAttempts = [];
-    private int $nextReceiptAttempt = 0;
+    /** Whether the current promotion question is raised by the house from prose (0473/0641), not a model call. */
+    private bool $askingFromAnswer = false;
+
+    private readonly SessionToolReceipts $receipts;
+    private readonly SessionWorkspaceEvidence $workspace;
 
     /** Only the closed producer bound to this gate can request an append witness.
      * @param array<string, mixed> $arguments
@@ -129,64 +125,19 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
      */
     public function beginCallReceipt(string $tool, array $arguments, bool $planned = false, ?ConsentGrant $confirmation = null): int
     {
-        $id = ++$this->nextReceiptAttempt;
-        $this->receiptAttempts[$id] = ['tool' => $tool, 'arguments' => $arguments, 'recorded' => false, 'planned' => $planned, 'confirmation' => $confirmation];
-
-        return $id;
+        return $this->receipts->beginCallReceipt($tool, $arguments, $planned, $confirmation);
     }
 
     /** End the invocation even when a refusal or an exception leaves the bridge. */
     public function finishCallReceipt(int $id): void
     {
-        unset($this->receiptAttempts[$id]);
+        $this->receipts->finishCallReceipt($id);
     }
 
     /** Preserve a failure the gate returned before the normal recorder, without feeding loop or authority state. */
     public function recordUnrecordedFailure(int $id, string $reason): void
     {
-        $attempt = $this->receiptAttempts[$id] ?? null;
-        if ($attempt === null || $attempt['recorded']) {
-            return;
-        }
-        try {
-            $kept = \Milpa\AppRuntime\Config\SecretRedaction::inText($reason, $this->houseRoot);
-            $arguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($attempt['arguments'], $this->houseRoot);
-            $this->sessions->recordToolCall($this->session->id, $attempt['tool'], $arguments, $kept, false, false, mb_strlen($kept));
-            $this->receiptAttempts[$id]['recorded'] = true;
-        } catch (\Throwable) {
-            // An observation must not replace the original refusal or claim that it was persisted.
-        }
-    }
-
-    /** Mark only the innermost matching invocation; nested identical calls keep separate receipts.
-     * @param array<string, mixed> $arguments
-     */
-    private function callReceiptRecorded(string $tool, array $arguments): void
-    {
-        foreach (array_reverse(array_keys($this->receiptAttempts)) as $id) {
-            if ($this->receiptAttempts[$id]['tool'] === $tool && $this->receiptAttempts[$id]['arguments'] === $arguments) {
-                $this->receiptAttempts[$id]['recorded'] = true;
-                return;
-            }
-        }
-    }
-
-    /** Whether the current promotion question is raised by the house from prose (0473/0641), not a model call. */
-    private bool $askingFromAnswer = false;
-
-    /** The bridge's captured host mode, never a claim inside the tool's result.
-     * @param array<string, mixed> $arguments
-     */
-    private function callWasPlanned(string $tool, array $arguments): bool
-    {
-        foreach (array_reverse(array_keys($this->receiptAttempts)) as $id) {
-            $attempt = $this->receiptAttempts[$id];
-            if ($attempt['tool'] === $tool && $attempt['arguments'] === $arguments) {
-                return $attempt['planned'];
-            }
-        }
-
-        return false;
+        $this->receipts->recordUnrecordedFailure($id, $reason);
     }
 
     /**
@@ -255,6 +206,15 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         // here of the house: a mode that does not pause carries on alone only with what the house can undo.
         private readonly ?HouseWork $houseWork = null,
     ) {
+        $this->receipts = new SessionToolReceipts(
+            $this->sessions,
+            $this->session,
+            $this->houseRoot,
+            $this->compuertaPrevia,
+            $this->vigiaDeBucle,
+            $this->trialRouter,
+        );
+        $this->workspace = new SessionWorkspaceEvidence($this->sessions, $this->session, $this->trialRouter);
     }
 
     /**
@@ -377,10 +337,10 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
                 return self::UNJUDGEABLE . ': Invalid durable delivery expectation. ' . $error->getMessage();
             }
         }
-        $arguments = CapabilityConsent::forJudgment($operacion, $tool, $arguments, end($this->receiptAttempts));
+        $arguments = $this->receipts->argumentsForJudgment($operacion, $tool, $arguments);
         // Refuse known errors before spending a person's yes on a call that cannot run
         // (greenhouse decisions/0571, evidence/1099).
-        $foreknown = $this->foreknownRefusal($operacion, $arguments);
+        $foreknown = $this->workspace->foreknownRefusal($operacion, $arguments);
         if ($foreknown !== null) {
             // IT IS THE FAILED RESULT OF THIS CALL, AND IT GOES BACK TO THE MODEL (greenhouse decisions/0591). A
             // refusal ends the leg so the model does not walk around a gate a person was going to decide; here
@@ -539,129 +499,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
     }
 
     /**
-     * The refusal this call will meet whatever a person answers, read from the house and its own record.
-     *
-     * Two doors, each asked through its own judge so this is never a second opinion: the recorded-repair
-     * door about a source in THIS session, and the landing gate about a class no scaffold declares. Without
-     * a trial router there is no house root to read, and the gate behaves as before.
-     *
-     * @param array<string, mixed> $arguments
-     */
-    private function foreknownRefusal(Operation $operacion, array $arguments): ?string
-    {
-        $root = $this->trialRouter?->root();
-        if ($root === null) {
-            return null;
-        }
-        $workspaceError = $this->trialRouter->workspaceError(
-            $operacion,
-            $arguments,
-            TrialRouter::targetPlugin($operacion, $arguments),
-            $this->sessions,
-            $this->session->id,
-        );
-        if ($workspaceError !== null) {
-            return $workspaceError;
-        }
-        if (RecordedEdit::usesSource($operacion, $arguments)) {
-            return (new RecordedEdit($root, $this->sessions))->refusal($arguments, $this->session->id);
-        }
-        $plugin = $arguments['plugin'] ?? null;
-        $class = $arguments['class'] ?? null;
-        // DevTools is optional here and older releases keep this lookup private: without it nothing is foreknown.
-        $scaffold = self::installed(ImplementHandler::class, 'scaffold');
-        $unscaffolded = self::installed(ImplementHandler::class, 'unscaffolded');
-        if (!\in_array($operacion->handler, [[ImplementHandler::class, 'handle'], [EditHandler::class, 'handle']], true)
-            || $scaffold === null || $unscaffolded === null
-            || !\is_string($plugin) || !\is_string($class)
-            || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) !== 1 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $class) !== 1) {
-            return null;
-        }
-        // When composing inside an open trial workspace, look for the scaffold inside that trial's copy
-        // rather than demanding premature promotion to the live host (greenhouse evidence/1285).
-        if (TrialRouter::hasExplicitWorkspace($operacion, $arguments)
-            && \is_string($arguments['workspace'] ?? null)
-            && $arguments['workspace'] !== 'new') {
-            $open = TrialWorkspace::open($root, $arguments['workspace']);
-            if ($open !== null) {
-                if (!is_dir($open->copy . '/src/Plugins/' . $plugin) || $scaffold($open->copy, $plugin, $class) !== null) {
-                    return null;
-                }
-
-                return $unscaffolded($plugin, $class, $operacion->name === 'edit' ? 'editing' : 'filling')
-                    . " in trial «{$open->id}». Nothing ran and nobody was asked.";
-            }
-        }
-        if (
-            // A plugin that does not exist yet is the frontier's to speak about (decisions/0496), not this door's.
-            !is_dir($root . '/src/Plugins/' . $plugin)
-            || $scaffold($root, $plugin, $class) !== null) {
-            return null;
-        }
-
-        // THE SCAFFOLD MAY BE ONE PROMOTION AWAY (greenhouse decisions/0591). `make` writes in a trial like every
-        // other author, so «scaffold it first with `make`» named the step the resident had just taken.
-        $trial = $this->trialThatScaffolds($root, $scaffold, $plugin, $class);
-        if ($trial !== null) {
-            return \sprintf(
-                'class «%s» in plugin «%s» is scaffolded in trial «%s», and that trial is not in the house yet — '
-                . 'promote it first: sandbox:promote {"workspace":"%s"}; then send this call again. Nothing ran and nobody was asked.',
-                $class,
-                $plugin,
-                $trial,
-                $trial,
-            );
-        }
-
-        return $unscaffolded($plugin, $class, $operacion->name === 'edit' ? 'editing' : 'filling')
-            . '. Nothing ran and nobody was asked.';
-    }
-
-    /**
-     * The newest trial of THIS session that still exists and declares the class — asked with the landing gate's
-     * own lookup, over the trial's copy — or null.
-     *
-     * Only this session's trials: the sentence names a promotion, and it must be one the caller can be told to
-     * make. A trial that was promoted or discarded has no copy left, so it is never named.
-     *
-     * @param callable(string, string, string): ?string $scaffold
-     */
-    private function trialThatScaffolds(string $root, callable $scaffold, string $plugin, string $class): ?string
-    {
-        $seen = [];
-        foreach (array_reverse($this->sessions->stream($this->session->id)) as $event) {
-            $workspace = $event->type === SessionEvent::TrialRunRecorded->value ? ($event->payload['workspace'] ?? null) : null;
-            if (!\is_string($workspace) || isset($seen[$workspace])) {
-                continue;
-            }
-            $seen[$workspace] = true;
-            try {
-                $trial = TrialWorkspace::open($root, $workspace);
-            } catch (\Throwable) {
-                continue;
-            }
-            if ($trial !== null && $scaffold($trial->copy, $plugin, $class) !== null) {
-                return $workspace;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * A static method of a package this `src/` only suggests, or `null` when the installed release lacks it.
-     *
-     * Plain strings on purpose: static analysis sees the vendor installed HERE and would rule the check
-     * redundant, while this code travels to apps holding whatever release their owner has.
-     */
-    private static function installed(string $class, string $method): ?callable
-    {
-        $callable = [$class, $method];
-
-        return \is_callable($callable) ? $callable : null;
-    }
-
-    /**
      * La pregunta que el contrato de intención exige hacer, o `null` si la intención alcanza.
      *
      * Tres salidas en `null`, y las tres son deliberadas: la operación no declara contrato (casi
@@ -753,7 +590,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         if (
             IntentAdmissibility::tier($operacion->effectCeiling()) !== IntentAdmissibility::NEVER
             && $this->amendsItsNamedTarget($operacion)
-            && $this->theSessionsRecordSaysWhereItCameFrom($operacion, $arguments, trim($valor))
+            && $this->workspace->ownsNamedSource($operacion, $arguments, trim($valor))
         ) {
             return null;
         }
@@ -771,7 +608,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         // the works of the plugin the call writes in, and they still stand. Fail-closed like everything above.
         if (
             IntentAdmissibility::tier($operacion->effectCeiling()) !== IntentAdmissibility::NEVER
-            && $this->aPersonOpenedTheWorksThisCallWritesIn($operacion, $arguments)
+            && $this->workspace->hasOpenedWorks($operacion, $arguments)
         ) {
             return null;
         }
@@ -979,67 +816,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
     }
 
     /**
-     * Whether this session's own record says where the class a call names came from (greenhouse decisions/0596).
-     *
-     * Two ways, and either is enough: the session BROUGHT the class into the house and the house still holds what
-     * the session left ({@see SessionBornFiles}); or the call REPAIRS a proposal of this session that the recorded
-     * door binds ({@see RecordedEdit::repairsItsOwnProposal()}). With no house to read, or a DevTools that keeps its
-     * lookup private, the record says nothing.
-     *
-     * @param array<string, mixed> $arguments
-     */
-    private function theSessionsRecordSaysWhereItCameFrom(Operation $operacion, array $arguments, string $class): bool
-    {
-        $root = $this->trialRouter?->root();
-        $scaffold = self::installed(ImplementHandler::class, 'scaffold');
-        $plugin = $arguments['plugin'] ?? null;
-        if ($root === null || $scaffold === null || !\is_string($plugin)) {
-            return false;
-        }
-        $root = rtrim($root, '/');
-        // The file is DERIVED, never received: the same lookup the landing gate uses, inside the plugin's own trees.
-        // A name that is not a class of that plugin finds nothing, and what finds nothing was not brought.
-        $file = $scaffold($root, $plugin, $class);
-        if (\is_string($file)
-            && SessionBornFiles::of($this->sessions->stream($this->session->id))->broughtAndLeftAsItIs(substr($file, \strlen($root) + 1), $file)) {
-            return true;
-        }
-        // Composable trial parity (decisions/0596, evidence/1286): a class newly added inside an open trial
-        // workspace that THIS session created did not exist in the house before this session, so editing it
-        // inside that same trial is still refining what the session itself materialised (never target selection).
-        if (TrialRouter::hasExplicitWorkspace($operacion, $arguments)
-            && \is_string($arguments['workspace'] ?? null)
-            && $arguments['workspace'] !== 'new') {
-            $wsId = $arguments['workspace'];
-            $open = TrialWorkspace::open($root, $wsId);
-            if ($open !== null && $this->sessionRecordedTrial($wsId)) {
-                $trialFile = $scaffold($open->copy, $plugin, $class);
-                if (\is_string($trialFile)) {
-                    $rel = substr($trialFile, \strlen($open->copy) + 1);
-                    if (($open->diff()[$rel]['status'] ?? null) === 'added') {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        return RecordedEdit::usesSource($operacion, $arguments)
-            && (new RecordedEdit($root, $this->sessions))->repairsItsOwnProposal($arguments, $this->session->id);
-    }
-
-    /** Whether THIS session's own stream recorded at least one trial run inside `$workspace`. */
-    private function sessionRecordedTrial(string $workspace): bool
-    {
-        foreach ($this->sessions->stream($this->session->id) as $event) {
-            if ($event->type === SessionEvent::TrialRunRecorded->value && ($event->payload['workspace'] ?? null) === $workspace) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
      * What a yes does, said in the question itself — where it is true (greenhouse decisions/0600).
      *
      * The house takes up the call a person said yes to ({@see AnsweredCall}): «the agent will run it» stopped being
@@ -1055,27 +831,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         }
 
         return SeatFrontier::forRoot($this->houseRoot, $this->sessions)->seatOf($this->session->id) === null ? '' : ' If you say yes, the house runs it.';
-    }
-
-    /**
-     * Whether a person opened, for this session, the works of the plugin this call writes in (greenhouse
-     * decisions/0602).
-     *
-     * Only an authoring operation — one the authoring policy bounds by a plugin's building permit — and only by the
-     * plugin it names: what such a call can touch is that plugin's own trees and nothing else, which is the boundary
-     * the grant opened. Whether the works were opened and still stand is {@see OpenedWorks}'s to read.
-     *
-     * @param array<string, mixed> $arguments
-     */
-    private function aPersonOpenedTheWorksThisCallWritesIn(Operation $operacion, array $arguments): bool
-    {
-        $root = $this->trialRouter?->root();
-        $plugin = $arguments['plugin'] ?? null;
-        if ($root === null || !\is_string($plugin) || !\in_array($operacion->name, PluginAuthoringPolicy::BUILD, true)) {
-            return false;
-        }
-
-        return OpenedWorks::standFor($this->sessions->stream($this->session->id), $plugin, rtrim($root, '/'));
     }
 
     /** Cuándo vence la pregunta que se está por hacer, o `null` si el host no puso plazo. */
@@ -1351,19 +1106,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
      */
     public function notOffered(string $tool, array $arguments, string $because, string $reason): void
     {
-        $said = (string) json_encode(['ok' => false, 'not_offered' => true, 'because' => $because, 'error' => $reason], \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE);
-        $kept = \Milpa\AppRuntime\Config\SecretRedaction::inText($said, $this->houseRoot);
-        $keptArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
-        $this->sessions->recordToolCall(
-            $this->session->id,
-            $tool,
-            \is_array($keptArguments) ? $keptArguments : $arguments,
-            $kept,
-            false,
-            false,
-            mb_strlen($kept),
-        );
-        $this->callReceiptRecorded($tool, $arguments);
+        $this->receipts->notOffered($tool, $arguments, $because, $reason);
     }
 
     /**
@@ -1391,167 +1134,15 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
      */
     public function recorded(string $tool, array $arguments, string $result, bool $ok): void
     {
-        if ($this->callWasPlanned($tool, $arguments)) {
-            // Planning validates a contract but runs no handler: no prerequisite, loop, trial, inverse or effect.
-            if (!$this->esContabilidad($tool)) {
-                $kept = \Milpa\AppRuntime\Config\SecretRedaction::inText($result, $this->houseRoot);
-                $safeArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
-                $this->sessions->recordToolCall($this->session->id, $tool, $safeArguments, $kept, $ok, false, mb_strlen($kept));
-            }
-            $this->callReceiptRecorded($tool, $arguments);
-            return;
-        }
-        // La contabilidad NO se apunta como llamada. Su efecto ya está en el stream con su propio
-        // evento —`plan_set`, `todo_changed`— y el reductor lo devuelve como estado, que es como llega
-        // a la ventana. Registrarla además como turno diría lo mismo dos veces y le cobraría a la
-        // ventana el doble justo en las sesiones largas, donde el espacio es lo que escasea.
-        // LA COMPUERTA DE ORDEN SE ENTERA PRIMERO, antes del corte de abajo. Lo obligado casi siempre
-        // es contabilidad, y si aprendiera después del `return` no vería nunca que se cumplió: la mesa
-        // quedaría cerrada para siempre por el mismo hecho que venía a abrirla.
-        $this->compuertaPrevia?->anota($tool, \Milpa\Agent\PrerequisiteCompletion::of([
-            'ok' => $ok,
-            'result' => $result,
-            'awaitingConfirmation' => ToolResult::asksForConfirmation($result),
-        ]));
-
-        if ($this->esContabilidad($tool)) {
-            return;
-        }
-
-        // El vigía ve TODO lo que se ejecutó, incluidas las llamadas de operaciones que esta app no
-        // declara: un bucle estéril sobre una herramienta externa gasta el mismo presupuesto.
-        $inputWitness = $this->trialRouter?->takeInputCall($this->session->id, $tool, $arguments);
-        // A read refused because the session is stalled was told «not now»: the session keeps the refusal, and the
-        // loop guard does not hold it against the call (greenhouse decisions/0601).
-        if (!$this->refusingForAStall) {
-            $this->vigiaDeBucle?->anota($tool, $arguments, $result, $ok, $inputWitness);
-        }
-
-        // SI LA LLAMADA MUTABA, lo sabe esta compuerta: tiene la operación delante. El stream no lo
-        // guardaba, así que no distinguía mirar de mover — y sin esa distinción no se puede verificar
-        // nada sobre las mutaciones, porque como mutaciones son invisibles.
-        $operacion = $this->operationFor($tool);
-
-        // THE GATE IS THE SOLE WRITER OF `trial_promoted` ON THE AGENT DOOR (greenhouse decisions/0640, A2).
-        // It records in ITS OWN session, with `by: agent` and the approved digest, whether or not the call
-        // carried `session`: the handler does not write when the call carries the gate's approval, and a
-        // foreign `session` was refused before anything ran.
-        if ($ok
-            && $operacion instanceof Operation
-            && $operacion->name === 'sandbox:promote'
-            && \is_string($arguments['workspace'] ?? null)
-            && $arguments['workspace'] !== ''
-        ) {
-            $decodificado = json_decode($result, true);
-            $rutas = \is_array($decodificado) && \is_array($decodificado['promoted'] ?? null)
-                ? array_values($decodificado['promoted'])
-                : null;
-            if ($rutas !== null && ($decodificado['ok'] ?? null) !== false) {
-                $this->sessions->recordTrialPromotion($this->session->id, [
-                    'workspace' => $arguments['workspace'],
-                    'paths' => $rutas,
-                    // The digest of the content a person said yes to (decisions/0628), so the record names the bytes,
-                    // not the list of paths.
-                    'diff_digest' => $this->promotionDigests[$arguments['workspace']] ?? null,
-                    'by' => 'agent',
-                ]);
-            }
-        }
-
-        // EL LOG GUARDA LO QUE LA HERRAMIENTA CONTESTÓ. El recorte vive en `Session::window()`,
-        // que es el único consumidor con escasez de espacio.
-        //
-        // Aquí se cortaba antes, y así un solo `mb_substr` le servía a dos consumidores con
-        // necesidades opuestas: la ventana lo quiere corto porque el contexto es lo que se acaba en
-        // una sesión larga, y una superficie lo quiere entero para ARMAR la vista del dato. La
-        // ventana obtenía lo suyo y la superficie pagaba la cuenta — medido sobre ganado:
-        // `capabilities` contestó 2004 caracteres, el log guardó 600, el valor dejó de parsear y el
-        // humano no vio tabla ninguna, en la misma sesión donde una llamada más chica sí la tuvo
-        // (greenhouse evidence/0203).
-        //
-        // `resultChars` se sigue mandando: hoy iguala el largo guardado, y ese es el punto. Es el
-        // mecanismo que declararía cualquier tope futuro —uno de disco, que es otra escasez y otro
-        // tope— y no se quita porque haya dejado de tener algo que confesar (evidence/0202).
-        //
-        // …MINUS THE HOUSE'S SECRETS (greenhouse decisions/0589). The ledger is what a later leg re-voices, what a
-        // surface paints and what `agent:result` hands back: a secret kept here travels from here. Measured on
-        // published 0.211.1 (evidence/1130): the model was sent `[secret]` and this log kept the key. The
-        // observers above saw the call as it was; what is WRITTEN is the redacted answer, and its length.
-        $kept = \Milpa\AppRuntime\Config\SecretRedaction::inText($result, $this->houseRoot);
-        $keptArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
-        // A PROMOTION ASKED FOR AGAIN CHANGED NOTHING (greenhouse decisions/0586). The house answers «already
-        // promoted» — ok, and nothing written — to a promotion of a trial it has already applied. The operation
-        // mutates; THIS call did not. Kept as a mutation it read as a change of the house to everyone who counts
-        // them from the stream: measured in a house that applies its trials, the closure said «the house changed»
-        // after its last observation and the session never closed verified. The call is still kept — the session
-        // did ask — as one that changed nothing.
-        $said = $operacion instanceof Operation && $operacion->name === 'sandbox:promote' ? json_decode($result, true) : null;
-        $nadaCambio = \is_array($said) && ($said[\Milpa\AppRuntime\Operations\TrialOperations::ALREADY_PROMOTED] ?? null) === true;
-        $seqDeLaLlamada = $this->sessions->recordToolCall(
-            $this->session->id,
+        $this->receipts->recorded(
             $tool,
-            \is_array($keptArguments) ? $keptArguments : $arguments,
-            $kept,
+            $arguments,
+            $result,
             $ok,
-            $operacion instanceof Operation && $operacion->mutating && !$nadaCambio,
-            mb_strlen($kept),
-            // PEDIR NO ES HABER HECHO, y esta compuerta tiene la respuesta delante.
-            //
-            // Una petición de confirmación y una escritura consumada vuelven las dos con éxito, así
-            // que sobre una operación que muta se graban idénticas: `ok` y `mutating`, y las dos
-            // cosas son ciertas en ambas. Quien cuente mutaciones desde el stream contaba DOS donde
-            // hubo UNA — la cuenta que gobierna el consentimiento (greenhouse evidence/0200).
-            //
-            // SE LE PREGUNTA AL PROTOCOLO, no se relee aquí. `requires_confirmation` es suyo, y un
-            // segundo lector discrepa con el primero el día que cualquiera de los dos cambie
-            // (evidence/0141). El predicado además distingue una petición de un PLAN, que lleva la
-            // misma llave anidada para decir qué requeriría confirmarse sin estar pidiéndolo.
-            $pidioConfirmacion = ToolResult::asksForConfirmation($result),
-            $this->effectObservationSeq($tool, $arguments),
+            $this->operationFor(...),
+            $this->approvedPromotion(...),
+            $this->refusingForAStall,
         );
-        $this->callReceiptRecorded($tool, $arguments);
-
-        // LA RECETA PARA DESHACER, dejada donde quien deshaga va a buscarla.
-        //
-        // greenhouse decisions/0222: la promesa de reversa pedía que la ida EMITA la invocación de su
-        // inversa como hecho registrado, para que se tome del LEDGER y no de la declaración. Este es el
-        // único punto de la ruta que tiene a la vez la operación resuelta y la llamada recién grabada.
-        //
-        // NO SE COPIA NADA: el hecho cita el `seq` del `tool_called` de arriba, que ya guarda los
-        // argumentos crudos. Copiarlos aquí sería el segundo inventario de la misma verdad que
-        // `arguments_digest` fue escrito para evitar.
-        //
-        // Y PEDIR NO ES HABER HECHO: se gatea por `asksForConfirmation`, no por `ok`, porque una
-        // llamada que sólo pidió permiso vuelve con éxito y no deshizo nada — la misma distinción que
-        // la línea de arriba ya tuvo que hacer (evidence/0200, 0210).
-        $inversa = $operacion instanceof Operation && $ok && !$pidioConfirmacion
-            ? $operacion->effects?->rollbackOperation()
-            : null;
-        if ($inversa !== null) {
-            $this->sessions->recordCompensation($this->session->id, [
-                'of' => (new OperationId($operacion->name))->canonical,
-                'operation' => $inversa->canonical,
-                'call_seq' => $seqDeLaLlamada,
-            ]);
-        }
-    }
-
-    /** Link only this execution's observation, never an earlier call or tool-supplied payload.
-     * @param array<string, mixed> $arguments
-     */
-    private function effectObservationSeq(string $tool, array $arguments): ?int
-    {
-        foreach (array_reverse($this->sessions->stream($this->session->id)) as $event) {
-            if ($event->type === SessionEvent::ToolCalled->value) {
-                return null;
-            }
-            if ($event->type === SessionEvent::EffectObserved->value) {
-                return ($event->payload['tool'] ?? null) === $tool
-                    && ($event->payload['argumentsDigest'] ?? null) === EffectObservation::argumentsDigest($arguments)
-                    ? $event->seq : 0;
-            }
-        }
-        return null;
     }
 
     /**
@@ -1723,18 +1314,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             Externality::Public => $profile->mutation !== Mutation::Ephemeral,
             default => false,
         };
-    }
-
-    /** Si esta herramienta es la contabilidad de la propia sesión — plan y pendientes. */
-    private function esContabilidad(string $tool): bool
-    {
-        foreach (SessionBookkeeping::names() as $nombre) {
-            if (McpProjector::toolName($nombre) === $tool) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**
