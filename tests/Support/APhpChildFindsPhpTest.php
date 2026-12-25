@@ -67,6 +67,71 @@ final class APhpChildFindsPhpTest extends TestCase
         self::assertSame('', PhpBinary::path('', $this->dir . '/bindir', $this->dir . '/path'));
     }
 
+    /** Server and CGI SAPIs do not return their own server binary as a CLI child executable. */
+    public function testNonCliSapisResolveCliPhpInsteadOfServerBinary(): void
+    {
+        $fpm = $this->dir . '/path/php-fpm8.3';
+        $cgi = $this->dir . '/path/php-cgi';
+        $cli = $this->dir . '/bindir/php';
+        $this->executable($fpm);
+        $this->executable($cgi);
+        $this->executable($cli);
+
+        foreach (['fpm-fcgi', 'cgi-fcgi', 'apache2handler', 'frankenphp', 'phpdbg', 'litespeed'] as $sapi) {
+            self::assertSame($cli, PhpBinary::path($fpm, $this->dir . '/bindir', $this->dir . '/path', $sapi), $sapi);
+            self::assertSame($cli, PhpBinary::path(\PHP_BINARY, $this->dir . '/bindir', $this->dir . '/path', $sapi), "non-CLI SAPI {$sapi} ignores PHP_BINARY");
+        }
+
+        self::assertSame($cli, PhpBinary::path($fpm, $this->dir . '/bindir', $this->dir . '/path', 'cli'), 'php-fpm binary rejected even under cli SAPI');
+        self::assertSame($cli, PhpBinary::path($cgi, $this->dir . '/bindir', $this->dir . '/path', 'cli'), 'php-cgi binary rejected even under cli SAPI');
+        self::assertSame(\PHP_BINARY, PhpBinary::path(\PHP_BINARY, $this->dir . '/bindir', $this->dir . '/path', 'cli-server'), 'cli-server keeps PHP_BINARY');
+    }
+
+    /** A symlink pointing to a non-CLI binary is rejected and never returned as CLI php. */
+    public function testSymlinkToNonCliBinaryIsRejected(): void
+    {
+        $fpm = $this->dir . '/path/php-fpm';
+        $this->executable($fpm);
+        symlink($fpm, $this->dir . '/bindir/php');
+
+        self::assertSame('', PhpBinary::path($fpm, $this->dir . '/bindir', $this->dir . '/path', 'fpm-fcgi'));
+    }
+
+    /** A versioned CLI binary matching this PHP build is preferred inside bindir. */
+    public function testVersionedCliBinaryInBindirIsResolved(): void
+    {
+        $versioned = $this->dir . '/bindir/php' . \PHP_MAJOR_VERSION . '.' . \PHP_MINOR_VERSION;
+        $this->executable($versioned);
+        $this->executable($this->dir . '/path/php');
+
+        self::assertSame($versioned, PhpBinary::path('', $this->dir . '/bindir', $this->dir . '/path', 'fpm-fcgi'));
+    }
+
+    /** When PATH is unset (e.g. php-fpm clear_env), standard system directories are still searched. */
+    public function testUnsetPathFallsBackToStandardSystemDirectories(): void
+    {
+        $originalPath = getenv('PATH');
+        putenv('PATH');
+        try {
+            $resolved = PhpBinary::path('', $this->dir . '/bindir', null, 'fpm-fcgi');
+            self::assertNotSame('', $resolved);
+            self::assertTrue(is_file($resolved) && is_executable($resolved));
+            self::assertDoesNotMatchRegularExpression('/php-?fpm/i', basename($resolved));
+        } finally {
+            if ($originalPath !== false) {
+                putenv('PATH=' . $originalPath);
+            }
+        }
+    }
+
+    /** A directory named php is never mistaken for an executable file. */
+    public function testDirectoryNamedPhpIsIgnored(): void
+    {
+        mkdir($this->dir . '/bindir/php', 0o755);
+
+        self::assertSame('', PhpBinary::path('', $this->dir . '/bindir', $this->dir . '/path', 'fpm-fcgi'));
+    }
+
     /** The observer, built with no binary, runs a PHP it found — not `PHP_BINARY` taken on faith. */
     public function testTheObserverResolvesItsPhp(): void
     {
