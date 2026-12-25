@@ -134,8 +134,10 @@ final class SeedDeclarations
     public function apply(array $paths, \Closure $service): array
     {
         $said = [];
-        foreach (self::landed($paths) as $file) {
-            preg_match(self::FILE, $file, $names);
+        foreach ($paths as $file) {
+            if (preg_match(self::FILE, $file, $names) !== 1) {
+                continue;
+            }
             [, $plugin, $short] = $names;
             $entity = "{$plugin}/{$short}";
             $rows = $this->read($file);

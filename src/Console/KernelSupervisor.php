@@ -155,7 +155,7 @@ final class KernelSupervisor
                 if ($quiet) {
                     // Nobody asked for anything: ask the child whether it is still current, so a change made by
                     // another process reaches the client without waiting for its next call. MCP defines `ping`.
-                    $this->toChild(json_encode(['jsonrpc' => '2.0', 'id' => self::OWN . 'ping:' . ++$this->sequence, 'method' => 'ping'], \JSON_UNESCAPED_SLASHES));
+                    $this->toChild(json_encode(['jsonrpc' => '2.0', 'id' => self::OWN . 'ping:' . ++$this->sequence, 'method' => 'ping'], \JSON_UNESCAPED_SLASHES | \JSON_THROW_ON_ERROR));
                 }
                 continue;
             }

@@ -1259,6 +1259,31 @@ final class AgentScreenTest extends TestCase
         );
     }
 
+    public function testAChildsSparseOptionsAreShownAndAnsweredInOrder(): void
+    {
+        $answer = null;
+        $screen = new AgentScreen(
+            static fn (): array => ['ok' => true],
+            static fn (): Session => new Session('parent', 'review'),
+            ansi: false,
+            preguntaDeHijo: static fn (): array => [
+                'session' => 'parent.sub-a',
+                'question' => 'Continue?',
+                'options' => [2 => 'continue', 4 => null, 9 => 'stop'],
+            ],
+            contestarHijo: static function (string $id, string $choice) use (&$answer): array {
+                $answer = [$id, $choice];
+
+                return ['ok' => true];
+            },
+        );
+
+        self::assertStringContainsString('continue', $screen->render());
+        $screen->press('right');
+        $screen->press('enter');
+        self::assertSame(['parent.sub-a', 'stop'], $answer);
+    }
+
     /** Con las dos preguntas abiertas, lo tecleado contesta la PROPIA: es la que bloquea esta pantalla. */
     public function testTheParentsQuestionWinsOverTheChilds(): void
     {

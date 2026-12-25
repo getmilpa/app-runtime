@@ -29,6 +29,9 @@ final class FillingDisk
     /** A file whose name holds this cannot be opened here at all. */
     public static ?string $closed = null;
 
+    /** Whether the writer can locate the end of an existing file. */
+    public static bool $canSeekEnd = true;
+
     /** Whether a file can be given another name here. */
     public static bool $renames = true;
 
@@ -51,6 +54,7 @@ final class FillingDisk
         self::$room = \PHP_INT_MAX;
         self::$closed = null;
         self::$renames = true;
+        self::$canSeekEnd = true;
         self::$opening = null;
         self::$seeking = null;
         if (!\in_array('filling', stream_get_wrappers(), true)) {
@@ -107,6 +111,9 @@ final class FillingDisk
 
     public function stream_seek(int $offset, int $whence): bool
     {
+        if ($whence === \SEEK_END && !self::$canSeekEnd) {
+            return false;
+        }
         if (self::$seeking !== null) {
             (self::$seeking)($this->path);
         }

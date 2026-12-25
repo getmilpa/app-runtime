@@ -1413,7 +1413,7 @@ final class AgentScreen implements SurfaceBroadcaster
                 'quien' => 'agente',
                 // AGOTAR EL TECHO NO TIENE LA VOZ DEL AGENTE. Es un estado del sistema, y pintarlo
                 // como prosa del modelo lo volvía indistinguible de algo que el agente decidió decir.
-                'voz' => ($respuesta['exhausted'] ?? false) === true ? 'sistema' : null,
+                ...(($respuesta['exhausted'] ?? false) === true ? ['voz' => 'sistema'] : []),
                 'texto' => (($respuesta['exhausted'] ?? false) === true ? '⚠ ' : '')
                     . (string) ($respuesta['answer'] ?? '')
                     . ((($respuesta['exhausted'] ?? false) === true && ($respuesta['hint'] ?? null) !== null)
@@ -1454,7 +1454,7 @@ final class AgentScreen implements SurfaceBroadcaster
             ? [
                 'session' => $hijo['session'],
                 'question' => $hijo['question'],
-                'options' => \is_array($hijo['options'] ?? null) ? $hijo['options'] : [],
+                'options' => \is_array($hijo['options'] ?? null) ? array_values(array_filter($hijo['options'], 'is_string')) : [],
                 // Its id and its fact (greenhouse decisions/0633): what the screen shows of a child's promotion, and
                 // what the answer names.
                 'id' => \is_string($hijo['id'] ?? null) ? $hijo['id'] : null,

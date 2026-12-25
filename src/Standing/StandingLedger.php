@@ -392,8 +392,10 @@ final class StandingLedger
         if ($line === null || !\is_array($back) || !hash_equals($entry['hash'], self::hashOf($back))) {
             throw new \RuntimeException('The book of standing grants could not be written: the line would not read back as it was written — a value in it is one a line cannot hold — so it was not written: ' . $this->path);
         }
-        fseek($handle, 0, \SEEK_END);
-        $end = (int) ftell($handle);
+        $end = fseek($handle, 0, \SEEK_END) === 0 ? ftell($handle) : false;
+        if ($end === false || $end < 0) {
+            throw new \RuntimeException('Could not locate the end of the book of standing grants: ' . $this->path);
+        }
         // A LINE IS WRITTEN WHOLE OR NOT AT ALL. A disk that fills takes the first bytes of a line and no more, and
         // says so only in how many it took: the line would be in the book in half, the book broken for everyone, and
         // whoever asked for it told it was written — an act let pass with no record of it. What was taken is given

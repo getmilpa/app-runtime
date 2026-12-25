@@ -525,7 +525,7 @@ final readonly class HttpExposureOperations implements CommandProvider
         }
 
         if ($boot['refused'] !== null) {
-            return ['ok' => false, 'error' => $boot['refused'], ...$boot['said']];
+            return ['ok' => false, 'error' => $boot['refused']] + $boot['said'];
         }
         if (!$written) {
             $error = ['ok' => false, 'error' => 'Could not write config/http.php.'];

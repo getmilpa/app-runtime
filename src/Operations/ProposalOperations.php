@@ -193,7 +193,7 @@ final readonly class ProposalOperations implements CommandProvider
      */
     private function raise(array $input, ?InvocationContext $context): array
     {
-        $actor = $context !== null && trim($context->actor) !== '' ? $context->actor : 'agent';
+        $actor = $context->actor ?? 'agent';
 
         return (new ProposalStore(AppRoot::of($this->container, self::class)))->raise($input, $actor);
     }
@@ -223,7 +223,7 @@ final readonly class ProposalOperations implements CommandProvider
         $status = \is_string($input['status'] ?? null) ? $input['status'] : '';
         $reason = \is_string($input['reason'] ?? null) ? $input['reason'] : '';
         $reference = \is_string($input['reference'] ?? null) ? $input['reference'] : null;
-        $actor = $context !== null && trim($context->actor) !== '' ? $context->actor : 'human';
+        $actor = $context->actor ?? 'human';
 
         return (new ProposalStore(AppRoot::of($this->container, self::class)))->resolve($id, $status, $reason, $reference, $actor);
     }

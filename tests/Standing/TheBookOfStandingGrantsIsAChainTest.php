@@ -307,6 +307,27 @@ final class TheBookOfStandingGrantsIsAChainTest extends TestCase
         self::assertCount(3, $this->house->everyLine());
     }
 
+    public function testAFailedSeekLeavesTheBookAndItsHeadIntact(): void
+    {
+        FillingDisk::mount();
+        $book = 'filling://house/storage/identity/standing.jsonl';
+        $ledger = new StandingLedger($book);
+        $ledger->append(StandingLedger::SUSPENDED, ['grant' => 'a', 'by' => 'someone', 'reason' => 'first']);
+        $before = FillingDisk::$files;
+        FillingDisk::$canSeekEnd = false;
+        try {
+            $ledger->append(StandingLedger::ABSORBED, ['grant' => 'a', 'operation' => 'lab.publish']);
+            self::fail('A writer without a rollback position must stop before writing.');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('locate the end', $error->getMessage());
+        } finally {
+            FillingDisk::$canSeekEnd = true;
+        }
+
+        self::assertSame($before, FillingDisk::$files);
+        self::assertNull((new StandingLedger($book))->fault());
+    }
+
     public function testALineIsWrittenWholeOrNotAtAll(): void
     {
         FillingDisk::mount();
