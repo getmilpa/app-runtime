@@ -1,0 +1,179 @@
+<?php
+
+/**
+ * This file is part of milpa/app-runtime — the agent runtime a Milpa app installs, not copies.
+ *
+ * (c) Rodrigo Vicente - TeamX Agency — https://teamx.agency <hola@teamx.agency>
+ *
+ * @license Apache-2.0
+ *
+ * @link    https://github.com/getmilpa/app-runtime
+ */
+
+declare(strict_types=1);
+
+namespace Milpa\AppRuntime\Agent;
+
+use Milpa\Agent\Principal;
+use Milpa\Agent\Session;
+use Milpa\Agent\SessionStore;
+use Milpa\Command\Effect\ProfileComposition;
+use Milpa\Command\Operation;
+
+/**
+ * Binds a promotion to the exact trial contents a person approved and remembers the admitted digest.
+ *
+ * @internal
+ */
+final class SessionPromotionConsent
+{
+    /**
+     * The digest a person said yes to, per workspace this gate admitted a promotion of (greenhouse decisions/0628):
+     * the promotion collapses its trial, so the record reads it from here.
+     *
+     * @var array<string, string>
+     */
+    private array $promotionDigests = [];
+
+    public function __construct(
+        private readonly SessionStore $sessions,
+        private readonly Session $session,
+        private readonly SessionGateQuestions $questions,
+        private readonly ?TrialRouter $trialRouter = null,
+        private readonly ?string $houseRoot = null,
+    ) {
+    }
+
+    /**
+     * The digest of what this gate admitted for the promotion of a trial, in the call it just judged, or null when it
+     * admitted none (greenhouse decisions/0628; the first independent review, L2). The promotion compares the diff it
+     * is about to copy against it, so the bytes a person said yes to are the bytes that land, also when the trial
+     * changes between this gate and the copy.
+     */
+    public function approvedPromotion(string $workspace): ?string
+    {
+        return $this->promotionDigests[$workspace] ?? null;
+    }
+
+    /**
+     * Whether a person said yes to exactly what this promotion lands, and the question when nobody did
+     * (greenhouse decisions/0628).
+     *
+     * ── WHY A PERSON, IN EVERY MODE ──────────────────────────────────────────────────────────────────────────────
+     *
+     * A promoted trial boots in the live house with the house's secrets (decisions/0606 §3): applying is the
+     * governed act. In `auto` the agent wrote the code, judged it and applied it, and nobody saw it — measured
+     * (evidence/1216): one grant to write the plugin, and the agent promoted its own code three to six times per run.
+     * Rod chose (decisions/0628, answer b) that promoting what an agent wrote takes a person's yes on its digest,
+     * also in `auto`. The agent still writes, rehearses and proposes alone.
+     *
+     * ── WHAT THE YES COVERS ──────────────────────────────────────────────────────────────────────────────────────
+     *
+     * One trial, with the content it had when the person was shown it: the question carries
+     * {@see WhatAPromotionLands::digest()}, and only a recorded yes whose fact names this workspace AND the digest the
+     * trial has now admits the call. A trial that changed since is asked again, and so is another trial: a yes by
+     * name, a launch grant or a yes to another digest admits nothing here. What the person reads rides beside the
+     * arguments, never inside them.
+     *
+     * A trial that changes nothing passes on to the promotion, which refuses it: there is nothing to land and
+     * nothing to ask. A trial this gate cannot open is refused here, because nothing can be shown for it.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    public function judge(
+        Operation $operacion,
+        array $arguments,
+        ?ProfileComposition $composicion,
+        bool $askingFromAnswer = false,
+    ): ?string {
+        $workspace = $arguments['workspace'] ?? null;
+        if (\is_string($workspace)) {
+            // What a yes admitted before is not carried into this call: each call is admitted, or not, by what it
+            // would land now.
+            unset($this->promotionDigests[$workspace]);
+        }
+        // A FOREIGN SESSION ARGUMENT IS REFUSED BEFORE ANYTHING LANDS (greenhouse decisions/0640, A2): the
+        // promotion belongs to the session whose person consented to it, never to another session named by
+        // an agent's argument. Naming this gate's own session is accepted and recorded by the gate.
+        if (\array_key_exists('session', $arguments) && $arguments['session'] !== null && $arguments['session'] !== '') {
+            if (! \is_string($arguments['session']) || $arguments['session'] !== $this->session->id) {
+                $named = \is_string($arguments['session']) ? $arguments['session'] : get_debug_type($arguments['session']);
+
+                return "This promotion names session «{$named}», not this session «{$this->session->id}», so nothing was promoted. Omit `session` or name «{$this->session->id}».";
+            }
+        }
+        $root = $this->trialRouter?->root() ?? $this->houseRoot;
+        if (! \is_string($workspace) || preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/', $workspace) !== 1 || $root === null) {
+            return 'This promotion names no trial the house can show a person, so it does not run. Promote a trial by the workspace its run returned.';
+        }
+        $trial = TrialWorkspace::open($root, $workspace);
+        if ($trial === null) {
+            // A trial already promoted is answered by the promotion itself, which writes nothing again (decisions/0586).
+            return TrialWorkspace::promotedPaths($root, $workspace) !== null
+                ? null
+                : "There is no trial «{$workspace}» in this house, so there is nothing to promote.";
+        }
+        $digest = WhatAPromotionLands::digest($trial);
+        if ($trial->diff() === []) {
+            // Nothing to land, nothing to ask. The empty diff is what is admitted: if the trial gains a change before
+            // the promotion copies it, the promotion sees another digest and refuses ({@see approvedPromotion()}).
+            $this->promotionDigests[$workspace] = $digest;
+
+            return null;
+        }
+
+        foreach ($this->session->decisions as $decision) {
+            if (($decision['reason'] ?? null) !== 'permission'
+                || ! AffirmativeAnswer::is($decision['answer'])
+                || ! ($decision['by'] ?? null) instanceof Principal
+                || ($decision['executor'] ?? null) === LaunchGrants::EXECUTOR
+            ) {
+                continue;
+            }
+            $hecho = json_decode(\is_string($decision['why'] ?? null) ? $decision['why'] : '', true);
+            if (\is_array($hecho)
+                && ($hecho['operation'] ?? null) === 'sandbox:promote'
+                && (\is_array($hecho['arguments'] ?? null) ? ($hecho['arguments']['workspace'] ?? null) : null) === $workspace
+                && ($hecho['digest'] ?? null) === $digest
+            ) {
+                $this->promotionDigests[$workspace] = $digest;
+
+                return null;
+            }
+        }
+
+        $asked = $this->questions->permission('sandbox:promote', $arguments);
+        $files = \count($trial->diff());
+        // ATTRIBUTION AND CONSEQUENCE OF NO (greenhouse decisions/0641, B + C): a question raised by
+        // the house from prose says it is the house's, and every promotion question says that saying
+        // no discards the trial (0071).
+        $lead = $askingFromAnswer
+            ? "The answer names trial «{$workspace}», which is not promoted"
+            : "The agent wants to promote trial «{$workspace}» into the house";
+
+        return $this->questions->pause($this->questions->withFact(
+            // WHAT THE YES DOES, SAID (the first independent review of decisions/0628, L6): it covers these changes of
+            // this trial, not the operation for the rest of the session.
+            new \Milpa\Agent\PendingQuestion(
+                id: $asked->id,
+                question: "{$lead}: {$files} changed file(s), {$digest}. "
+                    . 'Do you promote exactly these changes? If you say no, the trial is discarded.',
+                options: $asked->options,
+                why: $asked->why,
+                expiresAt: $asked->expiresAt,
+                reason: $asked->reason,
+            ),
+            'sandbox:promote',
+            $arguments,
+            $operacion->effectCeiling()->toArray(),
+            $composicion?->effective->toArray(),
+            $this->questions->promotionChanges('sandbox:promote', $arguments),
+            'What it lands boots in the live house with the house\'s secrets, so a person says yes to these exact changes, in every mode.',
+            [
+                'digest' => $digest,
+                'lands' => WhatAPromotionLands::forAPerson($trial, $this->houseRoot ?? $root),
+                'judged' => WhatAPromotionLands::judged($this->sessions->stream($this->session->id), $workspace),
+            ],
+        ));
+    }
+}
