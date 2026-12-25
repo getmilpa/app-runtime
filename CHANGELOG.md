@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.250.1](https://github.com/getmilpa/app-runtime/compare/v0.250.0...v0.250.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **security:** preserve resolved proposals, mask host credentials in trials, and block .git promotion ([#980](https://github.com/getmilpa/app-runtime/issues/980)) ([797f789](https://github.com/getmilpa/app-runtime/commit/797f789dfaa7dfac5d38fd0c50cd5398fb6817d3))
+
 ## [0.250.0](https://github.com/getmilpa/app-runtime/compare/v0.249.0...v0.250.0) (2026-12-24)
 
 
