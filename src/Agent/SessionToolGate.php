@@ -14,10 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
-use Milpa\AppRuntime\Operations\SessionArgumentOperation;
-use Milpa\AppRuntime\Operations\SessionResultOperation;
 use Milpa\Agent\Principal;
-use Milpa\Agent\ProgressReceipt;
 use Milpa\Agent\Session;
 use Milpa\Agent\SessionPolicy;
 use Milpa\Agent\SessionStore;
@@ -98,38 +95,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
     private readonly SessionPromotionConsent $promotions;
     private readonly SessionToolIntent $intent;
     private readonly SessionCallAuthorization $authorization;
-
-    /** Only the closed producer bound to this gate can request an append witness.
-     * @param array<string, mixed> $arguments
-     */
-    public function appendWitnessFor(string $tool, array $arguments, object $owner): ?JournalAppendWitness
-    {
-        $operation = $this->operationFor($tool);
-
-        return $operation instanceof SessionDebtWriteOperation && $operation->belongsTo($this->sessions, $this->session->id)
-            ? $operation->witness($owner, $arguments) : null;
-    }
-
-    /** Identify an actual invocation, including repeated identical calls, without changing a recorder protocol.
-     * @param array<string, mixed> $arguments
-     * @param ?ConsentGrant        $confirmation the bridge's matching grant on its registry token retry only
-     */
-    public function beginCallReceipt(string $tool, array $arguments, bool $planned = false, ?ConsentGrant $confirmation = null): int
-    {
-        return $this->receipts->beginCallReceipt($tool, $arguments, $planned, $confirmation);
-    }
-
-    /** End the invocation even when a refusal or an exception leaves the bridge. */
-    public function finishCallReceipt(int $id): void
-    {
-        $this->receipts->finishCallReceipt($id);
-    }
-
-    /** Preserve a failure the gate returned before the normal recorder, without feeding loop or authority state. */
-    public function recordUnrecordedFailure(int $id, string $reason): void
-    {
-        $this->receipts->recordUnrecordedFailure($id, $reason);
-    }
+    private readonly SessionProgressRecovery $recovery;
 
     /**
      * @param list<Operation>        $operations        las de esta app — de ahí salen `mutating` y
@@ -230,6 +196,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             $this->intent,
             $this->debtSignals,
         );
+        $this->recovery = new SessionProgressRecovery($this->sessions, $this->session);
     }
 
     /**
@@ -244,57 +211,17 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         $this->recoveryRefusedTool = null;
         $this->foreknownRefusedTool = null;
         $this->trialRouter?->beginInputCall($this->session->id, $tool, $arguments);
-        // LA EXENCIÓN POR NOMBRE SE RETIRÓ AQUÍ, y lo que la sustituye es la regla.
-        //
-        // Decía —con razón— que pedir permiso para anotar un plan es pedir permiso para ser legible.
-        // Pero lo decía por LISTA DE NOMBRES, y una compuerta que se abre así deja de ser una regla y
-        // se vuelve un directorio: el siguiente que necesite lo mismo pide que lo agreguen, y mientras
-        // dos mecanismos sostienen el mismo caso nadie sabe cuál lo está sosteniendo.
-        //
-        // Desde que `SessionBookkeeping` declara su `EffectProfile` (greenhouse evidence/0189), la
-        // política decide por el TECHO y las deja pasar sola. Verificado por ejecución antes de
-        // quitarla, con el control que separa las dos explicaciones posibles:
-        //
-        //   clasificadas   + sin exención → el pendiente aterriza
-        //   SIN clasificar + sin exención → no aterriza      ← la exención SÍ era lo que las pasaba
-        //
-        // Sin ese segundo caso esto habría sido quitar algo que ya sobraba y llamarlo arreglo.
 
-        // LA OBLIGACIÓN DE ORDEN VA ANTES QUE TODO LO DEMÁS, y por eso queda debajo de la
-        // contabilidad y encima de la operación: lo obligado suele SER contabilidad —«planea antes de
-        // empezar»— así que la línea de arriba tiene que dejarlo pasar siempre, o la obligación se
-        // volvería imposible de cumplir y la mesa no abriría nunca.
-        $falta = $this->compuertaPrevia?->motivoParaEsperar($tool);
-        if ($falta !== null) {
-            return $falta;
+        // A prerequisite or transition can turn the call back before the catalogue is consulted.
+        // Only an established contract can exempt a call as bookkeeping (greenhouse decisions/0078).
+        $wait = $this->compuertaPrevia?->motivoParaEsperar($tool) ?? $this->arrow?->reasonToWait($tool);
+        if ($wait !== null) {
+            return $wait;
         }
 
-        // THE ARROW COMES AFTER THE OBLIGATION AND BEFORE POLICY: it is a fact with a teaching,
-        // not a question — there is nothing a human must decide about a transition durable state
-        // has not earned yet. The refusal says what is missing, and with which name.
-        $closed = $this->arrow?->reasonToWait($tool);
-        if ($closed !== null) {
-            return $closed;
-        }
-
-        // RESOLVE THE OPERATIONAL CONTRACT of this call: an app Operation, or — for a tool the app
-        // does not declare but an authorized internal producer does — that producer's declared
-        // contract (greenhouse decisions/0078). {@see self::operationFor()} walks that ladder.
         $operacion = $this->operationFor($tool);
         if ($operacion === null) {
-            // FAIL CLOSED (H-GATE-1). No Operation and no producer states this call's effect, so it is
-            // genuinely UNJUDGEABLE. The old code returned `null` here — ALLOW — on the theory that «not
-            // my operation; the scope gate will judge it». That justification is FALSE in the governed
-            // path: `ConsentBridge::callTool` builds the context with `ToolContext::cli()` = `scopes:
-            // ['*']`, so no scope gate really judges it, and an unjudgeable call would run with NO judge
-            // (masked at evidence/0314 only by the registry's accidental «Tool not found»). The gate is
-            // the judge, and the judge cannot abstain.
-            //
-            // The criterion is JUDGEABILITY, never scopes. «I cannot judge this» is a DIFFERENT fact
-            // from «I know this is forbidden» — {@see self::UNJUDGEABLE} marks it so audit can tell them
-            // apart without widening the released `?string` contract. No pause: a call nobody can
-            // characterise offers a human nothing to decide, and a pause answered «yes» would run it
-            // unjudged — the hole this closes.
+            // No producer can state this call's effect. A human permission cannot classify it (H-GATE-1).
             return self::UNJUDGEABLE . ": «{$tool}» resolves to no Operation of this app and no producer"
                 . ' states its effect. Registering an executable tool does not grant authority in the'
                 . ' governed path; a judgeable contract does.';
@@ -305,14 +232,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             return self::UNJUDGEABLE . ': the journal reader belongs to another store or session.';
         }
 
-        // THE SESSION'S OWN NOTEBOOK IS NOT WORLD-GATED — S2 by profile (greenhouse decisions/0028,
-        // evidence/0189). A resolved contract whose declared effect touches only the session's own log
-        // — no externality, no authority, subject Data — and demands no confirmation is self-legibility,
-        // not a world mutation: gating it would ask permission to be legible, the one thing the
-        // authority declared non-negotiable. This reads the CONTRACT (the `EffectProfile`), never a
-        // name — it is what `SessionBookkeeping`'s profile always meant, finally wired now that the gate
-        // resolves it. Only such a contract passes; delegation (`WriteAsUser`, `Executable`,
-        // `requiresConfirmation`) is not self-log, so it is judged by the policy below.
+        // A self-log is recognized by its declared effects even when its tool name is new (evidence/0189).
         if ($this->esBitacoraPropia($operacion)) {
             return null;
         }
@@ -327,18 +247,17 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
                 . ' judge it. Nothing ran.';
         }
 
-        // EL CONTRATO DE INTENCIÓN VA ANTES DE LA POLÍTICA, y ningún modo lo exime (ADR-0044).
-        //
-        // `auto` exime pedir PERMISO; no exime entender qué se pidió — igual que la firma. Por eso
-        // esta verificación no pasa por `SessionPolicy`: la política juzga una intención concreta, y
-        // lo que aquí se decide es si ya existe una. El orden también importa para `ask`: preguntar
-        // «¿autorizas X sobre Y?» presupone que Y es el objetivo correcto, que es justo lo que está
-        // en duda.
-        //
-        // La verificación es MECÁNICA a propósito — ¿el valor aparece en la petición, sin distinguir
-        // mayúsculas? — sin ningún modelo en el circuito: el piso es la autoridad no-persuadible y
-        // así se queda. Sus falsos positivos («apaga el plugin de hola» no nombra HelloPlugin)
-        // producen una pregunta contestable, no un bloqueo, y su tasa es lo que Q-P19-M mide.
+        return $this->judgeCall($tool, $operacion, $arguments);
+    }
+
+    /**
+     * Read the caller's target and any known refusal before asking for a decision.
+     * Only then compose the effective ceiling and apply recovery and authorization.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    private function judgeCall(string $tool, Operation $operacion, array $arguments): ?string
+    {
         // A prior caller expectation names a screen recipient, not a permission (0428/0748).
         // Read its native provenance on each continuation. This binding belongs only to the
         // draft contract: neither activation revision ids nor other operations inherit it.
@@ -357,11 +276,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         // (greenhouse decisions/0571, evidence/1099).
         $foreknown = $this->workspace->foreknownRefusal($operacion, $arguments);
         if ($foreknown !== null) {
-            // IT IS THE FAILED RESULT OF THIS CALL, AND IT GOES BACK TO THE MODEL (greenhouse decisions/0591). A
-            // refusal ends the leg so the model does not walk around a gate a person was going to decide; here
-            // nobody decides anything — it is a fact about the house, and one call lifts it. Measured with the real
-            // resident (evidence/1127): it ended the leg in two runs of three, and neither the call nor the sentence
-            // was in the ledger, so the next leg began without knowing why the last one had stopped.
+            // A known failure goes back to the model as a recorded result (greenhouse decisions/0591).
             $this->recorded($tool, $arguments, $foreknown, false);
             $this->foreknownRefusedTool = $tool;
 
@@ -373,76 +288,16 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         if ($work !== null && $work->refused !== null) {
             return $work->refused;
         }
-        $duda = $this->intentUnderdetermined($operacion, $arguments, $deliveryTarget);
-        if ($duda !== null && $deliveryTarget === null) {
-            return $this->questions->pause($duda);
+
+        $reason = $this->intentOrLoopRefusal($tool, $operacion, $arguments, $deliveryTarget);
+        if ($reason !== null) {
+            return $reason;
         }
 
-        // NO REPETIR LO QUE YA FALLÓ DOS VECES IGUAL (Q-P19-R). Va después del contrato de intención
-        // y antes de la política: no es una cuestión de autoridad —nadie está pidiendo permiso para
-        // nada— sino de no gastar el presupuesto en una llamada cuyo resultado ya se conoce.
-        //
-        // NO PAUSA LA SESIÓN. Devuelve el motivo sin apendar pregunta: aquí no hay nada que un humano
-        // deba decidir, y detener la vuelta por esto sería cobrarle al humano un descuido del modelo.
-        // El bucle del agente sigue —`optionRemoved` en la excepción que arma quien nos llama— y el
-        // modelo recibe el hecho con el error adentro, que es con lo que puede corregir.
-        // WHILE THE SESSION IS STALLED, THE STALL ANSWERS A READ FIRST (greenhouse decisions/0601). The offer no longer
-        // changes when a session stalls, so a stalled session can ask for a read. This guard's refusal ends the leg;
-        // the stall's goes back to the model, as «not offered» used to. A read the stall is about to refuse is left
-        // to it, further down — and what it refuses is never counted here as a failure of the call.
-        $bucle = $this->vigiaDeBucle?->motivoParaNoRepetir($tool, $arguments);
-        if ($bucle !== null && !\in_array($tool, $this->recoveryHiddenTools([$tool]), true)) {
-            return $bucle;
-        }
-
-        // A known caller target makes this an argument error, not an unanswered human choice
-        // (greenhouse 0767). Explicit current/standing/confirmed intent already returned null
-        // from intentUnderdetermined. Reject without rewriting or executing the proposal; the
-        // normal tool-error channel lets the caller correct it. A corrected call still passes
-        // every authority check. Record failure here: the registry is never reached, and the
-        // receipt must neither count as progress nor escape the identical-failure guard above.
-        if ($duda !== null) {
-            $error = 'delivery_target_mismatch: screen:draft.name does not match the caller delivery target. '
-                . json_encode(['expected' => $deliveryTarget, 'received' => $arguments['name']], \JSON_THROW_ON_ERROR)
-                . '. No draft was created. Correct the name to match the declared target; a different '
-                . 'delivery requires a caller decision, not an invented target.';
-            $this->recorded($tool, $arguments, $error, false);
-            throw new \InvalidArgumentException($error);
-        }
-
-        // THE GATE DECIDES BY THE COMPOSED CEILING OF THIS CALL, not by the declared flag
-        // (greenhouse decisions/0058). A rehearsal whose certified descent drops mutation to None is
-        // not a mutation, so the session does not pause for it — while the same operation without the
-        // rehearsal still does. Composition can only LOWER a ceiling, never raise it, so this can
-        // only ever ask LESS, and only when a producer authorised the descent — never by a flag.
-        // THE COMPOSITION IS COMPUTED ONCE AND HANDED TO THE POLICY (greenhouse decisions/0067): the
-        // policy is the single judge, so it receives the composed profile and compares it against a
-        // grant's envelope itself — this gate never compares. `null` when the operation does not
-        // mutate: there is nothing to compose and nothing a read needs admitting under.
+        // Compose only once. Recovery, promotion and the session policy must see the same effects (0067).
         $composicion = $this->componer($operacion, $arguments);
-
-        // PROGRESS RECOVERY PRESCRIBES, IT DOES NOT ONLY DIAGNOSE (greenhouse decisions/0187, D-03).
-        //
-        // The ProgressReceipt (0452) detected a stall and worded the forced choice, but the
-        // orchestrator's enforcement let ANY tool call through as «acting» — including one more read.
-        // A stall is exactly «I have read enough and produced nothing»; more exploration is the one
-        // move that cannot help. So while a stall stands unanswered by progress, this refuses a
-        // NON-mutating call — the read/inspect/speculate family — and names the moves that remain:
-        // materialize, verify, close, ask a human, or declare house debt. It is a non-pausing
-        // refusal (the teaching, like the arrow and the obligation above), never a question: nothing
-        // here is a human's to decide. A mutating call can recover and proceeds to the normal policy;
-        // only recorded semantic progress clears the stall. Bookkeeping (the plan, the todos) already
-        // passed as self-log above, so narrowing the plan under recovery is never blocked.
-        if (
-            ($composicion === null || $composicion->effective->mutation === Mutation::None)
-            && $this->recoveryState() === true
-            && !$this->readsOwnRecordedCall($operacion, $arguments)
-        ) {
-            $error = 'Progress recovery: the last window produced no evidence, no artifact and closed no '
-                . 'todo, so more reading is not on the table. Do one of these now: materialize an '
-                . 'artifact, recover recorded bytes with a reader available in the current tool offer, run a verification, close a todo with its evidence, ask the human a '
-                . 'decision, or declare framework debt — or, when every todo is closed with evidence, give '
-                . 'your final answer. Recorded progress clears this.';
+        $error = $this->recovery->refusal($operacion, $arguments, $composicion);
+        if ($error !== null) {
             // Only this cause can report a currently hidden recovery option. Earlier obligation,
             // intent and sterile-loop refusals retain their classification even for a hidden read.
             // The failed call consumes its allowance without executing or creating progress.
@@ -467,6 +322,44 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         }
 
         return $this->authorization->decide($operacion, $arguments, $composicion, $work, $this->operations);
+    }
+
+    /**
+     * Check the named target before policy in every mode (ADR-0044). The repeat guard sees a bad
+     * delivery proposal before it is recorded. A stalled read gets the recovery refusal first (0601).
+     *
+     * @param array<string, mixed> $arguments
+     *
+     * @throws \InvalidArgumentException when the proposed draft misses the caller's declared target
+     */
+    private function intentOrLoopRefusal(string $tool, Operation $operacion, array $arguments, ?string $deliveryTarget): ?string
+    {
+        $duda = $this->intentUnderdetermined($operacion, $arguments, $deliveryTarget);
+        if ($duda !== null && $deliveryTarget === null) {
+            return $this->questions->pause($duda);
+        }
+
+        $bucle = $this->vigiaDeBucle?->motivoParaNoRepetir($tool, $arguments);
+        if ($bucle !== null && !\in_array($tool, $this->recoveryHiddenTools([$tool]), true)) {
+            return $bucle;
+        }
+
+        // A known caller target makes this an argument error, not an unanswered human choice
+        // (greenhouse 0767). Explicit current/standing/confirmed intent already returned null
+        // from intentUnderdetermined. Reject without rewriting or executing the proposal; the
+        // normal tool-error channel lets the caller correct it. A corrected call still passes
+        // every authority check. Record failure here: the registry is never reached, and the
+        // receipt must neither count as progress nor escape the identical-failure guard above.
+        if ($duda !== null) {
+            $error = 'delivery_target_mismatch: screen:draft.name does not match the caller delivery target. '
+                . json_encode(['expected' => $deliveryTarget, 'received' => $arguments['name']], \JSON_THROW_ON_ERROR)
+                . '. No draft was created. Correct the name to match the declared target; a different '
+                . 'delivery requires a caller decision, not an invented target.';
+            $this->recorded($tool, $arguments, $error, false);
+            throw new \InvalidArgumentException($error);
+        }
+
+        return null;
     }
 
     /**
@@ -510,38 +403,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
     }
 
     /**
-     * Whether a detected stall stands unanswered by semantic progress (greenhouse decisions/0338).
-     *
-     * Recovery opens when {@see SessionProgressProbe} appends a `progress_stalled` fact and closes
-     * when the same receipt that detected it can prove growth after it: a successful mutation,
-     * recorded evidence, or a completed todo. Failed writes, pending confirmation and mere reads
-     * cannot clear it. Reuse that receipt instead of maintaining a second progress predicate.
-     * Read from the session's own stream by the fact's literal type (the reader reads
-     * the fact, never the emitter's class), and silent on a store that cannot answer — a recovery it
-     * cannot prove is one it does not impose.
-     */
-    private function recoveryState(): ?bool
-    {
-        try {
-            $stream = $this->sessions->stream($this->session->id);
-        } catch (\Throwable) {
-            return null;
-        }
-
-        $stalled = 0;
-        $last = 0;
-        foreach ($stream as $event) {
-            $last = max($last, $event->seq);
-            if ($event->type === self::PROGRESS_STALLED) {
-                $stalled = max($stalled, $event->seq);
-            }
-        }
-
-        return $stalled > 0
-            && ProgressReceipt::of($stream, $stalled, $last)->progress !== ProgressReceipt::ADVANCING;
-    }
-
-    /**
      * Observe the same state as admission, and identify only visible readers with the native contract.
      *
      * @param list<string> $offered
@@ -550,42 +411,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
      */
     public function recoveryContext(array $offered): array
     {
-        return [
-            'active' => $this->recoveryState(),
-            'result_readers' => array_values(array_filter($offered, fn (string $tool): bool =>
-                $this->operationFor($tool) instanceof SessionResultOperation)),
-            'argument_readers' => array_values(array_filter($offered, fn (string $tool): bool =>
-                $this->operationFor($tool) instanceof SessionArgumentOperation)),
-        ];
-    }
-
-    /**
-     * Recovering a value already recorded here is continuity, not another producer invocation.
-     * This only exempts the recovery restriction; all earlier and later checks still apply.
-     * The producer validates its value metadata, immutable cursors and the transport budget.
-     *
-     * @param array<string, mixed> $arguments
-     */
-    private function readsOwnRecordedCall(Operation $operation, array $arguments): bool
-    {
-        if ($operation instanceof SessionDebtReadOperation) {
-            // The closed producer captures both identities; a coinciding class or name is not enough.
-            return $operation->belongsTo($this->sessions, $this->session->id);
-        }
-        if (!$this->isRecordedReader($operation) || ($arguments['session'] ?? null) !== $this->session->id
-            || !\is_int($arguments['seq'] ?? null) || $arguments['seq'] < 1) {
-            return false;
-        }
-        try {
-            $selected = array_values(array_filter(
-                $this->sessions->stream($this->session->id),
-                static fn ($event): bool => $event->seq === $arguments['seq'],
-            ));
-        } catch (\Throwable) {
-            return false;
-        }
-
-        return \count($selected) === 1 && $selected[0]->type === 'session.tool_called';
+        return $this->recovery->context($offered, $this->operationFor(...));
     }
 
     /**
@@ -603,16 +429,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
      */
     public function recoveryHiddenTools(array $tools): array
     {
-        if ($this->recoveryState() !== true) {
-            return [];
-        }
-
-        return array_values(array_filter($tools, function (string $tool): bool {
-            $operation = $this->operationFor($tool);
-
-            return $operation !== null && ! $operation->mutating && ! $this->esBitacoraPropia($operation)
-                && !$this->isRecordedReader($operation);
-        }));
+        return $this->recovery->hiddenTools($tools, $this->operationFor(...), $this->esBitacoraPropia(...));
     }
 
     /** Classification for the bridge immediately after this gate refused the same call. */
@@ -630,11 +447,36 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         return $this->foreknownRefusedTool === $tool;
     }
 
-    /** A declared reader contract, never an exemption based on a coinciding tool name. */
-    private function isRecordedReader(Operation $operation): bool
+    /** Only the closed producer bound to this gate can request an append witness.
+     * @param array<string, mixed> $arguments
+     */
+    public function appendWitnessFor(string $tool, array $arguments, object $owner): ?JournalAppendWitness
     {
-        return $operation instanceof SessionResultOperation || $operation instanceof SessionArgumentOperation
-            || $operation instanceof SessionDebtReadOperation;
+        $operation = $this->operationFor($tool);
+
+        return $operation instanceof SessionDebtWriteOperation && $operation->belongsTo($this->sessions, $this->session->id)
+            ? $operation->witness($owner, $arguments) : null;
+    }
+
+    /** Identify an actual invocation, including repeated identical calls, without changing a recorder protocol.
+     * @param array<string, mixed> $arguments
+     * @param ?ConsentGrant        $confirmation the bridge's matching grant on its registry token retry only
+     */
+    public function beginCallReceipt(string $tool, array $arguments, bool $planned = false, ?ConsentGrant $confirmation = null): int
+    {
+        return $this->receipts->beginCallReceipt($tool, $arguments, $planned, $confirmation);
+    }
+
+    /** End the invocation even when a refusal or an exception leaves the bridge. */
+    public function finishCallReceipt(int $id): void
+    {
+        $this->receipts->finishCallReceipt($id);
+    }
+
+    /** Preserve a failure the gate returned before the normal recorder, without feeding loop or authority state. */
+    public function recordUnrecordedFailure(int $id, string $reason): void
+    {
+        $this->receipts->recordUnrecordedFailure($id, $reason);
     }
 
     /**
