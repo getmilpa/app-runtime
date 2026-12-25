@@ -571,6 +571,21 @@ final class TrialRunner
         foreach (self::keyringDirectories() as $directory) {
             array_push($args, '--tmpfs', $directory);
         }
+        // NOR ARE THE CREDENTIALS OF WHOEVER RUNS THE HOUSE ({@see HostCredentials}): under the same bind a confined
+        // process read the account's SSH keys, the GitHub client's token and the git remote's address, and could carry
+        // them out in the change a person promotes. Directories are overlaid as the keyring is, files as the envelope
+        // is — the directories first, so a file inside one of them is masked in the overlay and not under it.
+        foreach (HostCredentials::directories() as $directory) {
+            array_push($args, '--tmpfs', $directory);
+        }
+        foreach (HostCredentials::files() as $file) {
+            array_push($args, '--ro-bind', '/dev/null', $file);
+        }
+        // The repository's own configuration is overlaid WITH the device, as `/dev/null` itself is: git refuses to run
+        // in a repository whose configuration it cannot open, and one that reads empty answers with its defaults.
+        foreach (HostCredentials::repositoryConfigs($root) as $file) {
+            array_push($args, '--dev-bind', '/dev/null', $file);
+        }
         // HUECO B3 (greenhouse CH): the host's path AF_UNIX sockets are reachable from a confined process — the
         // root is bound read-only but `--unshare-net` does not cover a PATH socket (it is a filesystem object), so
         // a confined call could connect to `docker.sock` (= root, with the operator in the `docker` group), to the
@@ -698,9 +713,9 @@ final class TrialRunner
     /**
      * The REAL directories a confined process must not reach because the house signs with what they hold — distinct,
      * existing, each resolved through symlinks (greenhouse evidence/1178): the keyring `GNUPGHOME` names, the default
-     * `$HOME/.gnupg`, the gpg-agent's runtime sockets under `$XDG_RUNTIME_DIR/gnupg` and `/run/user/<uid>/gnupg`, and
-     * the smartcard daemon's socket directory the Desktop mounts. Read from the environment the runner runs in,
-     * because that is what a confined child inherits.
+     * `.gnupg` of each home ({@see HostCredentials::homes()}), the gpg-agent's runtime sockets under
+     * `$XDG_RUNTIME_DIR/gnupg` and `/run/user/<uid>/gnupg`, and the smartcard daemon's socket directory the Desktop
+     * mounts. Read from the environment the runner runs in, because that is what a confined child inherits.
      *
      * The REAL path, not the path as it came: a keyring reached through a symlink (a common `$HOME/.gnupg` pointing
      * elsewhere) would otherwise leave the real directory readable by its own path, and bwrap cannot mount a tmpfs
@@ -712,11 +727,10 @@ final class TrialRunner
     private static function keyringDirectories(): array
     {
         $gnupg = getenv('GNUPGHOME');
-        $home = getenv('HOME');
         $runtime = getenv('XDG_RUNTIME_DIR');
         $candidates = [
             ...(\is_string($gnupg) && $gnupg !== '' ? [$gnupg] : []),
-            ...(\is_string($home) && $home !== '' ? [rtrim($home, '/') . '/.gnupg'] : []),
+            ...array_map(static fn (string $home): string => $home . '/.gnupg', HostCredentials::homes()),
             ...(\is_string($runtime) && $runtime !== '' ? [rtrim($runtime, '/') . '/gnupg'] : []),
             '/run/user/' . getmyuid() . '/gnupg',
             self::PCSCD_SOCKET_DIR,

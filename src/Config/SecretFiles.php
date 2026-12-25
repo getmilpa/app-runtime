@@ -61,7 +61,23 @@ final class SecretFiles
      */
     public static function withheldFromCopy(string $relative): bool
     {
-        return self::isAdminWire($relative) || CoreSecretFiles::withheldFromCopy($relative, self::EXTRA_PROTECTED);
+        return self::isAdminWire($relative) || self::isRepositoryConfig($relative)
+            || CoreSecretFiles::withheldFromCopy($relative, self::EXTRA_PROTECTED);
+    }
+
+    /**
+     * Whether a path names the configuration of a git repository: its own, a linked worktree's or a submodule's.
+     *
+     * Git keeps the address of a remote there, and an address can hold a token. It is left OUT of a copy and not only
+     * masked in it: a mask stays on a path, and a trial may rename the directory around it and read the file on its
+     * next call. A repository without the file still answers, with git's defaults. A branch that happens to be called
+     * `config` is a reference, not this.
+     */
+    public static function isRepositoryConfig(string $relative): bool
+    {
+        $path = implode('/', array_diff(explode('/', str_replace('\\', '/', $relative)), ['', '.']));
+
+        return preg_match('~\A(?:.*/)?\.git/(?:worktrees/[^/]+/|modules/(?:(?!refs/|logs/)[^/]+/)+)?config(?:\.worktree)?\z~is', $path) === 1;
     }
 
     /** Match complete house-relative path segments even on a case-insensitive filesystem. */
