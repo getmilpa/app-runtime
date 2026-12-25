@@ -70,7 +70,7 @@ final readonly class ScreenPreviewController
             $page = new LiveComponentPageController($env->components, $renderer, $csrf, $endpointRoute, $provider, locale:$locale, assets:$assets, assetsRoute:$this->route, themeStore:$this->themeStore, embedAuthorization:$this->embedAuthorization);
             return $page->show($request->withQueryParams(['component' => $draft['name']]));
         } catch (\DomainException $e) {
-            return new Response(409, ['Content-Type' => 'application/json','Cache-Control' => 'no-store'], json_encode(['error' => $e->getMessage()]));
+            return new Response(409, ['Content-Type' => 'application/json','Cache-Control' => 'no-store'], json_encode(['error' => $e->getMessage()], JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR));
         }
     }
 }

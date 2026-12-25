@@ -270,7 +270,7 @@ PHP);
         $refusing->registerService(BootWitnessInterface::class, new class () implements BootWitnessInterface {
             public function writeIfItBoots(array $writes, callable $commit, bool $recovery = false, array $deletes = []): array
             {
-                return ['refused' => 'Boot probe failed with simulated error.', 'said' => ['boot_checked' => true]];
+                return ['refused' => 'Boot probe failed with simulated error.', 'said' => ['boot_checked' => true, 'ok' => true, 'error' => null]];
             }
         });
 

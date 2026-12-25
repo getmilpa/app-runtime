@@ -20,6 +20,7 @@ use Milpa\AppRuntime\Agent\Artifact\ArtifactCheck;
 use Milpa\AppRuntime\Agent\Artifact\ArtifactContract;
 use Milpa\AppRuntime\Agent\Artifact\ArtifactRegistry;
 use Milpa\AppRuntime\Agent\SubAgentSpawner;
+use Milpa\EventStore\EventStoreInterface;
 use Milpa\EventStore\InMemoryEventStore;
 use PHPUnit\Framework\TestCase;
 
@@ -98,6 +99,24 @@ final class ArtifactContractTest extends TestCase
         self::assertStringContainsString('«plan»', $seen);
         self::assertStringContainsString('steps', $seen, 'the field names travel, not a paraphrase');
         self::assertStringContainsString('required', $seen);
+    }
+
+    public function testAnUnreadableChildSessionSuppliesNoEvidenceForEitherAttempt(): void
+    {
+        $events = $this->createStub(EventStoreInterface::class);
+        $events->method('replay')->willReturn([]);
+        $events->method('nextSeq')->willReturn(1);
+        $spawner = new SubAgentSpawner(
+            new SessionStore($events),
+            'parent',
+            static fn (): array => ['answer' => '{"goal":"ship it","steps":[{"what":"read","touches":["a.php"]}]}', 'steps' => 1],
+        );
+
+        $report = $this->delegate($spawner, 'plan');
+
+        self::assertTrue($report['artifact_retried']);
+        self::assertTrue($report['hollow']);
+        self::assertSame(2, $report['steps']);
     }
 
     /** A well-formed artifact comes back parsed, so the parent reads fields instead of interpreting prose. */

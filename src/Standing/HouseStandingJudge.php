@@ -369,11 +369,13 @@ final class HouseStandingJudge
         // under that name and a terminal runs the other; a house takes such a catalogue as the published runtime
         // does, and it is here that it is not taken — for the operation a grant covers, for what measures it and for
         // what watches it. Until one of the two takes another name, the grant is not honoured.
-        $named = [new OperationId($operation->name), ...array_map(static fn (GrantCondition $condition): OperationId => $condition->by->operation, $record->grant->conditions), $record->grant->falsifier->watcher->operation];
-        foreach ($answeredTwice === null ? [] : $named as $name) {
-            $twice = $answeredTwice($name);
-            if ($twice !== null) {
-                return $twice . ' — no grant is honoured over that name until one of them takes another';
+        if ($answeredTwice !== null) {
+            $named = [new OperationId($operation->name), ...array_map(static fn (GrantCondition $condition): OperationId => $condition->by->operation, $record->grant->conditions), $record->grant->falsifier->watcher->operation];
+            foreach ($named as $name) {
+                $twice = $answeredTwice($name);
+                if ($twice !== null) {
+                    return $twice . ' — no grant is honoured over that name until one of them takes another';
+                }
             }
         }
         $ungrantable = GrantableOperation::refusal($operation);

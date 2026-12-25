@@ -172,14 +172,15 @@ final class ClosureVerdict
         // record below judged alone — and closed over it. It is the house's own debt, and it holds every form.
         $owed = $house['owed'] ?? [];
         // A change of goal retires the prior positive evidence, never the house's outstanding debt.
-        if (($house['derived'] ?? false) && !$ask->accepts($house['observation']['seq'], $verified !== [])) {
-            $house['derived'] = false;
+        $observation = ($house['derived'] ?? false) ? $house['observation'] : null;
+        if ($observation !== null && $ask !== null && !$ask->accepts($observation['seq'], $verified !== [])) {
+            $observation = null;
             if (!$planned) {
                 $reasons[] = 'the changed goal needs a fresh observation or evidence recorded for this goal';
             }
         }
-        if ($hasTodos && $house !== null && ! ($house['derived'] && $house['lastChangeSeq'] !== null)) {
-            $house = null;
+        if ($hasTodos && ($house['lastChangeSeq'] ?? null) === null) {
+            $observation = null;
         }
 
         $state = $facts->workState();
@@ -201,7 +202,7 @@ final class ClosureVerdict
             // closure, an artifact every mutating attempt of which was a rehearsal or a call that failed is a fact
             // about a copy: the house changed only through what landed, and it observed that served after. Measured
             // (evidence/1024): a blog written in trials and promoted kept five such obligations no call could meet.
-            if ($house !== null && $house['derived'] && $verification === null
+            if ($house !== null && $observation !== null && $verification === null
                 && array_intersect(array_column($entry['attempts'] ?? [], 'seq'), $house['landed']) === []) {
                 continue;
             }
@@ -210,10 +211,10 @@ final class ClosureVerdict
             }
         }
         // What the HOUSE saw, apart from what the session's own record lacks: it is said first (below).
-        $seen = $house !== null && !$house['derived'] && $house['lastChangeSeq'] !== null && $house['reason'] !== null
+        $seen = !$hasTodos && $house !== null && $observation === null && $house['lastChangeSeq'] !== null && $house['reason'] !== null
             ? [$house['reason']] : $notListing;
-        if (($house['derived'] ?? false) && !$hasTodos && $ask->hasMultipleObjectives()) {
-            $seen[] = self::missingPlan($ask, $house['observation']);
+        if ($observation !== null && !$hasTodos && $ask !== null && $ask->hasMultipleObjectives()) {
+            $seen[] = self::missingPlan($ask, $observation);
         }
         array_push($reasons, ...$seen);
         // THE WORK THE HOUSE EXECUTED (greenhouse decisions/0599): its own receipts are evidence, and what they leave
@@ -222,15 +223,20 @@ final class ClosureVerdict
         if ($worked !== null && !$worked['derived']) {
             array_push($reasons, ...$worked['reasons']);
         }
-        if (!$hasEvidence && !($house['derived'] ?? false) && !($worked['derived'] ?? false)) {
+        if (!$hasEvidence && $observation === null && !($worked['derived'] ?? false)) {
             $reasons[] = 'no positive verification evidence recorded';
         }
 
         // THE HOUSE DOES NOT CLOSE ON WHAT IT LAST SAW THROW. Whether anything ELSE holds the closure is said beside it:
         // only then is there nothing for the house to run — it looks again when its look is all that is missing.
         $owes = array_column($owed, 'why');
+        $capabilities = [];
+        foreach ($owed as $one) {
+            unset($one['why']);
+            $capabilities[] = $one;
+        }
         $houseOwes = $owed === [] ? [] : ['houseOwes' => [
-            'capabilities' => array_map(static fn (array $one): array => array_diff_key($one, ['why' => true]), $owed),
+            'capabilities' => $capabilities,
             'holdsAlone' => $reasons === [],
         ]];
 
@@ -249,9 +255,9 @@ final class ClosureVerdict
         $work = $worked !== null && $worked['derived'] ? ['work' => $worked['work']] : [];
         // The form the verdict takes — and, beside whichever it is, what the house owes.
         $form = match (true) {
-            $house !== null && $house['derived'] => [
+            $house !== null && $observation !== null => [
                 'scope' => $session->todos === [] ? 'house_observation' : 'recorded_work_and_house_observation',
-                'derivedFrom' => ['observation' => $house['observation'], 'lastChangeSeq' => $house['lastChangeSeq']] + $work,
+                'derivedFrom' => ['observation' => $observation, 'lastChangeSeq' => $house['lastChangeSeq']] + $work,
             ],
             $work !== [] => ['scope' => $session->todos === [] ? 'house_execution' : 'recorded_work_and_house_execution', 'derivedFrom' => $work],
             default => ['scope' => 'recorded_work'],

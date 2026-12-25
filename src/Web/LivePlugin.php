@@ -537,6 +537,8 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
      */
     public function operations(): array
     {
+        $drafts = $this->container->has(ScreenDrafts::class) ? $this->container->get(ScreenDraftOperations::class) : null;
+
         return [
             ...(new ScreenOperations(
                 $this->screenStore(),
@@ -561,7 +563,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
             ))->operations(),
             // Governed parametric OKLCH/WCAG theme morphing (decisions/0651).
             ...(new ThemeOperations($this->themeStore()))->operations(),
-            ...($this->container->has(ScreenDrafts::class) ? $this->container->get(ScreenDraftOperations::class)->operations() : []),
+            ...($drafts instanceof ScreenDraftOperations ? $drafts->operations() : []),
             ...(new PresentationOverrideOperations($this->overrideStore()))->operations(),
         ];
     }

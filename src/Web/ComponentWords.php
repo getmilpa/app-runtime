@@ -39,6 +39,8 @@ use Milpa\Live\Formatting\ValueFormatter;
  *
  * `config/components.json`, in the versioned tree: rehearsed in a trial and promoted with
  * `milpa:component:define`.
+ *
+ * @phpstan-type Word array{name: string, summary: string, inputs: array<string, array<string, mixed>>, composition: array<string, mixed>, version: int}
  */
 final class ComponentWords
 {
@@ -67,7 +69,7 @@ final class ComponentWords
     /**
      * Every word, by name.
      *
-     * @return array<string, array{name: string, summary: string, inputs: array<string, array<string, mixed>>, composition: array<string, mixed>, version: int}>
+     * @return array<string, Word>
      */
     public function all(): array
     {
@@ -82,7 +84,7 @@ final class ComponentWords
     /**
      * One word, or null when this house does not know it.
      *
-     * @return array{name: string, summary: string, inputs: array<string, array<string, mixed>>, composition: array<string, mixed>, version: int}|null
+     * @return Word|null
      */
     public function word(string $name): ?array
     {
@@ -365,7 +367,7 @@ final class ComponentWords
      * @param array<string, mixed>                $input
      * @param list<string>                        $primitives
      * @param array<string, array<string, mixed>> $schemas
-     * @param array<string, array<string, mixed>> $existingWords
+     * @param array<string, Word>                 $existingWords
      *
      * @return array{name: string, summary: string, inputs: array<string, array<string, mixed>>, composition: array<string, mixed>}
      */
@@ -452,9 +454,7 @@ final class ComponentWords
         // Merge primitive schemas with existing word input schemas so nested word usages are also judged.
         $allSchemas = $schemas;
         foreach ($existingWords as $wordName => $existingWord) {
-            if (!isset($allSchemas[$wordName]) && \is_array($existingWord['inputs'] ?? null)) {
-                $allSchemas[$wordName] = $existingWord['inputs'];
-            }
+            $allSchemas[$wordName] ??= $existingWord['inputs'];
         }
         if ($allSchemas !== []) {
             ContractJudge::judge($composition, $allSchemas, ['rows', 'value'], 'composition.props');
@@ -482,9 +482,9 @@ final class ComponentWords
      * closed input schema (required inputs, unknown extra props, scalar types, and literal enum values)
      * so both initial definitions and Day-2 child-word redefinitions fail closed before write.
      *
-     * @param array<array-key, mixed>                                                                                                                            $node
-     * @param array<string, array<string, mixed>>                                                                                                                $parentInputs
-     * @param array<string, array{name: string, summary: string, inputs: array<string, array<string, mixed>>, composition: array<string, mixed>, version?: int}> $knownWords
+     * @param array<array-key, mixed>             $node
+     * @param array<string, array<string, mixed>> $parentInputs
+     * @param array<string, Word>                 $knownWords
      */
     private static function validateNestedWordCalls(array $node, array $parentInputs, array $knownWords, string $path): void
     {
@@ -825,7 +825,7 @@ final class ComponentWords
     }
 
     /**
-     * @param list<mixed> $allowed
+     * @param array<array-key, mixed> $allowed
      */
     private static function inEnum(mixed $value, array $allowed): bool
     {

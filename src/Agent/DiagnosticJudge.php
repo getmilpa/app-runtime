@@ -17,7 +17,7 @@ final class DiagnosticJudge
     public static function derive(string $session, array $events, string $candidate): AnswerVerdict
     {
         $declaration = DiagnosticContract::read($events, $session);
-        if ($declaration === null) {
+        if ($events === [] || $declaration === null) {
             throw new \UnexpectedValueException('No diagnostic contract was declared.');
         }
         $c = $declaration['criterion'];

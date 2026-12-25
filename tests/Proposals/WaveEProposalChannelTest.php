@@ -141,6 +141,31 @@ final class WaveEProposalChannelTest extends TestCase
         self::assertSame('proposal_not_found', $missing['code']);
     }
 
+    public function testAnInvocationWithoutAnActorUsesTheProposalDefaults(): void
+    {
+        $container = new DIContainer();
+        $container->registerService(AppRoot::class, new AppRoot($this->root));
+        $operations = array_column((new ProposalOperations($container))->operations(), null, 'name');
+        $context = new InvocationContext();
+
+        $raised = ($operations['proposal:raise']->handler)([
+            'category' => 'missing_primitive',
+            'title' => 'Add a money value object',
+            'summary' => 'Three plugins implement the same currency rules.',
+            'affectedRef' => 'milpa/data',
+            'observedEvidence' => 'Three local implementations',
+            'proposedChange' => 'Share one Money type',
+            'tradeoff' => 'One extra class',
+            'workaroundUsed' => 'Integer cents',
+        ], $context);
+        self::assertSame('agent', $raised['proposal']['actor']);
+
+        $resolved = ($operations['proposal:resolve']->handler)([
+            'id' => $raised['proposal']['id'], 'status' => 'deferred', 'reason' => 'Revisit at the next release',
+        ], $context);
+        self::assertSame('human', $resolved['proposal']['resolution']['resolvedBy']);
+    }
+
     public function testGovernanceInvariantsZeroAuthorityForRaiseAndHumanOnlyForResolve(): void
     {
         $container = new DIContainer();

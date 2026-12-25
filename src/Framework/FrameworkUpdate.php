@@ -200,7 +200,7 @@ final class FrameworkUpdate
     /**
      * The release to judge against and its hashes, or the sentence saying why neither is available.
      *
-     * @return array{0: string|null, 1: array<string, string>, 2: string|null}
+     * @return array{string, array<string, string>, null}|array{?string, array{}, string}
      */
     private static function against(string $root, ?string $asked): array
     {

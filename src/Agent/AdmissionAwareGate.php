@@ -100,7 +100,7 @@ final class AdmissionAwareGate extends PolicyGate
             return $result;
         }
         $policy = PluginAuthoringPolicy::behind($this->inner->getCallPolicy());
-        $refusal = $policy !== null ? $policy->refusalAtTheGate($seen, $tool->name, $tool->scopes, $arguments, $result->reason, written: false) : null;
+        $refusal = $policy !== null ? $policy->refusalAtTheGate($seen, $tool->name, array_values($tool->scopes), $arguments, $result->reason, written: false) : null;
 
         return $refusal === null ? $result : AuthorizationResult::denied($refusal);
     }

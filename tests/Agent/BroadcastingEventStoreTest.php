@@ -358,6 +358,17 @@ final class BroadcastingEventStoreTest extends TestCase
         new MercureBroadcaster(new \stdClass());
     }
 
+    public function testAPrivatePublishMethodCannotServeAsTheTransport(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new MercureBroadcaster(new class () {
+            private function publish(string $topic, array $data): void
+            {
+            }
+        });
+    }
+
     /** Y uno que sí sabe recibe el payload TAL CUAL. */
     public function testAHubThatCanPublishGetsThePayloadUntouched(): void
     {

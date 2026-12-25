@@ -48,9 +48,8 @@ final class SessionLine
         // WHO OPENED IT, AND NOTHING ELSE (greenhouse decisions/0517): the opening event, read without the session.
         // Reading the whole stream here was where a session too big to read died — before the leg could arm the
         // record of its own death (evidence/1045 §3).
-        $opening = $sessions->opening($id);
-        $by = \is_array($opening?->payload['by'] ?? null) ? $opening->payload['by'] : [];
-        $opener = ($by['verified'] ?? false) === true && \is_string($by['id'] ?? null) ? $by['id'] : null;
+        $by = $sessions->opening($id)?->payload['by'] ?? null;
+        $opener = \is_array($by) && ($by['verified'] ?? false) === true && \is_string($by['id'] ?? null) ? $by['id'] : null;
         $actor = self::bare((string) $ctx->actor);
         if ($opener === null || self::bare($opener) === $actor) {
             return null;

@@ -71,8 +71,17 @@ final class FileEnrollmentStore implements EnrollmentStore
     public function recordAndReport(IdentityEnrolled $enrolled, bool $keepAdmissions = false): array
     {
         $key = IdentityKey::normalize($enrolled->fingerprint);
-        $report = ['previously_revoked_by' => null, 'history_entries' => 0];
-        $this->mutate(static function (array $map) use ($key, $enrolled, $keepAdmissions, &$report): array {
+        $previouslyRevokedBy = null;
+        $historyEntries = 0;
+        $admissionsDropped = null;
+        $this->mutate(static function (array $map) use (
+            $key,
+            $enrolled,
+            $keepAdmissions,
+            &$previouslyRevokedBy,
+            &$historyEntries,
+            &$admissionsDropped,
+        ): array {
             $entry = ['scopes' => $enrolled->scopes, 'authorized_by' => $enrolled->authorizedBy];
             if ($enrolled->grownBy !== null) {
                 $entry['grown_by'] = $enrolled->grownBy;
@@ -85,7 +94,7 @@ final class FileEnrollmentStore implements EnrollmentStore
                     if ($admitted !== [] && $keepAdmissions) {
                         $entry['admissions'] = $admitted;
                     } elseif ($admitted !== []) {
-                        $report['admissions_dropped'] = array_sum(array_map(\count(...), $admitted));
+                        $admissionsDropped = array_sum(array_map(\count(...), $admitted));
                     }
                     // What was withdrawn travels with what was admitted: both are what persons decided about this
                     // seat, and a typed list starts that over (the trail stays in the history).
@@ -113,7 +122,7 @@ final class FileEnrollmentStore implements EnrollmentStore
                     // same rule, so the revocation is named however it was written.
                     $revokedBy = $previous['revoked_by'] ?? null;
                     if ($revokedBy !== null) {
-                        $report['previously_revoked_by'] = \is_string($revokedBy) ? $revokedBy : (string) json_encode($revokedBy);
+                        $previouslyRevokedBy = \is_string($revokedBy) ? $revokedBy : (string) json_encode($revokedBy);
                     }
                 } else {
                     // An entry the store cannot read as a state is still a fact it found there: it is
@@ -121,7 +130,7 @@ final class FileEnrollmentStore implements EnrollmentStore
                     $history = [['raw' => $previous]];
                 }
                 $entry['history'] = $history;
-                $report['history_entries'] = \count($history);
+                $historyEntries = \count($history);
             }
 
             $map[$key] = $entry;
@@ -129,7 +138,8 @@ final class FileEnrollmentStore implements EnrollmentStore
             return $map;
         });
 
-        return $report;
+        return ['previously_revoked_by' => $previouslyRevokedBy, 'history_entries' => $historyEntries]
+            + ($admissionsDropped === null ? [] : ['admissions_dropped' => $admissionsDropped]);
     }
 
     /**

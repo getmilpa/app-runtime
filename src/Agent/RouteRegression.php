@@ -38,6 +38,8 @@ use Milpa\AppRuntime\Support\BootProbe;
  * A route is broken BY the promotion when, without it, it answered anything but a 5xx — a route that did not
  * exist yet included, it is new and born broken — and with it answers a 5xx or nothing. One that was already 5xx
  * without the promotion is `unjudged`: the promotion may land.
+ *
+ * @phpstan-type Comparison array{regressed: list<array<string, mixed>>, unjudged: list<array<string, mixed>>}
  */
 final class RouteRegression
 {
@@ -116,11 +118,9 @@ final class RouteRegression
      * A cause is read in the copy (decisions/0539), so its `at` and its message name the copy's files — or, through the
      * copy's linked `vendor/`, the live house's by their absolute name. Both are cut the way a boot reason is (0512).
      *
-     * @template T of array{regressed: list<array<string, mixed>>, unjudged: list<array<string, mixed>>}
+     * @param Comparison $judged
      *
-     * @param T $judged
-     *
-     * @return T
+     * @return Comparison
      */
     public static function relative(array $judged, string $root): array
     {
@@ -146,7 +146,7 @@ final class RouteRegression
      * @param list<array<string, mixed>> $after
      * @param list<array<string, mixed>> $before
      *
-     * @return array{regressed: list<array<string, mixed>>, unjudged: list<array<string, mixed>>}
+     * @return Comparison
      */
     public static function compare(array $after, array $before): array
     {

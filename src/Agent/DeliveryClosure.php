@@ -27,7 +27,7 @@ final class DeliveryClosure
             'unverifiedDones' => array_map(static fn ($todo) => $todo->id, $session->unverifiedDones()),
             'verifiedTodos' => array_filter($session->todos, static fn ($todo) => $session->isDoneVerified($todo->id))];
         $reasons = [];
-        $bound = self::bound($ledger, $contract, $evidence);
+        $bound = $evidence !== null && self::bound($ledger, $contract, $evidence);
         $positive = $bound && self::positive($evidence);
         if (!$bound) {
             $reasons[] = 'delivery observation does not match the declared contract';
@@ -109,12 +109,12 @@ final class DeliveryClosure
     }
 
     /** @param array<string,mixed> $ledger
-     * @param array<string,mixed>      $contract
-     * @param array<string,mixed>|null $e
+     * @param array<string,mixed> $contract
+     * @param array<string,mixed> $e
      */
-    private static function bound(array $ledger, array $contract, ?array $e): bool
+    private static function bound(array $ledger, array $contract, array $e): bool
     {
-        if ($e === null || ($e['ok'] ?? null) !== true || ($e['schema'] ?? null) !== 'milpa.acceptance-evidence/v1'
+        if (($e['ok'] ?? null) !== true || ($e['schema'] ?? null) !== 'milpa.acceptance-evidence/v1'
             || ($contract['session'] ?? null) !== $ledger['session'] || ($e['session'] ?? null) !== $ledger['session']
             || !is_string($contract['workspace'] ?? null) || !preg_match('/^w[a-f0-9]{12,32}$/D', $contract['workspace'])
             || ($e['candidate']['workspace'] ?? null) !== $contract['workspace']

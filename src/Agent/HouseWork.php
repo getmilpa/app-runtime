@@ -325,17 +325,19 @@ final class HouseWork
         if ($this->providers !== null) {
             return $this->providers;
         }
-        $this->providers = [];
+        $providers = [];
         foreach ($this->plugins instanceof \Closure ? ($this->plugins)() : $this->plugins as $plugin) {
             if (! $plugin instanceof CommandProvider || preg_match('~\\\\Plugins\\\\([A-Za-z_][A-Za-z0-9_]*)\\\\~', '\\' . $plugin::class, $match) !== 1) {
                 continue;
             }
             foreach ($plugin->operations() as $operation) {
-                $this->providers[$operation->name] ??= [$plugin, $match[1]];
+                $providers[$operation->name] ??= [$plugin, $match[1]];
             }
         }
 
-        return $this->providers;
+        $this->providers = $providers;
+
+        return $providers;
     }
 
     /**

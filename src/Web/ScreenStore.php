@@ -298,10 +298,13 @@ final class ScreenStore
         $lock = $this->lock();
         try {
             $screens = $this->all();
-            foreach ($route === null ? [] : $screens as $other => $entry) {
-                if ((string) $other !== $name && \is_array($entry) && \is_string($entry['route'] ?? null)
-                    && ScreenRoute::key($entry['route']) === ScreenRoute::key($route)) {
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'route', 'reason' => "«{$other}» is already mounted at {$entry['route']}; one route serves one screen"];
+            if ($route !== null) {
+                $routeKey = ScreenRoute::key($route);
+                foreach ($screens as $other => $entry) {
+                    if ((string) $other !== $name && \is_array($entry) && \is_string($entry['route'] ?? null)
+                        && ScreenRoute::key($entry['route']) === $routeKey) {
+                        return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'route', 'reason' => "«{$other}» is already mounted at {$entry['route']}; one route serves one screen"];
+                    }
                 }
             }
             $screens[$name] = ['type' => $type, 'props' => $props] + ($route === null ? [] : ['route' => $route]);

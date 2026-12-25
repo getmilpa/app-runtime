@@ -39,7 +39,7 @@ final class RecordedResultProjection
             : $recorded(array_values(array_filter(array_column($tools, 'name'), 'is_string')));
         $after = method_exists($orchestrator, 'setTrailingProjection');
         $orchestrator->setSystemPromptProjection(static function (string $base, array $tools) use ($skill, $section, $after): string {
-            $projected = $skill === null ? $base : $skill($base, $tools);
+            $projected = $skill === null ? $base : $skill($base, array_values($tools));
 
             return $after ? $projected : $projected . $section($tools);
         });

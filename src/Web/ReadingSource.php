@@ -82,7 +82,7 @@ final class ReadingSource
      * The values the bound reading fills for `$principal`, read NOW — or {@see ReadingDenied} when the
      * reading's audience does not admit the principal, before anything is read.
      *
-     * @param array{reading: string, arguments: array<string, mixed>} $binding
+     * @param array<array-key, mixed> $binding The stored binding, validated again before reading.
      *
      * @return array<string, mixed> exactly the keys the reading fills
      */

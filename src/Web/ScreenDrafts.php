@@ -5,7 +5,11 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Web;
 
-/** Immutable screen revisions and compare-and-swap activation; application records never move. */
+/**
+ * Immutable screen revisions and compare-and-swap activation. Application records never move.
+ *
+ * @phpstan-type Definition array{type: string, props: array<string, mixed>}
+ */
 final readonly class ScreenDrafts
 {
     /** @param \Closure(string,string,array<string,mixed>):void $validate */
@@ -50,7 +54,7 @@ final readonly class ScreenDrafts
     /**
      * Re-read and verify the exact immutable record; malformed presence is never absence.
      *
-     * @return array<string,mixed>
+     * @return array{kind: string, name: string, before: ?Definition, definition: Definition, build: string, createdAt: string, nonce: string, id: string}
      */
     public function load(string $id): array
     {
@@ -62,10 +66,37 @@ final readonly class ScreenDrafts
         } catch (\JsonException $e) {
             throw new \DomainException('revision_changed', previous: $e);
         }
-        if (!is_array($record) || !hash_equals($id, self::hash($record))) {
+        if (!is_array($record) || !hash_equals($id, self::hash($record))
+            || !is_string($record['createdAt'] ?? null) || !is_string($record['nonce'] ?? null)
+            || !is_string($record['kind'] ?? null) || !is_string($record['name'] ?? null) || !is_string($record['build'] ?? null)
+            || !array_key_exists('before', $record)) {
             throw new \DomainException('revision_changed');
         }
-        return $record + ['id' => $id];
+        $draft = [
+            'kind' => $record['kind'],
+            'name' => $record['name'],
+            'before' => $record['before'] === null ? null : self::definition($record['before']),
+            'definition' => self::definition($record['definition'] ?? null),
+            'build' => $record['build'],
+            'createdAt' => $record['createdAt'],
+            'nonce' => $record['nonce'],
+        ];
+        if (array_diff_key($record, $draft) !== []) {
+            throw new \DomainException('revision_changed');
+        }
+
+        return $draft + ['id' => $id];
+    }
+
+    /** @return Definition */
+    private static function definition(mixed $value): array
+    {
+        if (!is_array($value) || !is_string($value['type'] ?? null) || !is_array($value['props'] ?? null)
+            || array_diff(array_keys($value), ['type', 'props']) !== []) {
+            throw new \DomainException('revision_changed');
+        }
+
+        return ['type' => $value['type'], 'props' => $value['props']];
     }
 
     /**
@@ -111,9 +142,9 @@ final readonly class ScreenDrafts
     }
 
     /**
-     * @param array<string,mixed>      $source
-     * @param array<string,mixed>|null $before
-     * @param array<string,mixed>|null $after
+     * @param array<string,mixed> $source
+     * @param Definition|null     $before
+     * @param Definition|null     $after
      *
      * @return array<string,mixed>
      */

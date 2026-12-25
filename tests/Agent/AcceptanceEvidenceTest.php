@@ -6,7 +6,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\Agent\EffectObservation;
-use Milpa\AppRuntime\Agent\{AcceptanceEvidence, TrialWorkspace, FileEffectObserver};
+use Milpa\AppRuntime\Agent\{AcceptanceEvidence, AcceptanceEvidenceJoin, TrialWorkspace, FileEffectObserver};
 use Milpa\AppRuntime\Web\{ScreenBuild, ScreenDrafts, ScreenStore};
 use Milpa\EventStore\Event;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -57,6 +57,15 @@ final class AcceptanceEvidenceTest extends TestCase
         $draft = $this->drafts->draft('focus', 'focus-counter', ['goal' => 6]);
         $this->call('screen_draft', ['name' => 'focus', 'type' => 'focus-counter', 'props' => ['goal' => 6]], ['ok' => true, 'result' => $draft]);
         $this->call('screen_review', ['revision' => $draft['id']], ['ok' => true, 'result' => $this->drafts->review($draft['id'])]);
+    }
+
+    public function testAnEventWithoutANativePayloadCannotBeCountedAsMissingEvidence(): void
+    {
+        $event = ['seq' => 1, 'streamId' => 'session:s', 'type' => 'session.tool_called'];
+        $result = AcceptanceEvidenceJoin::read(['events' => [$event]], $this->scope, $this->screen);
+
+        self::assertSame('indeterminate', $result['state']);
+        self::assertSame('invalid_stream', $result['reason']);
     }
 
     /** @return iterable<string, array{string, string}> */

@@ -282,7 +282,7 @@ final class StandingAsk
      * heading depth can recover the missing indentation even after a colon.
      * Repeated numbers and indented sub-bullets belong to the parent.
      *
-     * @param array<int, list<array{string, string}>> $levels
+     * @param non-empty-array<int, non-empty-list<array{string, string}>> $levels
      *
      * @return list<string>
      */

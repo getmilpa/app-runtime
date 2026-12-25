@@ -30,7 +30,7 @@ final readonly class ScreenReviewRenderer implements ComponentRendererInterface
         $catalog = require __DIR__ . '/../../resources/screen-review/messages.php';
         $t = $catalog[$d['locale']];
         $h = Html::escape(...);
-        $root = Html::attrs(['data-milpa-component' => 'screen-review','data-milpa-component-id' => $s->componentId,'lang' => $d['locale'],'x-data' => 'milpaComponent(' . json_encode(['componentId' => $s->componentId]) . ')']);
+        $root = Html::attrs(['data-milpa-component' => 'screen-review','data-milpa-component-id' => $s->componentId,'lang' => $d['locale'],'x-data' => 'milpaComponent(' . json_encode(['componentId' => $s->componentId], JSON_THROW_ON_ERROR) . ')']);
         $next = $d['locale'] === 'en' ? 'es' : 'en';
         $html = '<main ' . $root . '><header><div><h1>' . $t['title'] . '</h1><p>' . $t['intro'] . '</p></div><button class="mui-btn mui-btn--subtle" ' . Html::attrs(['@click' => "act('read',{locale:'$next'})",':disabled' => 'busy']) . '>' . $t['language'] . '</button></header>';
         $html .= '<p class="notice" role="status" data-notice="' . $h($d['notice']) . '">' . ($d['notice'] === '' ? '' : $h($t[$d['notice']] ?? $t['error'])) . '</p><p role="alert" x-text="error"></p><div class="review-grid"><aside><h2>' . $t['drafts'] . '</h2>';
@@ -44,13 +44,13 @@ final readonly class ScreenReviewRenderer implements ComponentRendererInterface
             $html .= '<label for="review-' . $key . '">' . $t[$key] . '</label><input class="mui-input" id="review-' . $key . '" name="' . $key . '" value="' . $h($value) . '" required>';
         }
         $props = $selected['definition']['props'] ?? $first['definition']['props'] ?? [];
-        $html .= '<label for="review-props">' . $t['props'] . '</label><textarea class="mui-textarea" id="review-props" name="props">' . $h(json_encode($props === [] ? (object)[] : $props, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)) . '</textarea><div class="actions"><button class="mui-btn mui-btn--primary" type="submit" :disabled="busy">' . $t['save'] . '</button></div></form></details></aside><article>';
+        $html .= '<label for="review-props">' . $t['props'] . '</label><textarea class="mui-textarea" id="review-props" name="props">' . $h(json_encode($props === [] ? (object)[] : $props, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)) . '</textarea><div class="actions"><button class="mui-btn mui-btn--primary" type="submit" :disabled="busy">' . $t['save'] . '</button></div></form></details></aside><article>';
         if ($selected === null) {
             $html .= '<p>' . $t['empty'] . '</p>';
         } else {
             $html .= '<h2>' . $h($selected['name']) . '</h2><code data-selected-revision>' . $h($selected['id']) . '</code><p>' . $t[$selected['fresh'] ? 'fresh' : ($selected['restorable'] ? 'restorable' : 'stale')] . '</p><div class="comparison">';
             foreach (['before' => 'before','definition' => 'after'] as $key => $label) {
-                $html .= '<section><h3>' . $t[$label] . '</h3><pre data-diff="' . $key . '">' . $h(json_encode($selected[$key], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) . '</pre></section>';
+                $html .= '<section><h3>' . $t[$label] . '</h3><pre data-diff="' . $key . '">' . $h(json_encode($selected[$key], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) . '</pre></section>';
             }
             $html .= '</div><div class="actions">';
             foreach (['promote' => 'fresh','rollback' => 'restorable'] as $action => $enabled) {

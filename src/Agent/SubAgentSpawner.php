@@ -675,7 +675,7 @@ final class SubAgentSpawner implements ContractProducer
             // findings artifact without a single recorded call, and the parent re-delegated into
             // a storm (evidence/0014). Causality, not quality: the guard counts RECORDED calls
             // in the child's session — never the words in the answer, which can be fabricated.
-            $looked = $this->sessions->load($childId)->toolCalls > 0;
+            $looked = ($this->sessions->load($childId)->toolCalls ?? 0) > 0;
             $discrepancy = null;
             if (!$verdict['ok']) {
                 $discrepancy = $verdict['discrepancy'];
@@ -715,7 +715,7 @@ final class SubAgentSpawner implements ContractProducer
                 $report['report'] = $secondTry['answer'];
                 $answer = $secondTry['answer'];
                 $verdict = $this->artifactCheck->check($contract, $answer);
-                $looked = $this->sessions->load($childId)->toolCalls > 0;
+                $looked = ($this->sessions->load($childId)->toolCalls ?? 0) > 0;
                 $report['artifact_retried'] = true;
             }
 

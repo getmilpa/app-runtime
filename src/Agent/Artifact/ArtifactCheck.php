@@ -58,7 +58,7 @@ final class ArtifactCheck
      * words rather than a schema path, and it separates «you answered in prose» from «your fields
      * are wrong», because a child fixes those two differently.
      *
-     * @return array{ok: bool, payload?: array<string, mixed>, discrepancy?: string}
+     * @return array{ok: true, payload: array<string, mixed>}|array{ok: false, discrepancy: string}
      */
     public function check(ArtifactContract $contract, string $answer): array
     {

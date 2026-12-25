@@ -30,20 +30,24 @@ namespace Milpa\AppRuntime\Agent;
  */
 final readonly class MercureBroadcaster implements SurfaceBroadcaster
 {
+    /** @var \Closure(string, array<string, mixed>): void */
+    private \Closure $publish;
+
     /**
      * @param object $hub cualquier cosa con `publish(string $topic, array $data): void` —
      *                    `Milpa\Mercure\MercureService` lo cumple
      *
      * @throws \InvalidArgumentException si no lo cumple
      */
-    public function __construct(private object $hub)
+    public function __construct(object $hub)
     {
-        if (!method_exists($hub, 'publish')) {
+        if (!method_exists($hub::class, 'publish') || !is_callable([$hub, 'publish'])) {
             throw new \InvalidArgumentException(
                 'el hub no sabe publicar: se esperaba publish(string $topic, array $data) — '
                 . 'quizá falta `composer require milpa/mercure`',
             );
         }
+        $this->publish = $hub->publish(...);
     }
 
     /** Empuja el hecho ya traducido al hub, para quien esté mirando en vivo. */
@@ -51,6 +55,6 @@ final readonly class MercureBroadcaster implements SurfaceBroadcaster
     {
         // Se pasa TAL CUAL. El payload ya viene traducido, y un transporte que le agregue o le quite
         // campos contaría una historia distinta a la que cuenta el mismo hecho al ponerse al día.
-        $this->hub->publish($topic, $payload);
+        ($this->publish)($topic, $payload);
     }
 }

@@ -151,9 +151,20 @@ final class DiagnosticJudgeTest extends TestCase
         DiagnosticContract::record($events, 'late', self::criterion(), ObservedExecutor::unknown());
     }
 
+    public function testAnEmptyStreamHasNoDiagnosticDeclaration(): void
+    {
+        $this->expectException(\UnexpectedValueException::class);
+        $this->expectExceptionMessage('No diagnostic contract was declared.');
+        DiagnosticJudge::derive('s', [], self::ANSWER);
+    }
+
     public function testInvalidDeclarationsAndProvenanceAreNotSilentlyAbsent(): void
     {
-        $bad = [null, '{}', self::criterion() + ['answer' => true]];
+        $bad = [
+            null, '{}', self::criterion() + ['answer' => true],
+            ['fields' => ['required' => 1]] + self::criterion(),
+            ['equals' => ['same' => ['left', null]]] + self::criterion(),
+        ];
         foreach (['path' => '../outside', 'sha256' => 'bad', 'fields' => ['1bad' => 'left'], 'equals' => ['required' => ['left', 'right']]] as $key => $value) {
             $item = self::criterion();
             $item[$key] = $value;
