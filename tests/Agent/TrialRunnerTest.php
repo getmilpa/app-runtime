@@ -45,7 +45,7 @@ final class TrialRunnerTest extends TestCase
         $runner = new TrialRunner(bwrap: '/nonexistent/bwrap');
 
         self::assertFalse($runner->available());
-        self::assertFalse($runner->available(), 'the probe is memoised, and stays false');
+        self::assertFalse($runner->available(), 'it remains unavailable while the program is missing');
     }
 
     /**
@@ -213,7 +213,7 @@ PHP);
         $run = $runner->run($ws, 'verify', []);
 
         self::assertTrue($run->ok(), $run->stdout . $run->stderr);
-        foreach ([$run->output['path'], $run->output['child']['path']] as $path) {
+        foreach ([$run->output['path'] ?? null, $run->output['child']['path'] ?? null] as $path) {
             self::assertIsString($path);
             self::assertStringStartsWith($ws->copy . '/', $path);
             self::assertFileExists($path);

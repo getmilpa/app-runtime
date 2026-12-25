@@ -77,9 +77,11 @@ final class ATrialRunsInAnUnprivilegedContainerTest extends TestCase
         $runner = new TrialRunner(bwrap: $this->bwrap($root, 'none'));
 
         self::assertFalse($runner->available());
-        self::assertFalse($runner->available(), 'remembered');
-        self::assertCount(2, $this->calls($root), 'both shapes were asked once, then never again');
+        self::assertCount(2, $this->calls($root), 'both shapes were tried');
+        self::assertFalse($runner->available(), 'the next call must ask again');
+        self::assertCount(4, $this->calls($root));
         self::assertNull($runner->namespaces());
+        self::assertCount(6, $this->calls($root), 'a refusal cannot conceal a later recovery');
     }
 
     public function testAConfinedRequestUsesTheShapeTheTrialFound(): void
@@ -100,7 +102,7 @@ final class ATrialRunsInAnUnprivilegedContainerTest extends TestCase
      * B5 IS CONDITIONAL (greenhouse CH, t-0110 C8). `--proc /proc` gives the confined process a fresh procfs so it
      * cannot read the host's other processes' command lines — but a fresh procfs only mounts where the kernel
      * allows it. In a default Docker container `/proc` is masked and bubblewrap cannot mount one: forcing `--proc`
-     * fails the whole confinement and no trial boots. The runner probes once ({@see TrialRunner::procMountable()})
+     * fails the whole confinement and no trial boots. The runner probes ({@see TrialRunner::procMountable()})
      * and adds `--proc` only where it mounts; where it does not, the flag is skipped and the container's own pid
      * namespace already keeps the host's processes out of this `/proc`, so B5's end holds without the flag.
      */
@@ -121,10 +123,13 @@ final class ATrialRunsInAnUnprivilegedContainerTest extends TestCase
         $run = $runner->run(TrialWorkspace::materialize($masked, 'p2', $this->stub($masked)), 'anything', []);
 
         self::assertSame(0, $run->exit, $run->stderr);
-        self::assertFalse($runner->procMountable(), 'a fresh procfs does not mount here');
         $maskedArgv = $this->calls($masked);
         self::assertStringNotContainsString('--proc', end($maskedArgv), 'where a procfs cannot mount, the flag is skipped and the trial still boots');
         self::assertStringContainsString('--unshare-pid', end($maskedArgv), 'the pid namespace that hides the host stays');
+        self::assertFalse($runner->procMountable(), 'a fresh procfs does not mount here');
+        $retried = $this->calls($masked);
+        self::assertCount(\count($maskedArgv) + 1, $retried);
+        self::assertStringContainsString('--proc /proc', end($retried), 'a failed procfs probe is retried');
     }
 
     /**
@@ -149,7 +154,7 @@ final class ATrialRunsInAnUnprivilegedContainerTest extends TestCase
         $runner->run(TrialWorkspace::materialize($root, 'w1', $this->stub($root)), 'anything', []);
 
         $calls = $this->calls($root);
-        $argv = $calls === [] ? '' : end($calls);
+        $argv = end($calls);
         self::assertStringContainsString('--ro-bind /dev/null ' . $root . '/.milpa/secrets.json', $argv, 'the real envelope is masked');
         self::assertStringContainsString('--ro-bind /dev/null ' . $root . '/auth.json', $argv, 'composer credentials are masked');
         self::assertStringContainsString('--ro-bind /dev/null ' . $root . '/var/trials/wold/copy/.milpa/secrets.json', $argv, 'an old trial copy is masked');
@@ -172,7 +177,7 @@ final class ATrialRunsInAnUnprivilegedContainerTest extends TestCase
         $runner->run(TrialWorkspace::materialize($root, 'm1', $this->stub($root)), 'anything', []);
 
         $argv = $this->calls($root);
-        self::assertStringContainsString('--setenv ' . TrialRunner::INSIDE_TRIAL_ENV . ' 1', end($argv) ?: '', 'the trial carries the mark that stops an inner boot check from nesting a confinement');
+        self::assertStringContainsString('--setenv ' . TrialRunner::INSIDE_TRIAL_ENV . ' 1', end($argv), 'the trial carries the mark that stops an inner boot check from nesting a confinement');
     }
 
     /** A work trial carries the same mark: every trial already confines whatever runs inside it (evidence/1186). */
@@ -187,7 +192,7 @@ final class ATrialRunsInAnUnprivilegedContainerTest extends TestCase
         $runner->work($root, $this->stub($root), 'anything', [], ['var/data/x.json'], $scratch);
 
         $argv = $this->calls($root);
-        self::assertStringContainsString('--setenv ' . TrialRunner::INSIDE_TRIAL_ENV . ' 1', end($argv) ?: '', 'a work trial marks itself too');
+        self::assertStringContainsString('--setenv ' . TrialRunner::INSIDE_TRIAL_ENV . ' 1', end($argv), 'a work trial marks itself too');
     }
 
     /**
@@ -217,10 +222,15 @@ final class ATrialRunsInAnUnprivilegedContainerTest extends TestCase
         return $path;
     }
 
-    /** @return list<string> */
+    /** @return non-empty-list<string> */
     private function calls(string $root): array
     {
-        return array_values(array_filter(explode("\n", (string) @file_get_contents($root . '/bwrap-argv.txt'))));
+        $calls = array_values(array_filter(explode("\n", (string) @file_get_contents($root . '/bwrap-argv.txt'))));
+        if ($calls === []) {
+            self::fail('The launcher was never invoked.');
+        }
+
+        return $calls;
     }
 
     private function stub(string $root): string

@@ -56,20 +56,10 @@ final class TrialRunner
      */
     public const INSIDE_TRIAL_ENV = 'MILPA_TRIAL';
 
-    /**
-     * The namespace arguments that run here, probed once: false before the probe, null when none does.
-     *
-     * @var list<string>|false|null
-     */
-    private array|false|null $namespaces = false;
-
-    /** Whether a fresh procfs mounts here (B5), probed once with the confining shape: null before the probe. */
-    private ?bool $procMountable = null;
-
     /** The PHP a trial runs — found by {@see PhpBinary}, because under FrankenPHP `PHP_BINARY` is empty (0505). */
     private readonly string $php;
 
-    /** The shell the launcher runs in, looked for once: `bash` where there is one, for it names any descriptor. */
+    /** The launcher prefers bash for its ability to close a descriptor of any number. */
     private ?string $launcherShell = null;
 
     public function __construct(
@@ -81,7 +71,7 @@ final class TrialRunner
         $this->php = $php ?? PhpBinary::path();
     }
 
-    /** Is there an unprivileged user namespace here for bwrap to use? Probed once, then remembered. */
+    /** Is there an unprivileged user namespace here for bwrap to use? Only success can be reused. */
     public function available(): bool
     {
         return $this->namespaces() !== null;
@@ -90,11 +80,11 @@ final class TrialRunner
     /**
      * Is bubblewrap here at all? The difference between «install it» and «it is here, and is refused a namespace»
      * (greenhouse evidence/1186: the image carries it, and under Docker's own profile it cannot confine). The tool
-     * is looked for, never run: whether it CAN confine is {@see available()}'s to say, and is asked once.
+     * is looked for, never run. {@see available()} checks whether it can confine.
      */
     public function installed(): bool
     {
-        return $this->resolvable($this->bwrap);
+        return TrialProbeCache::installed($this->bwrap);
     }
 
     /**
@@ -196,24 +186,20 @@ final class TrialRunner
      */
     public function namespaces(): ?array
     {
-        if ($this->namespaces !== false) {
-            return $this->namespaces;
-        }
-        if (! $this->resolvable($this->bwrap)) {
-            return $this->namespaces = null;
-        }
-        foreach ([self::NAMESPACES, ['--unshare-user', ...self::NAMESPACES]] as $shape) {
-            $probe = ChildProcess::run([$this->bwrap, ...$shape, '--ro-bind', '/', '/', '--', $this->php, '-r', 'exit(0);']);
-            if ($probe !== null && $probe['exit'] === 0) {
-                return $this->namespaces = $shape;
+        return self::probes()->namespaces($this->bwrap, $this->php, function (): ?array {
+            foreach ([self::NAMESPACES, ['--unshare-user', ...self::NAMESPACES]] as $shape) {
+                $probe = ChildProcess::run([$this->bwrap, ...$shape, '--ro-bind', '/', '/', '--', $this->php, '-r', 'exit(0);']);
+                if ($probe !== null && $probe['exit'] === 0) {
+                    return $shape;
+                }
             }
-        }
 
-        return $this->namespaces = null;
+            return null;
+        });
     }
 
     /**
-     * Can a fresh procfs be mounted here, under the shape this runner confines with? Probed once, then remembered —
+     * Can a fresh procfs be mounted here, under the shape this runner confines with? Only a successful mount is reused —
      * like {@see namespaces()}, and with the same shape, so a confinement is not claimed with `/proc` private in one
      * place and imposed in another.
      *
@@ -228,30 +214,34 @@ final class TrialRunner
      */
     public function procMountable(): bool
     {
-        if ($this->procMountable !== null) {
-            return $this->procMountable;
-        }
         $namespaces = $this->namespaces();
         if ($namespaces === null) {
-            return $this->procMountable = false;
+            return false;
         }
-        $probe = ChildProcess::run([$this->bwrap, ...$namespaces, '--ro-bind', '/', '/', '--proc', '/proc', '--', $this->php, '-r', 'exit(0);']);
 
-        return $this->procMountable = ($probe !== null && $probe['exit'] === 0);
+        return self::probes()->procMountable($this->bwrap, $this->php, function () use ($namespaces): bool {
+            $probe = ChildProcess::run([$this->bwrap, ...$namespaces, '--ro-bind', '/', '/', '--proc', '/proc', '--', $this->php, '-r', 'exit(0);']);
+
+            return $probe !== null && $probe['exit'] === 0;
+        });
+    }
+
+    /** Only the runner's two exit-only probes can populate this process's cache. */
+    private static function probes(): TrialProbeCache
+    {
+        static $cache;
+
+        return $cache ??= new TrialProbeCache();
     }
 
     /**
-     * This runner with another ceiling of time per call — the same bubblewrap, the same PHP, and the namespaces it
-     * already probed. For a call the house makes on its own account and will not wait a whole minute for
-     * ({@see CapabilityExercise}): it is no session's authoring call, so nothing observes its inputs for one.
+     * This runner with another ceiling of time per call — the same bubblewrap and PHP. A successful
+     * probe is reusable while both programs and the process identity still match. A time-limited
+     * {@see CapabilityExercise} runs on the house's own account and has no session input observer.
      */
     public function within(int $seconds): self
     {
-        $runner = new self($this->bwrap, $seconds, $this->php);
-        $runner->namespaces = $this->namespaces();
-        $runner->procMountable = $this->procMountable();
-
-        return $runner;
+        return new self($this->bwrap, $seconds, $this->php);
     }
 
     /**
@@ -526,16 +516,6 @@ final class TrialRunner
         return null;
     }
 
-    private function resolvable(string $bin): bool
-    {
-        if (str_contains($bin, '/')) {
-            return is_file($bin) && is_executable($bin);
-        }
-        exec('command -v ' . ShellArgument::quote($bin) . ' 2>/dev/null', $_, $code);
-
-        return $code === 0;
-    }
-
     /**
      * The `--ro-bind /dev/null` arguments that mask every file the house keeps a secret in from a confined
      * process, so `--ro-bind / /` no longer lets a call read the real envelope or a copy a trial or boot
@@ -666,7 +646,7 @@ final class TrialRunner
      */
     private function fromNothing(): array
     {
-        $shell = $this->launcherShell ??= ($this->resolvable('bash') ? 'bash' : 'sh');
+        $shell = $this->launcherShell ??= (TrialProbeCache::installed('bash') ? 'bash' : 'sh');
 
         // `-p`: bash reads no start-up file, no shell options and no functions from the environment it is given.
         return [$shell, ...($shell === 'bash' ? ['-p'] : []), '-c', self::FROM_NOTHING, 'confine', $this->bwrap, ConfinedPhpExtensions::directives($this->php)];
