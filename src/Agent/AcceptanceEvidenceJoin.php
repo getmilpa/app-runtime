@@ -50,19 +50,22 @@ final class AcceptanceEvidenceJoin
             $base['scope']['members'] = $observation['memberPaths'];
         }
         try {
-            $events = $observation['events'] ?? null;
-            if (!is_array($events)) {
+            $rows = $observation['events'] ?? null;
+            if (!is_array($rows)) {
                 throw new RuntimeException('events_missing');
             }
             $seq = 0;
             $stream = null;
-            foreach ($events as $e) {
-                if (!is_int($e['seq'] ?? null) || $e['seq'] <= $seq || !is_string($e['streamId'] ?? null)
+            $events = [];
+            foreach ($rows as $e) {
+                if (!is_array($e) || !is_string($e['type'] ?? null) || !is_array($e['payload'] ?? null)
+                    || !is_int($e['seq'] ?? null) || $e['seq'] <= $seq || !is_string($e['streamId'] ?? null)
                     || ($stream !== null && $stream !== $e['streamId'])) {
                     throw new RuntimeException('invalid_stream');
                 }
                 $seq = $e['seq'];
                 $stream = $e['streamId'];
+                $events[] = $e;
             }
             $test = self::test($events, $observation, $scope);
             $review = self::review($events, $observation, $screen);

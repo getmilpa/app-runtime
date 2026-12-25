@@ -28,27 +28,31 @@ final class DiagnosticContract
             || !is_array($input['fields'] ?? null) || $input['fields'] === [] || !is_array($input['equals'] ?? null)) {
             throw new \InvalidArgumentException('A diagnostic requires path, sha256, fields and equals maps.');
         }
-        $key = static fn ($value): bool => is_string($value) && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $value) === 1;
+        $key = static fn (string $value): bool => preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $value) === 1;
+        $fields = [];
         foreach ($input['fields'] as $name => $field) {
-            if (!$key($name) || !$key($field)) {
+            if (!is_string($name) || !$key($name) || !is_string($field) || !$key($field)) {
                 throw new \InvalidArgumentException('Diagnostic fields map output names to top-level document keys.');
             }
+            $fields[$name] = $field;
         }
+        $equals = [];
         foreach ($input['equals'] as $name => $pair) {
-            if (!$key($name) || array_key_exists($name, $input['fields']) || !is_array($pair)
-                || array_keys($pair) !== [0, 1] || !$key($pair[0]) || !$key($pair[1])) {
+            if (!is_string($name) || !$key($name) || array_key_exists($name, $fields) || !is_array($pair)
+                || array_keys($pair) !== [0, 1] || !is_string($pair[0]) || !$key($pair[0]) || !is_string($pair[1]) || !$key($pair[1])) {
                 throw new \InvalidArgumentException('Diagnostic equals maps distinct output names to two document keys.');
             }
+            $equals[$name] = [$pair[0], $pair[1]];
         }
         if (array_key_exists('output', $input)
-            && ($input['output'] !== 'json_schema' || count($input['fields']) + count($input['equals']) > 64
-                || array_filter([...array_keys($input['fields']), ...array_keys($input['equals'])], static fn ($v): bool => strlen($v) > 64) !== [])) {
+            && ($input['output'] !== 'json_schema' || count($fields) + count($equals) > 64
+                || array_filter([...array_keys($fields), ...array_keys($equals)], static fn ($v): bool => strlen($v) > 64) !== [])) {
             throw new \InvalidArgumentException('Diagnostic output must be json_schema with at most 64 named scalar fields (64 characters each).');
         }
-        ksort($input['fields']);
-        ksort($input['equals']);
-        return ['path' => $input['path'], 'sha256' => $input['sha256'], 'fields' => $input['fields'], 'equals' => $input['equals']]
-            + (array_key_exists('output', $input) ? ['output' => $input['output']] : []);
+        ksort($fields);
+        ksort($equals);
+        return ['path' => $input['path'], 'sha256' => $input['sha256'], 'fields' => $fields, 'equals' => $equals]
+            + (array_key_exists('output', $input) ? ['output' => 'json_schema'] : []);
     }
 
     /** Derive shape solely from the declared projection, without reading source or expected values.

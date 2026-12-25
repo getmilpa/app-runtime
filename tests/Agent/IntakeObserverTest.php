@@ -18,6 +18,7 @@ use Milpa\Agent\SessionObservation;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\IntakeObserver;
 use Milpa\EventStore\InMemoryEventStore;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -154,6 +155,31 @@ final class IntakeObserverTest extends TestCase
 
         self::assertNotNull($payload);
         self::assertStringNotContainsString('canary-intake-7f3a9c2e1b8d', (string) json_encode($payload), 'the secret must not survive in the recorded return');
+    }
+
+    /** @return iterable<string, array{mixed}> */
+    public static function invalidWindowMessages(): iterable
+    {
+        yield 'unknown class' => [['role' => 'user', 'content' => 'continue', 'class' => 'unknown']];
+        yield 'missing content' => [['role' => 'user', 'class' => 'turn']];
+        yield 'invalid class type' => [['role' => 'user', 'content' => 'continue', 'class' => []]];
+    }
+
+    #[DataProvider('invalidWindowMessages')]
+    public function testAnUnknownClassificationKeepsTheWireRecordWithoutAPartialWindow(mixed $invalid): void
+    {
+        $events = new InMemoryEventStore();
+        $store = new SessionStore($events);
+        $store->start('s1', 'continue the work');
+        $message = ['role' => 'user', 'content' => 'continue'];
+        $window = [$message + ['class' => 'turn'], $invalid];
+
+        (new IntakeObserver($store, 's1', $window))->observe('https://model.example', ['messages' => [$message]]);
+
+        $calls = array_values(array_filter($store->stream('s1'), static fn ($event): bool => $event->type === 'session.model_called'));
+        self::assertCount(1, $calls);
+        self::assertSame([$message], $calls[0]->payload['messages']);
+        self::assertArrayNotHasKey('window', $calls[0]->payload);
     }
 
     public function testTheDeclaredWindowReachesTheStreamWithoutEnteringTheProviderPayload(): void

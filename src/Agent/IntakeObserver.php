@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Agent\ModelCallIntake;
 use Milpa\Agent\SessionStore;
+use Milpa\Agent\WindowMessageClass;
 use Milpa\AiGateway\ChannelObserver;
 use Milpa\AiGateway\ReasoningObserver;
 use Milpa\AiGateway\ReturnObserver;
@@ -39,15 +40,40 @@ use Milpa\AiGateway\ReturnObserver;
  */
 final class IntakeObserver implements ChannelObserver, ReasoningObserver, ReturnObserver
 {
+    /** @var list<array{role: string, content: string, class: value-of<WindowMessageClass>}>|null */
+    private readonly ?array $window;
+
     /** @param list<array{role: string, content: string, class: string}>|null $window */
     public function __construct(
         private readonly SessionStore $sessions,
         private readonly string $session,
-        private readonly ?array $window = null,
+        ?array $window = null,
         // The house root whose secret values are taken out of what the model's return and reasoning record on the
         // stream — the same exact-value set a tool result goes through (greenhouse decisions/0608, 0589).
         private readonly ?string $root = null,
     ) {
+        $this->window = $window === null ? null : self::classifiedWindow($window);
+    }
+
+    /**
+     * Keep the wire record even if the declared window is incomplete or uses an unknown class.
+     *
+     * @param array<mixed> $window
+     *
+     * @return list<array{role: string, content: string, class: value-of<WindowMessageClass>}>|null
+     */
+    private static function classifiedWindow(array $window): ?array
+    {
+        $classified = [];
+        foreach ($window as $message) {
+            if (!\is_array($message) || !\is_string($message['role'] ?? null) || !\is_string($message['content'] ?? null)
+                || !\is_string($message['class'] ?? null) || ($class = WindowMessageClass::tryFrom($message['class'])) === null) {
+                return null;
+            }
+            $classified[] = ['role' => $message['role'], 'content' => $message['content'], 'class' => $class->value];
+        }
+
+        return $classified;
     }
 
     /** Graba lo que viajó como un hecho de la sesión, junto a lo que el agente hizo con ello. */
