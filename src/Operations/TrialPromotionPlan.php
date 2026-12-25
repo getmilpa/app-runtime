@@ -131,6 +131,13 @@ final readonly class TrialPromotionPlan
         if (array_filter($paths, static fn (string $rel): bool => SecretFiles::names($book, $rel)) !== []) {
             return ['ok' => false, 'error' => 'a trial never carries the book of standing grants — a person gives one with standing:grant, and the house writes the rest itself; nothing was promoted'];
         }
+        // NOR ANYTHING GIT KEEPS FOR ITSELF ({@see SecretFiles::isInsideRepository()}): a promoted `.git/commondir` that
+        // pointed at a planted configuration ran its command, unconfined, on the next git of whoever keeps the house.
+        $repository = array_values(array_filter($paths, SecretFiles::isInsideRepository(...)));
+        if ($repository !== []) {
+            return ['ok' => false, 'error' => 'a trial never carries what git keeps for itself — ' . implode(', ', array_map(static fn (string $rel): string => "«{$rel}»", $repository))
+                . '; git runs commands those files name, so only git writes them, in the house. Rehearse the change without them; nothing was promoted'];
+        }
         // NOR ANYTHING NO COPY CARRIES (greenhouse decisions/0625 §4): the house's secret files, its bearer stores and
         // its books of who may do what. No copy carries them, so a trial that has one CREATED it — and promoting it
         // would write a rehearsal's enrollment ledger, token store or declaration ledger over the house's own.

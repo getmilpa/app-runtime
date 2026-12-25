@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\AppRuntime\Config\SecretFiles;
 use Milpa\Command\CommandProvider;
 use Milpa\Command\Effect\Externality;
 use Milpa\Command\Effect\Reversibility;
@@ -59,7 +60,7 @@ final class HouseWork
     /** Where state never lives: code, configuration, dependencies, the record of decisions, authority, the house's own records. */
     private const NEVER_UNDER = [
         'src', 'config', 'vendor', '.milpa', 'storage/identity', 'storage/proposals', 'var/trials', 'var/work', 'var/passkey',
-        'public', 'bin', 'tests', 'resources', '.git', 'node_modules',
+        'public', 'bin', 'tests', 'resources', 'node_modules',
     ];
 
     /** Files that are not state wherever a declaration finds them. */
@@ -198,6 +199,10 @@ final class HouseWork
             if ($segment === '' || $segment === '.' || $segment === '..') {
                 return 'a state is a path relative to the house, with no traversal';
             }
+        }
+        // At any depth and in any case, by the rule a promotion asks: a package kept in the house may be a repository.
+        if (SecretFiles::isInsideRepository($path)) {
+            return 'nothing under .git/ is state';
         }
         foreach (self::NEVER_UNDER as $place) {
             if ($path === $place || str_starts_with($path, $place . '/')) {

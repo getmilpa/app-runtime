@@ -703,6 +703,9 @@ final class TrialRunner
             '--setenv', 'TMPDIR', $tmp,
             '--setenv', 'LANG', 'C.UTF-8',
             '--setenv', 'LC_ALL', 'C.UTF-8',
+            // `git status` rewrites the index only to be faster next time. In a trial that is a change nobody made, and a
+            // promotion refuses it ({@see \Milpa\AppRuntime\Config\SecretFiles::isInsideRepository()}).
+            '--setenv', 'GIT_OPTIONAL_LOCKS', '0',
             '--setenv', self::INSIDE_TRIAL_ENV, '1',
         ];
     }

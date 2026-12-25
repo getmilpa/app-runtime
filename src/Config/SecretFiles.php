@@ -80,6 +80,19 @@ final class SecretFiles
         return preg_match('~\A(?:.*/)?\.git/(?:worktrees/[^/]+/|modules/(?:(?!refs/|logs/)[^/]+/)+)?config(?:\.worktree)?\z~is', $path) === 1;
     }
 
+    /**
+     * Whether a path is, or is inside, what git keeps for itself: a `.git`, at any depth, in any case.
+     *
+     * Not a secret — a copy carries it, and git answers there. It is what no promotion carries into the house and no
+     * confined call names as its state: git runs commands its own files name (a hook, `core.fsmonitor`, a `commondir`
+     * that points at another configuration), as whoever next runs git there and outside every confinement. A name that
+     * only begins like it, such as `.gitignore` or `.github`, is an ordinary file.
+     */
+    public static function isInsideRepository(string $relative): bool
+    {
+        return \in_array('.git', explode('/', strtolower(str_replace('\\', '/', $relative))), true);
+    }
+
     /** Match complete house-relative path segments even on a case-insensitive filesystem. */
     public static function isAdminWire(string $relative): bool
     {
