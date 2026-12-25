@@ -231,7 +231,7 @@ final class WorkInTheDomainSaysWhereItsStateLivesTest extends TestCase
             '.milpa/decisions/x.md', 'storage/identity/enrollments.json', 'storage/identity/applied-trials.json', 'storage/identity',
             'var/agent-sessions.jsonl', 'var/trials/w1/copy/x.json', 'var/trials', 'var/work/a/pre/x', 'var/passkey/credentials.json',
             'var', 'storage', 'public/index.php', 'bin/coa', 'tests/x.json', 'composer.json', 'composer.lock', '.env', '.env.local', 'milpa.lock',
-            'storage/plugins.json', 'resources/x.json', '.git/config', 'node_modules/x/data.json', 'var/datos\\x.json',
+            'storage/plugins.json', 'resources/x.json', '.git/config', '.GIT/x.json', 'packages/x/.git', 'storage/datos/.git/commondir', 'node_modules/x/data.json', 'var/datos\\x.json',
             'var/hook.php', 'var/data/Clase.PHP', '.', '', '/etc/passwd', '../outside.json', 'var/../config/app.php', 'var//x.json', "var/x\0.json",
         ] as $path) {
             yield ($path === '' ? '(empty)' : $path) => [$path];
@@ -246,6 +246,7 @@ final class WorkInTheDomainSaysWhereItsStateLivesTest extends TestCase
         self::assertNull(HouseWork::notAPlaceForState($this->root, 'var/herramientas.json'));
         self::assertNull(HouseWork::notAPlaceForState($this->root, 'var/data'), 'a directory of its own');
         self::assertNull(HouseWork::notAPlaceForState($this->root, 'storage/datos/app.db'));
+        self::assertNull(HouseWork::notAPlaceForState($this->root, 'storage/.github/app.db'), 'a name that only begins like .git');
     }
 
     public function testADirectoryTooLargeForThePreImageAsksAPersonToo(): void

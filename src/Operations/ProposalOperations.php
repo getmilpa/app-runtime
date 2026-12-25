@@ -53,7 +53,7 @@ final readonly class ProposalOperations implements CommandProvider
         return [
             new Operation(
                 name: 'proposal:raise',
-                description: 'Record a structured architectural or ergonomic proposal in the house\'s append-only inbox (storage/proposals/proposals.jsonl). Grants zero authority, never alters code/config/gates, and never bypasses a refusal. Secrets are redacted before storage.',
+                description: 'Record a structured architectural or ergonomic proposal in the house\'s append-only inbox (storage/proposals/proposals.jsonl). Grants zero authority, never alters code/config/gates, and never bypasses a refusal. One a person already resolved is refused with proposal_already_resolved and its reason; raising it again does not reopen it. Secrets are redacted before storage.',
                 handler: fn (array $input, ?InvocationContext $context = null): array => $this->raise($input, $context),
                 inputSchema: [
                     'type' => 'object',
@@ -88,6 +88,7 @@ final readonly class ProposalOperations implements CommandProvider
                     'properties' => [
                         'ok' => ['type' => 'boolean'],
                         'duplicate' => ['type' => 'boolean'],
+                        'status' => ['type' => 'string', 'enum' => ProposalStore::RESOLUTION_STATUSES],
                         'proposal' => ['type' => 'object'],
                         'code' => ['type' => 'string'],
                         'error' => ['type' => 'string'],
@@ -136,6 +137,7 @@ final readonly class ProposalOperations implements CommandProvider
                     'properties' => [
                         'ok' => ['type' => 'boolean'],
                         'counts' => ['type' => 'object'],
+                        'quoted' => ['type' => 'object'],
                         'proposals' => ['type' => 'array', 'items' => ['type' => 'object']],
                     ],
                     'required' => ['ok', 'counts', 'proposals'],

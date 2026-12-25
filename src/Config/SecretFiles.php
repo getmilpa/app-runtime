@@ -61,7 +61,36 @@ final class SecretFiles
      */
     public static function withheldFromCopy(string $relative): bool
     {
-        return self::isAdminWire($relative) || CoreSecretFiles::withheldFromCopy($relative, self::EXTRA_PROTECTED);
+        return self::isAdminWire($relative) || self::isRepositoryConfig($relative)
+            || CoreSecretFiles::withheldFromCopy($relative, self::EXTRA_PROTECTED);
+    }
+
+    /**
+     * Whether a path names the configuration of a git repository: its own, a linked worktree's or a submodule's.
+     *
+     * Git keeps the address of a remote there, and an address can hold a token. It is left OUT of a copy and not only
+     * masked in it: a mask stays on a path, and a trial may rename the directory around it and read the file on its
+     * next call. A repository without the file still answers, with git's defaults. A branch that happens to be called
+     * `config` is a reference, not this.
+     */
+    public static function isRepositoryConfig(string $relative): bool
+    {
+        $path = implode('/', array_diff(explode('/', str_replace('\\', '/', $relative)), ['', '.']));
+
+        return preg_match('~\A(?:.*/)?\.git/(?:worktrees/[^/]+/|modules/(?:(?!refs/|logs/)[^/]+/)+)?config(?:\.worktree)?\z~is', $path) === 1;
+    }
+
+    /**
+     * Whether a path is, or is inside, what git keeps for itself: a `.git`, at any depth, in any case.
+     *
+     * Not a secret — a copy carries it, and git answers there. It is what no promotion carries into the house and no
+     * confined call names as its state: git runs commands its own files name (a hook, `core.fsmonitor`, a `commondir`
+     * that points at another configuration), as whoever next runs git there and outside every confinement. A name that
+     * only begins like it, such as `.gitignore` or `.github`, is an ordinary file.
+     */
+    public static function isInsideRepository(string $relative): bool
+    {
+        return \in_array('.git', explode('/', strtolower(str_replace('\\', '/', $relative))), true);
     }
 
     /** Match complete house-relative path segments even on a case-insensitive filesystem. */
