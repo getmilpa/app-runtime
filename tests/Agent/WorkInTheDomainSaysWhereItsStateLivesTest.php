@@ -179,6 +179,29 @@ final class WorkInTheDomainSaysWhereItsStateLivesTest extends TestCase
         self::assertSame(1, $asked, 'once');
     }
 
+    public function testAFailedPluginLookupDoesNotCacheAnEmptyCatalogue(): void
+    {
+        $attempts = 0;
+        $work = new HouseWork($this->root, static function () use (&$attempts): array {
+            if (++$attempts === 1) {
+                throw new \RuntimeException('unavailable');
+            }
+
+            return [new PlainPlugin()];
+        }, null, new TrialRunner(bwrap: $this->bwrap));
+
+        $operation = self::operation('herramientas.agregar');
+        try {
+            $work->planFor($operation);
+            self::fail('The initial lookup should have failed.');
+        } catch (\RuntimeException $error) {
+            self::assertSame('unavailable', $error->getMessage());
+        }
+
+        self::assertSame(['var/herramientas.json'], $work->planFor($operation)?->state);
+        self::assertSame(2, $attempts);
+    }
+
     public function testADatabaseThatSharesItsDirectoryWithTheHouseCannotBeConfinedAndAsksAPerson(): void
     {
         $plan = $this->work(storage: ['driver' => 'sqlite', 'path' => $this->root . '/var/app.db'])->planFor(self::operation('herramientas.agregar'));

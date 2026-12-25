@@ -240,7 +240,7 @@ final class LaunchGrants
      * Compared by canonical digest, the ONE recipe ({@see ConsentBridge::digest()}), so key order
      * cannot make one decision look like two.
      *
-     * @param array<string, string> $arguments
+     * @param array<string, scalar> $arguments
      */
     private function alreadySeeded(Session $session, string $operation, array $arguments): bool
     {

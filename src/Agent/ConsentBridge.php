@@ -717,8 +717,8 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
         // (greenhouse decisions/0615, «Lo que la revisión encontró», 1): the door calls for its caller as it is on its
         // own. Rebuilt from the scopes alone, the word lent for one call authorized every step that asked for it.
         return $this->authority !== null
-            ? \Milpa\AppRuntime\Standing\HouseStandingJudge::withoutLent($this->authority)->scopes
-            : PresentedToken::scopes($this->identity, ToolContext::cli()->scopes);
+            ? array_values(\Milpa\AppRuntime\Standing\HouseStandingJudge::withoutLent($this->authority)->scopes)
+            : PresentedToken::scopes($this->identity, array_values(ToolContext::cli()->scopes));
     }
 
     /**

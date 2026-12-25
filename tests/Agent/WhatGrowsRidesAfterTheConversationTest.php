@@ -132,6 +132,20 @@ final class WhatGrowsRidesAfterTheConversationTest extends TestCase
         self::assertSame('Base. [skills for 2]' . self::SECTION, ($old->system)('Base.', [self::tool('a'), self::tool('b')]));
     }
 
+    public function testTheSkillReceivesTheOfferedToolsAsAnOrderedListAfterFiltering(): void
+    {
+        $gateway = self::gateway(after: true);
+        $tools = [self::tool('a'), self::tool('b')];
+        $skill = static function (string $base, array $offered) use ($tools): string {
+            self::assertSame($tools, $offered);
+
+            return $base;
+        };
+        RecordedResultProjection::attach($gateway, $skill, null);
+
+        self::assertSame('Base.', ($gateway->system)('Base.', [2 => $tools[0], 5 => $tools[1]]));
+    }
+
     public function testWithNothingRecordedNothingRides(): void
     {
         $gateway = self::gateway(after: true);

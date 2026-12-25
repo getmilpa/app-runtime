@@ -359,7 +359,10 @@ final readonly class CapabilityAdmissions
         foreach ($this->verbsUnder($capability, $scope) as $verb) {
             $operation = $verb->operation;
             $notAdmissible ??= $verb->notAdmissible();
-            $whole = $whole && $this->lacks($seat, $verb) === null;
+            // A permit suspends a standing admission without changing its contract.
+            $why = $this->lacks($seat, $verb)?->why;
+            $standing = $why === null || $why === MissingAdmission::IN_WORKS ? 'admitted' : $why;
+            $whole = $whole && $standing === 'admitted';
             $opens[] = [
                 'verb' => $operation->name,
                 'tool' => $verb->tool(),
@@ -373,8 +376,7 @@ final readonly class CapabilityAdmissions
                 'state' => $verb->state(),
                 'runs' => $this->built->runs($verb),
                 'digest' => $verb->digest(),
-                // The contract's standing, whatever the works: what changed stays in view while it is suspended.
-                'standing' => $this->lacks($seat, $verb)->why ?? 'admitted',
+                'standing' => $standing,
                 'not_admissible' => $verb->notAdmissible(),
             ];
         }
