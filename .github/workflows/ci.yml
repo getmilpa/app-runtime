@@ -10,7 +10,10 @@ on:
     types: [ opened, synchronize, reopened, edited ]
 
 permissions:
+  actions: read
+  checks: read
   contents: read
+  issues: read
   pull-requests: read
 
 jobs:
@@ -23,6 +26,8 @@ jobs:
         php: ['8.3', '8.4']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
 
       - name: Setup PHP
         uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
@@ -36,13 +41,24 @@ jobs:
       - name: Message gate (a commit speaks for its author alone)
         uses: getmilpa/devtools/.github/actions/message-gate@69f5781f9286b7a98b54d4bc7554c4763375bf56 # main
 
+      - name: CI fast path
+        id: path
+        uses: getmilpa/devtools/.github/actions/ci-fast-path@763c9f248b2a8b83a28168f2acaed3b3ede3a3bb # main
+        with:
+          proof-steps: |
+            PHPStan
+            PHPUnit (parallel) + coverage floor
+            DocBlock coverage gate
+
       - name: Validate composer.json
         run: composer validate --strict
 
       - name: Install dependencies
+        if: steps.path.outputs.full != 'false' || github.event_name == 'push'
         run: composer install --prefer-dist --no-interaction --no-progress
 
       - name: Prepare required trial confinement
+        if: steps.path.outputs.full != 'false'
         run: |
           sudo apt-get update -qq
           sudo apt-get install --yes bubblewrap
@@ -53,10 +69,12 @@ jobs:
           php -r 'require "vendor/autoload.php"; if (!(new Milpa\AppRuntime\Agent\TrialRunner())->available()) { fwrite(STDERR, "Required trial confinement is unavailable\n"); exit(1); }'
 
       - name: License gate (runtime deps must be MIT / BSD / Apache-2.0 / ISC)
+        if: steps.path.outputs.full != 'false'
         run: |
           composer licenses --no-dev --format=json | php -r '$d=json_decode(stream_get_contents(STDIN),true)?:[];$allow="~^(MIT|BSD-[0-9].*|Apache-2\\.0|ISC)$~";$bad=[];foreach(($d["dependencies"]??[]) as $n=>$i){$ls=(array)($i["license"]??[]);if($ls===[]){$bad[]="$n: (none declared)";continue;}$ok=false;foreach($ls as $l){if(preg_match($allow,(string)$l)){$ok=true;break;}}if(!$ok)$bad[]="$n: ".implode(" OR ",$ls);}if($bad){fwrite(STDERR,"Disallowed dependency licenses (only MIT/BSD/Apache-2.0/ISC allowed):\n- ".implode("\n- ",$bad)."\n");exit(1);}echo "license gate ok: ".count($d["dependencies"]??[])." runtime deps, each offered under MIT/BSD/Apache-2.0/ISC\n";'
 
       - name: PHP syntax
+        if: steps.path.outputs.full != 'false'
         shell: bash
         run: |
           set -euo pipefail
@@ -82,6 +100,7 @@ jobs:
 
       # A main push starts cold. PRs may reuse only the snapshot for their exact base and toolchain.
       - name: Identify the code style cache
+        if: steps.path.outputs.full != 'false' || github.event_name == 'push'
         id: style_key
         shell: bash
         env:
@@ -96,7 +115,7 @@ jobs:
           echo "key=php-cs-fixer-v1-$GITHUB_REPOSITORY-$RUNNER_OS-$RUNNER_ARCH-$version-$rules-$lock-$BASE_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Restore the code style cache from main
-        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        if: github.event_name == 'pull_request' && github.base_ref == 'main' && steps.path.outputs.full != 'false'
         id: style_restore
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -104,6 +123,7 @@ jobs:
           key: ${{ steps.style_key.outputs.key }}
 
       - name: Code style (family standard, php-cs-fixer dry-run)
+        if: steps.path.outputs.full != 'false' || github.event_name == 'push'
         shell: bash
         env:
           PHP_CS_FIXER_IGNORE_ENV: 1
@@ -117,9 +137,11 @@ jobs:
           vendor/bin/php-cs-fixer fix --dry-run --diff --config=.php-cs-fixer.dist.php --cache-file="$cache"
 
       - name: PHPStan
+        if: steps.path.outputs.full != 'false'
         run: vendor/bin/phpstan analyse src --no-progress
 
       - name: PHPUnit (parallel) + coverage floor
+        if: steps.path.outputs.full != 'false'
         run: |
           vendor/bin/paratest --processes=4 --testsuite AppRuntime --coverage-clover=build/clover.xml
           # 95, no 96: tres superficies sólo se prueban con una app arrancada y viven excluidas
@@ -127,6 +149,7 @@ jobs:
           php tools/coverage-floor.php build/clover.xml 95
 
       - name: DocBlock coverage gate
+        if: steps.path.outputs.full != 'false'
         run: php tools/validate-docblocks.php
 
       - name: Attribution gate
