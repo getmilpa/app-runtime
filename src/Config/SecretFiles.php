@@ -122,6 +122,21 @@ final class SecretFiles
     }
 
     /**
+     * The identities of the stores and secrets no copy may carry under another name (greenhouse decisions/0618).
+     *
+     * @return array<string, true> `device:inode` of each one that exists now
+     */
+    public static function withheldInodes(string $root): array
+    {
+        $identities = [];
+        foreach (CoreSecretFiles::secretInodes($root, self::EXTRA_PROTECTED) as [$device, $inode]) {
+            $identities[$device . ':' . $inode] = true;
+        }
+
+        return $identities;
+    }
+
+    /**
      * The paths, relative to a house root, of every file under it that holds a secret and exists now.
      *
      * @return list<string>
