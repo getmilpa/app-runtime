@@ -137,4 +137,25 @@ final class AgentDialogueTest extends TestCase
         self::assertSame('✗ retry', $history->turns()[0]['texto']);
         self::assertSame(['draft' => 'Retoma al sub-agente sub con agent_resume.'], $dialogue->submit(null, 'a', false, ['question' => 'child']));
     }
+
+    public function testFailedAnswersAndTighteningLeaveThePendingDecisionInViewWithoutResuming(): void
+    {
+        $session = new Session('s', 'save', question: new PendingQuestion('perm:save', 'Save?', ['yes', 'no']));
+        $history = new AgentConversation();
+        $dialogue = new AgentDialogue(
+            $history,
+            static fn (): Session => $session,
+            static fn (): array => ['ok' => false, 'error' => 'expired'],
+            null,
+            null,
+            static fn (): never => self::fail('A failed structured counter must not be retried as free text.'),
+            static fn (): array => ['ok' => false, 'error' => 'invalid envelope'],
+        );
+        $claim = ['question' => 'perm:save'];
+        self::assertSame([], $dialogue->submit($session, 'yes', false, $claim));
+        self::assertSame([], $dialogue->submit($session, 'authority=read', true, $claim));
+        self::assertSame(['✗ expired', '✗ invalid envelope'], array_column($history->turns(), 'texto'));
+        self::assertSame(['sistema', 'sistema'], array_column($history->turns(), 'voz'));
+        self::assertSame(['yes', 'no'], $dialogue->options());
+    }
 }

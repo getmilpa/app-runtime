@@ -20,6 +20,7 @@ use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\SessionToolReceipts;
 use Milpa\Command\Operation;
 use Milpa\EventStore\Event;
+use Milpa\EventStore\EventStoreInterface;
 use Milpa\EventStore\InMemoryEventStore;
 use PHPUnit\Framework\TestCase;
 
@@ -101,6 +102,28 @@ final class SessionToolReceiptsTest extends TestCase
         self::assertSame('approved-digest', $promotions[0]['diff_digest']);
         self::assertSame(['a', 'b'], $promotions[0]['paths']);
         self::assertCount(6, $this->events(SessionEvent::ToolCalled));
+    }
+
+    public function testAFailedWriteLeavesTheAttemptAvailableForOneSuccessfulRetry(): void
+    {
+        $session = $this->sessions->load('s');
+        self::assertNotNull($session);
+        $events = $this->createMock(EventStoreInterface::class);
+        $events->method('nextSeq')->willReturn(2);
+        $attempts = [];
+        $events->expects(self::exactly(2))->method('append')->willReturnCallback(static function (Event $event) use (&$attempts): void {
+            $attempts[] = $event->payload['result'];
+            if (\count($attempts) === 1) {
+                throw new \RuntimeException('Ledger temporarily unavailable.');
+            }
+        });
+        $receipts = new SessionToolReceipts(new SessionStore($events), $session);
+        $id = $receipts->beginCallReceipt('read', []);
+        $receipts->recordUnrecordedFailure($id, 'original refusal');
+        $receipts->recordUnrecordedFailure($id, 'retry');
+        $receipts->recordUnrecordedFailure($id, 'duplicate');
+        $receipts->finishCallReceipt($id);
+        self::assertSame(['original refusal', 'retry'], $attempts);
     }
 
     /** @return list<array<string, mixed>> */

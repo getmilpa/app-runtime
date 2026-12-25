@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Agent;
 
+use Milpa\Agent\PendingQuestion;
 use Milpa\Agent\SessionPolicy;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\AffirmativeAnswer;
@@ -90,6 +91,21 @@ final class SessionGateQuestionsTest extends TestCase
         } finally {
             unlink($root . '/auth.json');
             rmdir($root);
+        }
+    }
+
+    public function testAPauseKeepsAPlainExplanationAndOmitsAMissingOne(): void
+    {
+        foreach ([null, 'needs a person'] as $reason) {
+            $store = new SessionStore(new InMemoryEventStore());
+            $store->start('s', 'Continue.');
+            $session = $store->load('s');
+            self::assertNotNull($session);
+            $questions = new SessionGateQuestions($store, $session, new SessionPolicy());
+            $pending = new PendingQuestion('question', 'Proceed?', why: $reason);
+            $line = $questions->pause($pending);
+            self::assertSame($reason === null ? 'Proceed?' : "Proceed?\n  con: needs a person", $line);
+            self::assertEquals($pending, $store->load('s')?->question);
         }
     }
 }

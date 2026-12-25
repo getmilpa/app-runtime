@@ -121,4 +121,34 @@ final class AgentScreenLayoutTest extends TestCase
         self::assertTrue($latest[0]->props['scrollToBottom']);
         self::assertSame(4, $latest[0]->props['height']);
     }
+
+    public function testThePreviewFallsThroughDisjointColumnsAndSurvivesTheReadySignal(): void
+    {
+        $activity = new AgentActivity();
+        $activity->observe(['kind' => 'activity', 'activity' => [
+            'state' => 'tool',
+            'result' => '{"other":[{"a":1},{"b":2}],"rows":[{"name":"Blog"}]}',
+        ]]);
+        $activity->observe(['kind' => 'activity', 'activity' => ['state' => 'ready']]);
+        $nodes = $activity->nodes(null);
+        self::assertSame([['name' => 'Blog']], $nodes[0]->props['rows']);
+        self::assertSame('ordenando la respuesta…', $nodes[2]->props['left']);
+    }
+
+    public function testPagingKeepsOneRowForContextAndClampsToNewHistory(): void
+    {
+        $transcript = new AgentTranscript(new AgentScreenLayout(50, 20));
+        $turns = [['quien' => 'agente', 'voz' => 'sistema', 'texto' => "one\ntwo\nthree\nfour\nfive\nsix"]];
+        $page = $transcript->nodes($turns, [], 3);
+        self::assertTrue($transcript->scroll('pageup'));
+        $previous = $transcript->nodes($turns, [], 3);
+        self::assertSame($page[1]->id, $previous[3]->id);
+        self::assertTrue($transcript->scroll('pagedown'));
+        self::assertSame(array_column($page, 'id'), array_column($transcript->nodes($turns, [], 3), 'id'));
+        self::assertFalse($transcript->scroll('pagedown'));
+        self::assertTrue($transcript->scroll('pageup'));
+        $short = $transcript->nodes([['quien' => 'agente', 'voz' => 'other', 'texto' => 'status']], [], 3);
+        self::assertSame('  status', $short[0]->props['text']);
+        self::assertFalse($transcript->scroll('up'));
+    }
 }

@@ -77,4 +77,22 @@ final class AgentQuestionViewTest extends TestCase
         self::assertStringContainsString('sí, pero', $view->instructions([], 0, 'diff:abcdef', false));
         self::assertStringContainsString('▸ deny', $view->instructions(['allow', 'deny'], 1, null, false));
     }
+
+    public function testOlderQuestionsAndUnfamiliarFileStatesRemainLegible(): void
+    {
+        $view = new AgentQuestionView(80);
+        self::assertSame('sin argumentos', AgentQuestionView::summary(null));
+        self::assertSame('plain reason', AgentQuestionView::summary('plain reason'));
+        $why = json_encode([
+            'cambios' => ['old.php' => 'deleted', 'moved.php' => 'renamed'],
+            'lands' => [
+                ['path' => 'old.php', 'status' => 'deleted'],
+                ['path' => 'moved.php', 'status' => "new\nstatus"],
+            ],
+        ], JSON_THROW_ON_ERROR);
+        self::assertSame('cambia: old.php (borrado), moved.php (renamed)', AgentQuestionView::summary($why));
+        $lines = $view->lands($why);
+        self::assertSame('▸ old.php (deleted)', $lines[1]);
+        self::assertSame('▸ moved.php (new␊status)', $lines[2]);
+    }
 }

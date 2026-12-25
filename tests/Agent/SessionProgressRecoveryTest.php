@@ -23,6 +23,7 @@ use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\ProfileComposition;
 use Milpa\Command\Operation;
 use Milpa\EventStore\Event;
+use Milpa\EventStore\EventStoreInterface;
 use Milpa\EventStore\InMemoryEventStore;
 use PHPUnit\Framework\TestCase;
 
@@ -95,6 +96,24 @@ final class SessionProgressRecoveryTest extends TestCase
             self::assertNotNull($this->recovery->refusal($reader, ['session' => 's', 'seq' => $this->callSeq + 1], null));
             self::assertNotNull($this->recovery->refusal($reader, ['session' => 's', 'seq' => (string) $this->callSeq], null));
         }
+    }
+
+    public function testAReaderCannotClaimAnUnverifiableCallWhenTheLedgerBecomesUnavailable(): void
+    {
+        $this->stall();
+        $session = $this->store->load('s');
+        self::assertNotNull($session);
+        $events = $this->createMock(EventStoreInterface::class);
+        $events->expects(self::exactly(3))->method('replay')->willReturnOnConsecutiveCalls(
+            $this->store->stream('s'),
+            self::throwException(new \RuntimeException('Cannot verify the requested sequence.')),
+            self::throwException(new \RuntimeException('Cannot check for a stall.')),
+        );
+        $recovery = new SessionProgressRecovery(new SessionStore($events), $session);
+        $reader = new SessionResultOperation('history', 'Read a result.', null, effects: EffectProfile::readOnly());
+        $blocked = $recovery->refusal($reader, ['session' => 's', 'seq' => $this->callSeq], null);
+        self::assertStringStartsWith('Progress recovery:', (string) $blocked);
+        self::assertNull($recovery->context([], static fn (): ?Operation => null)['active']);
     }
 
     private function stall(): void
