@@ -24,6 +24,8 @@ use Milpa\AppRuntime\Support\BootCandidate;
 use Milpa\AppRuntime\Tests\Fixtures\TinyHouse;
 use Milpa\Container\DIContainer;
 use Milpa\ToolRuntime\Contracts\ToolContext;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -39,8 +41,8 @@ use PHPUnit\Framework\TestCase;
  * @guards in a leg's trial a witnessed write lands in a house that holds every book; no trial copy and no boot
  *         candidate carries a book, as a file or as a link; a write of the house to a book does not make a copy
  *         stale; a promotion never carries a book into the house, under any spelling a case-folding filesystem
- *         resolves to it, and never a path whose name is not plain ASCII; the rsync way sweeps what its excludes
- *         missed, and a sweep that cannot refuses the copy; no boot candidate carries the book of standing grants
+ *         resolves to it, and never a path whose name is not plain ASCII; the final sweep refuses a copy
+ *         that still contains a withheld entry; no boot candidate carries the book of standing grants
  *
  * @subject-in milpa/app-runtime
  */
@@ -151,6 +153,7 @@ final class ACopyOfTheHouseCarriesNoBookOfWhoMayDoWhatTest extends TestCase
                 file_put_contents($trial->copy . '/' . $spelling, '{"written":"in a rehearsal"}' . "\n");
                 $promote = (new TrialOperations(new DIContainer(), root: $this->root))->operations()[0];
 
+                self::assertIsCallable($promote->handler);
                 $promoted = ($promote->handler)(['workspace' => $id], null, \Milpa\AppRuntime\Tests\Fixtures\ApprovedPromotion::of(new ToolContext(principal: 'worker', channel: 'cli', scopes: ['*']), $this->root, $id));
 
                 self::assertFalse($promoted['ok'], "a promotion carried {$spelling}: " . json_encode($promoted));
@@ -167,6 +170,7 @@ final class ACopyOfTheHouseCarriesNoBookOfWhoMayDoWhatTest extends TestCase
         file_put_contents($trial->copy . '/config/app.php', "<?php return ['promoted' => true];\n");
         $promote = (new TrialOperations(new DIContainer(), root: $this->root))->operations()[0];
 
+        self::assertIsCallable($promote->handler);
         $promoted = ($promote->handler)(['workspace' => 'books-control'], null, \Milpa\AppRuntime\Tests\Fixtures\ApprovedPromotion::of(new ToolContext(principal: 'worker', channel: 'cli', scopes: ['*']), $this->root, 'books-control'));
 
         self::assertTrue($promoted['ok'], (string) json_encode($promoted));
@@ -197,6 +201,7 @@ final class ACopyOfTheHouseCarriesNoBookOfWhoMayDoWhatTest extends TestCase
             file_put_contents($trial->copy . '/' . $relative, "<?php // written in a rehearsal\n");
             $promote = (new TrialOperations(new DIContainer(), root: $this->root))->operations()[0];
 
+            self::assertIsCallable($promote->handler);
             $promoted = ($promote->handler)(['workspace' => $id], null, \Milpa\AppRuntime\Tests\Fixtures\ApprovedPromotion::of(new ToolContext(principal: 'worker', channel: 'cli', scopes: ['*']), $this->root, $id));
 
             self::assertFalse($promoted['ok'], "a promotion carried {$shown}: " . json_encode($promoted));
@@ -207,14 +212,7 @@ final class ACopyOfTheHouseCarriesNoBookOfWhoMayDoWhatTest extends TestCase
 
     public function testTheRsyncWayLeavesOutWhatTheRuleNamesUnderAnySpelling(): void
     {
-        // THE SECOND REVIEW OF 0625, L-A and L1: rsync's excludes compare names exactly. A house on a case-folding
-        // filesystem may hold its token store as `storage/Tokens.json`, and a secret may be kept as a link; the copy
-        // is swept with the rule after rsync. On this filesystem `storage/Tokens.json` is another file the rule
-        // still names, which is what makes the sweep measurable here.
-        exec('command -v rsync', $_, $code);
-        if ($code !== 0) {
-            self::markTestSkipped('this host has no rsync; the walk asks the rule path by path');
-        }
+        // Keep the original case-variant control even on a host without external copy tools.
         file_put_contents($this->root . '/storage/Tokens.json', '{"tokens":{}}' . "\n");
         file_put_contents($this->root . '/.env', "A=1\n");
         symlink($this->root . '/.env', $this->root . '/.env.prod');
@@ -222,7 +220,7 @@ final class ACopyOfTheHouseCarriesNoBookOfWhoMayDoWhatTest extends TestCase
 
         $workspace = TrialWorkspace::materialize($this->root, 'books-rsync', \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
 
-        self::assertTrue(is_link($workspace->copy . '/config/linked.php'), 'the control: rsync made this copy (the walk copies a link as a file)');
+        self::assertTrue(is_link($workspace->copy . '/config/linked.php'), 'the control: a local link remains a link');
         self::assertSame([], array_values(array_filter(scandir($workspace->copy . '/storage') ?: [], static fn (string $n): bool => SecretFiles::withheldFromCopy('storage/' . $n))), 'the copy carries a book under another spelling');
         self::assertFalse(is_link($workspace->copy . '/.env.prod') || file_exists($workspace->copy . '/.env.prod'), 'the copy carries a secret kept as a link');
         self::assertFileExists($workspace->copy . '/config/plugins.php', 'the control: the copy carries the rest of the house');
@@ -230,7 +228,7 @@ final class ACopyOfTheHouseCarriesNoBookOfWhoMayDoWhatTest extends TestCase
 
     public function testASweepThatCannotRemoveAWithheldEntryRefusesTheCopy(): void
     {
-        // THE THIRD REVIEW OF 0625, L-E: the sweep after rsync failed open — a withheld link inside a read-only
+        // THE THIRD REVIEW OF 0625, L-E: the final sweep once failed open — a withheld link inside a read-only
         // directory stayed in the copy with a warning. Now the copy is not made.
         if (\function_exists('posix_geteuid') && posix_geteuid() === 0) {
             self::markTestSkipped('root removes an entry from a read-only directory; the refusal is not reachable');
@@ -259,30 +257,22 @@ final class ACopyOfTheHouseCarriesNoBookOfWhoMayDoWhatTest extends TestCase
         self::assertFileExists($copy . '/config/locked/app.php');
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function testATrialThatCouldNotBeMadeLeavesNothingBehind(): void
     {
-        // THE FOURTH REVIEW OF 0625, L-G: rsync keeps a read-only directory read-only, so when the sweep refused the
-        // copy the cleanup could not empty it either; the half-made trial stayed, and every listing of the house's
-        // trials failed on it. Through materialize() itself, as a non-root user with rsync.
+        // L-G: the input filter now prevents this state. Plant a withheld entry directly in
+        // the new copy, in this process only, to exercise the real sweep and cleanup together.
         if (\function_exists('posix_geteuid') && posix_geteuid() === 0) {
             self::markTestSkipped('root removes an entry from a read-only directory; the refusal is not reachable');
         }
-        exec('command -v rsync', $_, $code);
-        if ($code !== 0) {
-            self::markTestSkipped('this host has no rsync; the walk does not keep a directory read-only');
-        }
-        file_put_contents($this->root . '/.env', "A=1\n");
-        mkdir($this->root . '/conf2');
-        symlink('../.env', $this->root . '/conf2/.env.prod');
-        file_put_contents($this->root . '/conf2/plain.php', "<?php return [];\n");
-        chmod($this->root . '/conf2', 0o555);
+        require \dirname(__DIR__) . '/Fixtures/withheld-trial-entry.php';
+
         $refused = null;
         try {
             TrialWorkspace::materialize($this->root, 'books-unmade', \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
         } catch (\RuntimeException $e) {
             $refused = $e->getMessage();
-        } finally {
-            chmod($this->root . '/conf2', 0o755);
         }
 
         self::assertNotNull($refused, 'a copy that still holds conf2/.env.prod was made');
@@ -292,6 +282,7 @@ final class ACopyOfTheHouseCarriesNoBookOfWhoMayDoWhatTest extends TestCase
         $list = null;
         foreach ((new TrialOperations(new DIContainer(), root: $this->root))->operations() as $op) {
             if ($op->name === 'sandbox:list') {
+                self::assertIsCallable($op->handler);
                 $list = ($op->handler)([], null, new ToolContext(principal: 'worker', channel: 'cli', scopes: ['*']));
             }
         }
@@ -387,6 +378,7 @@ final class ACopyOfTheHouseCarriesNoBookOfWhoMayDoWhatTest extends TestCase
             $promote = (new TrialOperations(new DIContainer(), root: $this->root))->operations()[0];
             self::assertSame('sandbox:promote', $promote->name);
 
+            self::assertIsCallable($promote->handler);
             $promoted = ($promote->handler)(['workspace' => $id], null, \Milpa\AppRuntime\Tests\Fixtures\ApprovedPromotion::of(new ToolContext(principal: 'worker', channel: 'cli', scopes: ['*']), $this->root, $id));
 
             self::assertFalse($promoted['ok'], "a promotion carried {$relative}: " . json_encode($promoted));

@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\AppRuntime\Support\HouseFile;
 use Milpa\AppRuntime\Web\ComponentWords;
 use Milpa\AppRuntime\Web\ScreenStore;
 
@@ -50,10 +51,13 @@ final class KeyedDeclarations
     public static function snapshot(string $root, string $baseDir): void
     {
         foreach (self::PATHS as $rel) {
-            if (is_file($root . '/' . $rel)) {
-                @mkdir(\dirname($baseDir . '/' . $rel), 0o777, true);
-                copy($root . '/' . $rel, $baseDir . '/' . $rel);
+            $file = $root . '/' . $rel;
+            if (is_link(\dirname($file)) || is_link($file) || !is_file($file)) {
+                continue;
             }
+            $bytes = (new HouseFile($root, $rel))->read()
+                ?? throw new \RuntimeException("Declaration '{$rel}' disappeared during the trial copy.");
+            (new HouseFile($baseDir, $rel))->replace(null, $bytes);
         }
     }
 

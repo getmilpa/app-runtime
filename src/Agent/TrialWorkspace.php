@@ -17,8 +17,6 @@ namespace Milpa\AppRuntime\Agent;
 use Milpa\AppRuntime\Support\HouseFile;
 use Milpa\AppRuntime\Support\VerifiedHouseChange;
 use Milpa\AppRuntime\Config\SecretFiles;
-use Milpa\AppRuntime\Support\ChildProcess;
-use Milpa\AppRuntime\Support\ShellArgument;
 use Milpa\Command\Effect\Subject;
 use Milpa\Plugin\Contracts\BootWitnessInterface;
 
@@ -44,14 +42,6 @@ final class TrialWorkspace
 {
     /** The confinement the runner imposes — named here so the runner and the confinement agree. */
     public const BOUNDS = ['fs' => 'ro-root+rw-copy', 'net' => 'unshared', 'pid' => 'unshared'];
-
-    private const RUNNER = 'trial-run.php';
-
-    // Top-level directories the trial never copies, hashes or diffs: `var/` (state — a second stream
-    // would fork the truth) and `vendor/` (bound READ-ONLY at run time, so a mutation cannot touch it,
-    // and copying/hashing 160 MB of it is the tax decisions/0070 removes).
-    // Tool caches at the root record local runs and can change independently on either side.
-    private const PRUNE = ['var', 'vendor', '.phpunit.cache', '.phpstan.cache', '.php-cs-fixer.cache'];
 
     private function __construct(
         public readonly string $root,
@@ -97,32 +87,29 @@ final class TrialWorkspace
         if (is_dir($base)) {
             self::rmrf($base);
         }
-        if (! mkdir($copy, 0o777, true) && ! is_dir($copy)) {
-            throw new \RuntimeException("could not make the trial directory at {$copy}");
-        }
-
         try {
-            self::copyTree($root, $copy);
-        } catch (\RuntimeException $e) {
+            if (!@mkdir($copy, 0o700, true)) {
+                throw new \RuntimeException("Could not create trial directory '{$copy}'.");
+            }
+            $withheld = TrialTreeCopier::copy($root, $copy);
+            $baseline = self::sweep($copy);
+
+            // Snapshot only declarations that actually reached this trial (decisions/0467).
+            KeyedDeclarations::snapshot($copy, $base . '/base');
+            if (!@mkdir($copy . '/var', 0o700)) {
+                throw new \RuntimeException('Could not create the empty trial state directory.');
+            }
+            TrialTreeCopier::installRunner($root, $runnerPath, $copy, $withheld);
+            $manifest = json_encode($baseline, \JSON_UNESCAPED_SLASHES | \JSON_THROW_ON_ERROR);
+            $workspace = new self($root, $id, $copy);
+            $workspace->hostFile('manifest.json')->replace(null, $manifest);
+        } catch (\Throwable $e) {
             self::rmrf($base);
 
-            throw $e;
+            throw $e instanceof \RuntimeException ? $e : new \RuntimeException('Could not prepare the trial.', 0, $e);
         }
-        // THE BASE OF THE KEYED STORES (decisions/0467): what this trial saw of the house's declarations,
-        // so its promotion can be judged per key and not per file.
-        KeyedDeclarations::snapshot($root, $base . '/base');
-        // THE COPY STARTS WITH AN EMPTY `var/`: the trial gets somewhere to write its own state
-        // without inheriting — or forking — the host's session stream (0069 §B2).
-        if (! is_dir($copy . '/var')) {
-            mkdir($copy . '/var', 0o777, true);
-        }
-        copy($runnerPath, $copy . '/' . self::RUNNER);
 
-        // THE BASELINE: what the host had, path → sha256, at the instant of the copy. `stale()` reads
-        // it to tell whether the target moved out from under the trial before a promotion (Rule 1).
-        file_put_contents($base . '/manifest.json', (string) json_encode(self::hashTree($copy), \JSON_UNESCAPED_SLASHES));
-
-        return new self($root, $id, $copy);
+        return $workspace;
     }
 
     /**
@@ -222,7 +209,7 @@ final class TrialWorkspace
     /** The runner inside this copy — what a trial process executes. */
     public function runnerPath(): string
     {
-        return $this->copy . '/' . self::RUNNER;
+        return $this->copy . '/' . TrialTreeCopier::RUNNER;
     }
 
     /**
@@ -243,9 +230,10 @@ final class TrialWorkspace
             if (($baseline[$rel] ?? null) !== $copyHash) {
                 $out[$rel] = ['status' => isset($baseline[$rel]) ? 'modified' : 'added', 'sha256' => $copyHash ?: null];
             }
+            unset($baseline[$rel]);
         }
         foreach (array_keys($baseline) as $rel) {
-            if (!self::pruned($rel) && $rel !== '.env' && !is_file($this->copy . '/' . $rel)) {
+            if (!TrialTreeCopier::pruned($rel) && $rel !== '.env') {
                 $out[$rel] = ['status' => 'deleted', 'sha256' => null];
             }
         }
@@ -265,7 +253,7 @@ final class TrialWorkspace
         $stale = array_filter(array_keys($this->diff()), function (string $rel) use ($manifest): bool {
             $file = $this->root . '/' . $rel;
 
-            return ($manifest[$rel] ?? null) !== (is_file($file) ? (hash_file('sha256', $file) ?: null) : null);
+            return is_link($file) || ($manifest[$rel] ?? null) !== (is_file($file) ? self::fingerprint($this->root, $rel) : null);
         });
         sort($stale);
 
@@ -283,15 +271,13 @@ final class TrialWorkspace
     {
         try {
             $baseline = $this->manifest();
-            $current = self::hashTree($this->root);
-            // …minus what no copy carries (greenhouse decisions/0625 §3): the secret files, the stores, the books of who
-            // may do what and the book of standing grants. The house writes some of them with every act; comparing
-            // them against a copy that never had them made every copy stale the moment the house issued a token.
-            $current = array_filter($current, static fn (string $rel): bool => !self::withheld($rel), \ARRAY_FILTER_USE_KEY);
-            // …and the same on the copy's side: a copier that let one in (a secret kept as a link, by rsync) must not
-            // make a fresh copy look stale (the review of 0625, L2).
+            $current = [];
+            foreach (TrialTreeCopier::inputs($this->root) as $rel) {
+                $current[$rel] = self::fingerprint($this->root, $rel);
+            }
+            ksort($current);
             // Older manifests may still contain caches. Keep their recorded bytes intact.
-            $baseline = array_filter($baseline, static fn (string $rel): bool => !self::pruned($rel) && !self::withheld($rel), \ARRAY_FILTER_USE_KEY);
+            $baseline = array_filter($baseline, static fn (string $rel): bool => !TrialTreeCopier::pruned($rel) && !SecretFiles::withheldFromCopy($rel), \ARRAY_FILTER_USE_KEY);
             ksort($baseline);
 
             return $baseline === $current;
@@ -475,84 +461,18 @@ final class TrialWorkspace
         return $id !== '' && $id !== '.' && !str_contains($id, '..') && strpbrk($id, "/\\\0") === false;
     }
 
-    private static function copyTree(string $root, string $copy): void
-    {
-        // rsync is the measured mechanism (0272); the contract is «the copy, minus var/ and every file that
-        // holds a secret», and a host without rsync still gets it through the plain-PHP walk below.
-        //
-        // IT WAS «MINUS .env» (greenhouse evidence/1161): the envelope `provider:declare` writes and Composer's
-        // credentials came later and travelled with the rest. The list is the house's now, not this method's.
-        //
-        // …AND MINUS THE BOOK OF STANDING GRANTS AND ITS HEAD (greenhouse decisions/0615, decided by Rod 2026-10-12).
-        // Every copy carried them, mode kept, for a confined process to read: every grant a person signed, every
-        // call a seat made. The house's book is the house's; a rehearsal reads none and writes none.
-        //
-        // A COPY OF THE HOUSE NEVER CONTAINS A BEARER-CREDENTIAL STORE (greenhouse decisions/0618), NOR A BOOK OF WHO
-        // MAY DO WHAT (decisions/0625): what the trial cannot read, no copy carries. Both ways of copying ask the one
-        // rule, {@see SecretFiles::withheldFromCopy} — rsync through its list ({@see SecretFiles::withheldUnder}),
-        // the walk path by path ({@see withheld()}). The rsync way once kept a list of its own, and a host with
-        // rsync would have copied the books the walk left out (decisions/0625 §2).
-        //
-        // rsync's `--exclude` compares names exactly, and the rule compares them as a case-insensitive filesystem
-        // does: there a house can hold `storage/Tokens.json`, the token store, which no exclude names. So after rsync
-        // the copy is swept with the rule, path by path, as the walk asks it — and that also takes out a secret
-        // rsync carried as a link (the second independent review of decisions/0625, L-A and L1).
-        if (self::hasRsync()) {
-            $excluded = [...self::PRUNE, ...SecretFiles::withheldUnder($root)];
-            $cmd = sprintf(
-                'rsync -a %s %s %s',
-                implode(' ', array_map(static fn (string $rel): string => ShellArgument::quote('--exclude=/' . $rel), $excluded)),
-                ShellArgument::quote(rtrim($root, '/') . '/'),
-                ShellArgument::quote(rtrim($copy, '/') . '/'),
-            );
-            exec($cmd, $_, $code);
-            if ($code === 0) {
-                self::sweep($copy);
-
-                return;
-            }
-        }
-
-        foreach (self::relFiles($root) as $rel) {
-            if (self::withheld($rel)) {
-                continue;
-            }
-            $dest = $copy . '/' . $rel;
-            $dir = \dirname($dest);
-            if (! is_dir($dir)) {
-                mkdir($dir, 0o777, true);
-            }
-            // A LINK IS COPIED AS A LINK, as rsync -a does (greenhouse decisions/0632): the copy is fingerprinted the way
-            // the house is ({@see fingerprint()}), and what a link points at never becomes a file of the copy.
-            if (is_link($root . '/' . $rel)) {
-                symlink((string) readlink($root . '/' . $rel), $dest);
-
-                continue;
-            }
-            copy($root . '/' . $rel, $dest);
-        }
-    }
-
-    private static function pruned(string $rel): bool
-    {
-        return \in_array(explode('/', $rel, 2)[0], self::PRUNE, true);
-    }
-
-    /** Whether no copy of the house carries this path: the one rule ({@see SecretFiles::withheldFromCopy}). */
-    private static function withheld(string $rel): bool
-    {
-        return SecretFiles::withheldFromCopy($rel);
-    }
-
     /**
      * Take out of a copy every file and link the rule withholds, whatever spelling it was copied under. Links are
      * removed, never followed. A withheld entry that cannot be removed refuses the whole copy: a copy that still
      * holds it is not made (the third independent review of decisions/0625, L-E).
      *
-     * @throws \RuntimeException when a withheld entry cannot be removed
+     * @return array<string, string> The baseline of the surviving entries, before installing the runner.
+     *
+     * @throws \RuntimeException when an entry cannot be removed or fingerprinted
      */
-    private static function sweep(string $copy): void
+    private static function sweep(string $copy): array
     {
+        $baseline = [];
         $base = \strlen($copy);
         $entries = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($copy, \FilesystemIterator::SKIP_DOTS),
@@ -561,34 +481,26 @@ final class TrialWorkspace
         foreach ($entries as $entry) {
             /** @var \SplFileInfo $entry */
             $rel = ltrim(substr($entry->getPathname(), $base), '/');
-            // Silenced: the failure is said by the exception.
-            // A case variant can pass rsync's literal exclusion. Remove private directories
-            // after their children, leaving unrelated empty directories alone.
-            if ($entry->isLink() || !$entry->isDir()
-                ? self::withheld($rel) && !@unlink($entry->getPathname())
-                : SecretFiles::isAdminWire($rel) && !@rmdir($entry->getPathname())) {
-                throw new \RuntimeException("could not leave «{$rel}» out of the copy, so the copy was not made");
+            if (SecretFiles::withheldFromCopy($rel)) {
+                $path = $entry->getPathname();
+                if ($entry->isLink() || !$entry->isDir() ? !@unlink($path) : !@rmdir($path)) {
+                    throw new \RuntimeException("could not leave «{$rel}» out of the copy, so the copy was not made");
+                }
+            } elseif ($entry->isLink() || $entry->isFile()) {
+                $baseline[$rel] = self::fingerprint($copy, $rel)
+                    ?? throw new \RuntimeException("Could not fingerprint trial file '{$rel}'.");
             }
         }
-    }
+        ksort($baseline);
 
-    private static function hasRsync(): bool
-    {
-        // `command -v` is a shell builtin; the shell's own stderr is a pipe, never `/dev/null` (evidence/1060).
-        return ChildProcess::lines(['sh', '-c', 'command -v rsync'])[0] === 0;
-    }
-
-    /** @return array<string, string> */
-    private static function hashTree(string $dir): array
-    {
-        return iterator_to_array(self::fingerprints($dir));
+        return $baseline;
     }
 
     /** @return \Generator<string, string> */
     private static function fingerprints(string $dir): \Generator
     {
         foreach (self::relFiles($dir) as $rel) {
-            if ($rel !== self::RUNNER && !str_starts_with($rel, 'var/')) {
+            if ($rel !== TrialTreeCopier::RUNNER && !str_starts_with($rel, 'var/')) {
                 yield $rel => self::fingerprint($dir, $rel) ?? '';
             }
         }
@@ -606,7 +518,13 @@ final class TrialWorkspace
     {
         $path = $dir . '/' . $rel;
 
-        return is_link($path) ? hash('sha256', self::LINK_DOMAIN . (string) readlink($path)) : (hash_file('sha256', $path) ?: null);
+        if (is_link($path)) {
+            $target = @readlink($path);
+
+            return $target === false ? null : hash('sha256', self::LINK_DOMAIN . $target);
+        }
+
+        return @hash_file('sha256', $path) ?: null;
     }
 
     /**
@@ -691,7 +609,7 @@ final class TrialWorkspace
         $prune = static function (\SplFileInfo $f) use ($base): bool {
             $rel = ltrim(substr($f->getPathname(), $base), '/');
 
-            return !self::pruned($rel);
+            return !TrialTreeCopier::pruned($rel);
         };
         $out = [];
         $it = new \RecursiveIteratorIterator(
@@ -701,7 +619,7 @@ final class TrialWorkspace
             ),
         );
         foreach ($it as $file) {
-            if ($file->isFile()) {
+            if ($file->isLink() || $file->isFile()) {
                 $out[] = ltrim(substr($file->getPathname(), $base), '/');
             }
         }
@@ -722,7 +640,7 @@ final class TrialWorkspace
         if (! is_dir($path)) {
             return;
         }
-        // A copy keeps the house's modes (rsync -a), and a read-only directory in it would keep its entries — a trial
+        // A copy keeps the house's modes, and a read-only directory in it would keep its entries — a trial
         // that could not be made stayed on disk, and every listing of the house's trials failed on it (the fourth
         // independent review of greenhouse decisions/0625, L-G). Each directory is made writable by its owner before
         // it is emptied; a link is removed, never followed.
@@ -732,7 +650,7 @@ final class TrialWorkspace
                 continue;
             }
             $full = $path . '/' . $entry;
-            if (is_dir($full) && ! is_link($full)) {
+            if (!is_link($full) && is_dir($full)) {
                 self::rmrf($full);
             } else {
                 unlink($full);
