@@ -22,6 +22,7 @@ use Milpa\AppRuntime\Support\ChildProcess;
 use Milpa\AppRuntime\Config\MachineOverlay;
 use Milpa\AppRuntime\Config\SecretDocument;
 use Milpa\AppRuntime\Config\SecretOverlay;
+use Milpa\AppRuntime\Config\SecretRedaction;
 use Milpa\Command\CommandProvider;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
@@ -306,6 +307,11 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
         }
         if (!$forget && (!\is_string($value) || $value === '')) {
             return ['ok' => false, 'error' => '`value` (or `file`) is required unless `forget` is true — a credential declared empty is a credential nobody can use'];
+        }
+        // THE MARK IS NOT A CREDENTIAL. A question about a value the house already holds is redacted, and after the yes the
+        // house plays the arguments of the question: it wrote its own mark over the credential.
+        if (!$forget && str_contains((string) $value, SecretRedaction::REDACTED)) {
+            return ['ok' => false, 'error' => 'nothing was written: the value carries «' . SecretRedaction::REDACTED . '», the mark this house leaves where it takes a secret out. What this house already holds stays as it was; to change it, a person gives the credential in a `file`'];
         }
 
         try {

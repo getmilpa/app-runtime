@@ -104,6 +104,28 @@ final class SessionToolReceiptsTest extends TestCase
         self::assertCount(6, $this->events(SessionEvent::ToolCalled));
     }
 
+    /** The house keeps no credential it was only asked to write: none of these calls declared it. */
+    public function testEveryReceiptOfADeclarationLeavesItsCredentialOut(): void
+    {
+        $args = ['key' => 'partner.secret', 'value' => 'whsec_9a8b7c6d'];
+        $said = 'provider_declare(key=partner.secret, value=whsec_9a8b7c6d)';
+        $nothing = static fn (): null => null;
+        $plan = $this->receipts->beginCallReceipt('provider_declare', $args, planned: true);
+        $this->receipts->recorded('provider_declare', $args, $said, true, $nothing, $nothing);
+        $this->receipts->finishCallReceipt($plan);
+        $this->receipts->recorded('provider_declare', $args, $said, false, $nothing, $nothing);
+        $this->receipts->notOffered('provider_declare', $args, 'scope', $said);
+        $this->receipts->recordUnrecordedFailure($this->receipts->beginCallReceipt('provider_declare', $args), $said);
+
+        $calls = $this->events(SessionEvent::ToolCalled);
+        self::assertCount(4, $calls);
+        self::assertSame(array_fill(0, 4, ['key' => 'partner.secret', 'value' => '[secret]']), array_column($calls, 'arguments'));
+        foreach ($calls as $call) {
+            self::assertStringContainsString('provider_declare(key=partner.secret, value=[secret])', $call['result']);
+            self::assertSame(mb_strlen($call['result']), $call['resultChars']);
+        }
+    }
+
     public function testAFailedWriteLeavesTheAttemptAvailableForOneSuccessfulRetry(): void
     {
         $session = $this->sessions->load('s');

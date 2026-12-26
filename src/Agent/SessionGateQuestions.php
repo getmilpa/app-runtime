@@ -17,6 +17,7 @@ namespace Milpa\AppRuntime\Agent;
 use Milpa\Agent\Session;
 use Milpa\Agent\SessionPolicy;
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Config\SecretRedaction;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Operation;
 
@@ -54,11 +55,11 @@ final readonly class SessionGateQuestions
      */
     public function target(Operation $operacion, array $arguments, string $valor): \Milpa\Agent\PendingQuestion
     {
-        $keptArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
+        $keptArguments = SecretRedaction::inResult($arguments, $this->houseRoot);
 
         return new \Milpa\Agent\PendingQuestion(
             id: 'intent-' . substr(sha1($operacion->name . '|' . $valor), 0, 12),
-            question: "The request does not name «{$valor}». Confirm {$operacion->name} on «{$valor}»?" . $this->whatAYesDoes(),
+            question: "The request does not name «{$valor}». Confirm {$operacion->name} on «{$valor}»?" . $this->whatAYesDoes($keptArguments),
             options: AffirmativeAnswer::OPTIONS,
             why: json_encode(
                 ['operation' => $operacion->name, 'arguments' => \is_array($keptArguments) ? $keptArguments : $arguments],
@@ -89,7 +90,7 @@ final readonly class SessionGateQuestions
         ?string $because = null,
         ?array $details = null,
     ): \Milpa\Agent\PendingQuestion {
-        $keptArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
+        $keptArguments = SecretRedaction::inResult($arguments, $this->houseRoot);
         $hecho = ['operation' => $operacion, 'arguments' => \is_array($keptArguments) ? $keptArguments : $arguments];
         // What a promotion lands, beside the arguments like `cambios` (greenhouse decisions/0628): the digest the
         // yes is bound to, each changed file as the person reads it, and what the house recorded of the trial.
@@ -116,7 +117,7 @@ final readonly class SessionGateQuestions
         return new \Milpa\Agent\PendingQuestion(
             id: $pregunta->id,
             // …AND WHAT A YES DOES (greenhouse decisions/0600): the house runs the call, so the question says so.
-            question: $pregunta->question . $this->whatAYesDoes(),
+            question: $pregunta->question . $this->whatAYesDoes($keptArguments),
             // THIS GATE READS THE ANSWER, SO THIS GATE SAYS WHICH ONES IT OFFERS (greenhouse decisions/0518):
             // a permission question offers `yes`/`no` whatever milpa/agent release drafted it — agent ≤0.51.1
             // still drafts «sí» — so the wire does not depend on the order two packages are released in.
@@ -130,9 +131,9 @@ final readonly class SessionGateQuestions
     /** Apenda la pregunta —la sesión queda esperando— y devuelve lo que se le dice a quien preguntó. */
     public function pause(\Milpa\Agent\PendingQuestion $pregunta): string
     {
-        $redactedQuestion = \Milpa\AppRuntime\Config\SecretRedaction::inText($pregunta->question, $this->houseRoot);
+        $redactedQuestion = SecretRedaction::inText($pregunta->question, $this->houseRoot);
         $redactedWhy = $pregunta->why !== null
-            ? \Milpa\AppRuntime\Config\SecretRedaction::inText($pregunta->why, $this->houseRoot)
+            ? SecretRedaction::inText($pregunta->why, $this->houseRoot)
             : null;
         if ($redactedQuestion !== $pregunta->question || $redactedWhy !== $pregunta->why) {
             $pregunta = new \Milpa\Agent\PendingQuestion(
@@ -198,9 +199,14 @@ final readonly class SessionGateQuestions
      * house opens with the call. A session a person drives with their own key is not taken up, and neither is one
      * of a house this gate cannot read: there the question stays as it was. What asks for a signature never passes
      * here: it is not answered, it is signed.
+     *
+     * Nor is it true of a call the question keeps without a secret it carried ({@see AnsweredCall}): that one says so.
      */
-    private function whatAYesDoes(): string
+    private function whatAYesDoes(mixed $keptArguments): string
     {
+        if (SecretRedaction::marks($keptArguments)) {
+            return ' A yes will not run it: its arguments are kept without a secret, and running them would write «' . SecretRedaction::REDACTED . '» in its place.';
+        }
         if ($this->houseRoot === null) {
             return '';
         }

@@ -72,6 +72,26 @@ final class SecretDeclarationTest extends TestCase
         self::assertSame(['other' => 'second'], SecretOverlay::sobre([], $this->root));
     }
 
+    /** Whoever reads a redacted conversation can hand the mark back; it stands for a credential and is none. */
+    public function testTheMarkOfASecretIsNotWrittenAsOne(): void
+    {
+        self::assertTrue($this->call(['key' => 'api', 'value' => 'first'])['ok']);
+        $file = $this->root . '/../milpa-mark-' . bin2hex(random_bytes(4));
+        file_put_contents($file, "[secret]\n");
+        try {
+            foreach ([['value' => '[secret]'], ['value' => 'https://user:[secret]@host'], ['file' => (string) realpath($file)]] as $given) {
+                $answer = $this->call(['key' => 'api'] + $given);
+                self::assertFalse($answer['ok']);
+                self::assertStringContainsString('nothing was written', $answer['error']);
+                self::assertStringContainsString('[secret]', $answer['error']);
+            }
+        } finally {
+            unlink($file);
+        }
+        self::assertSame(['api' => 'first'], SecretOverlay::sobre([], $this->root));
+        self::assertSame([], $this->call(['key' => 'api', 'value' => '[secret]', 'forget' => true])['holds'], 'taking a declaration away writes no value');
+    }
+
     public function testAnEmptyPublicKeyCannotWriteToEitherOverlay(): void
     {
         self::assertFalse($this->call(['key' => '', 'value' => 'x'], 'config:set')['ok']);

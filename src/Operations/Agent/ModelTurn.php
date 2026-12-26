@@ -20,9 +20,11 @@ use Milpa\AiGateway\LlmService;
 use Milpa\AppRuntime\Agent\ConsentBridge;
 use Milpa\AppRuntime\Agent\RecordedResultProjection;
 use Milpa\AppRuntime\Agent\RecordedResultReferences;
+use Milpa\AppRuntime\Agent\RedactedLlmService;
 use Milpa\AppRuntime\Agent\RunContext;
 use Milpa\AppRuntime\Agent\SessionToolGate;
 use Milpa\AppRuntime\Agent\WhatStandsHalfDone;
+use Milpa\AppRuntime\Config\SecretArguments;
 use Psr\Log\NullLogger;
 
 /**
@@ -82,6 +84,9 @@ final readonly class ModelTurn
      * THE AGENT'S INTAKE IS RECORDED WHERE IT IS SERIALIZED: without the observer the stream keeps only what the agent
      * DID, never what it was GIVEN. And the pulse rides only when there is one to hear it: an argument an older client
      * does not declare is a fatal, even when its value is null.
+     *
+     * WHAT IT SENDS CARRIES NO SECRET: neither one the house keeps nor one this session was asked to declare, whose only
+     * copy may be the question a person said no to.
      */
     private function client(ModelCredential $credential): LlmService
     {
@@ -95,7 +100,11 @@ final readonly class ModelTurn
             $arguments['onStreamChunk'] = $pulse;
         }
 
-        return new LlmService($credential->key, $credential->model, $credential->provider, new NullLogger(), ...$arguments);
+        $session = $this->host->scope()->intakeSession;
+        $store = $this->host->sessions();
+        $proposed = static fn (): array => $session === null || $store === null ? [] : SecretArguments::proposedIn($store->stream($session));
+
+        return new RedactedLlmService($this->host->redactRoot(), $proposed, $credential->key, $credential->model, $credential->provider, new NullLogger(), ...$arguments);
     }
 
     /** Whether the orchestrator's run and its termination are both the installed loop's own, and not an override's. */

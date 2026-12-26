@@ -18,6 +18,7 @@ use Milpa\Agent\PolicyDecision;
 use Milpa\Agent\Session;
 use Milpa\Agent\SessionPolicy;
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Config\SecretRedaction;
 use Milpa\Command\Consent\ConsentGrant;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Externality;
@@ -94,6 +95,15 @@ final class SessionCallAuthorization
             composed: $composicion !== null ? $composicion->effective : $operacion->effectCeiling(),
             composition: $composicion,
         );
+
+        // A YES ADMITS NO CALL THAT LOST A SECRET. The question is kept without it, the house does not play what is left
+        // ({@see AnsweredCall}), and the model, which only ever read the mark, types that same call again.
+        if ($decision !== PolicyDecision::RequireSignature && SecretRedaction::marks($arguments)
+            && (\in_array($operacion->name, $this->session->permissions, true) || $this->intent->exact($operacion, $arguments))) {
+            return 'This call did not run: its arguments carry «' . SecretRedaction::REDACTED . '», the mark this house leaves where'
+                . ' it takes a secret out, and no yes covers that. Running it would write the mark, not the value. Propose the'
+                . ' change without that value; a change that needs it is made by a person, outside this session.';
+        }
 
         return match ($decision) {
             // ALLOWED BY NAME IS NOT YET ALLOWED FOR THIS CALL (greenhouse decisions/0226): when the yes that

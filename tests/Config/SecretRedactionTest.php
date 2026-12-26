@@ -113,4 +113,32 @@ final class SecretRedactionTest extends TestCase
         self::assertStringNotContainsString('SECRETTOKEN', $out);
         self::assertStringNotContainsString('SECRET', $out, 'the longer value must be masked whole, not leave TOKEN dangling');
     }
+
+    /** What lost a secret says so wherever it was, and nothing else does. */
+    public function testWhatCarriesTheMarkIsRecognized(): void
+    {
+        foreach (['[secret]', 'Before [secret] after', ['value' => '[secret]'], ['a' => ['b' => ['c', 'x [secret]']]], ['[secret]' => 1]] as $marked) {
+            self::assertTrue(SecretRedaction::marks($marked), (string) json_encode($marked));
+        }
+        foreach (['', 'secret', '[ secret ]', [], ['value' => 'secret', 'n' => 3, 'b' => true, 'z' => null], 3, null] as $whole) {
+            self::assertFalse(SecretRedaction::marks($whole), (string) json_encode($whole));
+        }
+    }
+
+    /** The house writes its questions as JSON with the slashes as they are: the one form of a value that was missing. */
+    public function testAValueIsMatchedAsTheHouseWritesItInAQuestion(): void
+    {
+        $secret = 'ab/cd"ef\gh';
+        file_put_contents($this->root . '/.milpa/secrets.json', json_encode(['a' => $secret]));
+        foreach ([0, \JSON_UNESCAPED_SLASHES, \JSON_UNESCAPED_UNICODE, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE] as $flags) {
+            self::assertSame('{"v":"[secret]"}', SecretRedaction::inText((string) json_encode(['v' => $secret], $flags), $this->root));
+        }
+    }
+
+    public function testAValueHandedBesideTheOnesTheHouseKeepsIsMatchedLikeThem(): void
+    {
+        self::assertSame('a [secret] b', SecretRedaction::inText('a whsec_9a8b7c6d b', $this->root, ['whsec_9a8b7c6d']));
+        self::assertSame(['a' => ['[secret]'], 'n' => 1], SecretRedaction::inResult(['a' => ['whsec_9a8b7c6d'], 'n' => 1], $this->root, ['whsec_9a8b7c6d']));
+        self::assertSame('abc', SecretRedaction::inText('abc', $this->root, ['abc', '']), 'too short to be told from ordinary text');
+    }
 }

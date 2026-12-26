@@ -116,6 +116,8 @@ final class AGrantResumesTheCallItWasGivenForTest extends TestCase
         yield 'a grant whose call had other arguments' => [[...self::upToTheRefusal(), self::granted(['arguments_sha256' => ConsentBridge::digest(['what' => 'page', 'plugin' => 'Shop'])])]];
         yield 'a grant whose call was another tool' => [[...self::upToTheRefusal(), self::granted(['tool' => 'implement'])]];
         yield 'a grant recorded before the refusal' => [[self::event(1, 'session.started', []), self::granted([], 2), self::refusal(4)]];
+        $masked = ['name' => '[secret]'] + self::MAKE;
+        yield 'the call was recorded without the secret it carried' => [[self::event(1, 'session.started', []), self::refusal(4, arguments: $masked), self::granted(['arguments_sha256' => ConsentBridge::digest($masked)])]];
         yield 'another call was made since' => [[...self::upToTheRefusal(), $granted, self::event(6, 'session.tool_called', ['tool' => 'source_read', 'arguments' => ['path' => 'a'], 'result' => '{}', 'ok' => true])]];
         yield 'the same call was refused again since' => [[...self::upToTheRefusal(), $granted, self::refusal(6)]];
         yield 'the model was already asked since' => [[...self::upToTheRefusal(), $granted, self::event(6, 'session.model_called', [])]];

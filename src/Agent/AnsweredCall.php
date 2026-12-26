@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\AppRuntime\Config\SecretRedaction;
 use Milpa\Console\McpProjector;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\EventStoreInterface;
@@ -32,7 +33,8 @@ use Milpa\EventStore\EventStoreInterface;
  *  - the call of the question the answer answers: its operation and its arguments, as the house wrote them when it
  *    asked — never anything a model said;
  *  - a yes, from a principal the house verified. A «no», an answer that is neither, a question that carries no
- *    call, and what asks for a signature — which is not answered, but signed — take nothing up;
+ *    call, and what asks for a signature — which is not answered, but signed — take nothing up. Neither does a
+ *    call the question kept without a secret it carried: played, it writes the mark and not the value;
  *  - once, as the first move of the first leg after the answer: any model call, any tool call, another question or
  *    a resume already played, and the answer takes nothing up;
  *  - while the answer is fresh ({@see FRESH_SECONDS}).
@@ -92,7 +94,7 @@ final class AnsweredCall
         $why = json_decode(\is_string($question->payload['why'] ?? null) ? $question->payload['why'] : '', true);
         $operation = \is_array($why) ? ($why['operation'] ?? null) : null;
         $arguments = \is_array($why) ? ($why['arguments'] ?? null) : null;
-        if (!\is_string($operation) || $operation === '' || !\is_array($arguments)) {
+        if (!\is_string($operation) || $operation === '' || !\is_array($arguments) || SecretRedaction::marks($arguments)) {
             return null;
         }
 
