@@ -1305,6 +1305,13 @@ nobody installed. The first write prepares it, and one that failed to prepare is
 `work:snapshot` answers `closure`: whether the session would close now, and `objectives`, one row for each task, class
 and verb it recorded, with its last change, where that change is, what verified it and every reason still missing.
 
+`capabilities:enable` answers `catalogue`: the source, date and signature of the index it was resolved with. Those facts
+stood at the root of the answer (`verified`, `derived_at`, `age_seconds`, `index_source`, `registry`, `signature`,
+`key_id`, `fallback_reason`), where `verified: no` read as an install that failed its check. A script that read them
+there reads them under `catalogue` now. `capabilities` and `capabilities:refresh` answer as before.
+
+Its `hint` names the command a package opens (`php bin/coa mcp`) when that is all it brings, and `coa list` otherwise.
+
 ### After 0.251.2 — the terminal runs only what it heard
 
 `coa` used to read a flag with no `=` as «yes», drop the word after it, and leave out in silence a flag or a word it

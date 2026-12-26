@@ -65,7 +65,7 @@ final class MarketplaceRefreshTest extends TestCase
         $vendor = $this->root . '/vendor';
         $answer = Capabilities::answer($vendor);
         $dry = Capabilities::install('lens', $vendor, dryRun: true, index: $index, root: $this->root);
-        foreach ([$summary, $index, $answer, $dry] as $facts) {
+        foreach ([$summary, $index, $answer, $dry['catalogue']] as $facts) {
             self::assertTrue($facts['verified']);
             self::assertSame(MarketplaceFixture::KEY_ID, $facts['key_id']);
             self::assertSame(MarketplaceFixture::DATE, $facts['derived_at']);
@@ -147,7 +147,7 @@ final class MarketplaceRefreshTest extends TestCase
         self::assertSame('offline_floor', $offline['source']);
         self::assertFileDoesNotExist($this->cache);
         self::assertSame('offline_floor', $this->missing()['reason']);
-        self::assertFalse($this->missing()['verified']);
+        self::assertFalse($this->missing()['catalogue']['verified']);
 
         $fallback = CapabilityIndex::refresh($this->transport('<html>200 OK</html>'), '2026-01-01T00:00:00Z', $this->root);
         self::assertTrue($fallback['ok']);
@@ -156,7 +156,7 @@ final class MarketplaceRefreshTest extends TestCase
         $stored = file_get_contents($this->cache);
         $state = Capabilities::answer($this->root . '/vendor');
         self::assertSame('example/fallback', $state['available'][0]['package']);
-        foreach ([$fallback, CapabilityIndex::read($this->root), $state, $this->missing()] as $facts) {
+        foreach ([$fallback, CapabilityIndex::read($this->root), $state, $this->missing()['catalogue']] as $facts) {
             self::assertFalse($facts['verified']);
             self::assertSame('not_an_index', $facts['fallback_reason']);
             self::assertArrayNotHasKey('key_id', $facts);

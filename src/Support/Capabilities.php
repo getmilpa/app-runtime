@@ -163,6 +163,32 @@ final class Capabilities
             : $prefix . ' ' . self::CLI;
     }
 
+    /**
+     * What a package unlocks, as a person types it here — only when all of it is commands of this house.
+     *
+     * One that also unlocks an operation the runtime already carries (`agent:sessions`, `token:list`) registers none and
+     * still has something new to list. And the package writes this text: a word, or a word and its open quote, is
+     * repeated as advice; a second command, a flag that signs or a placeholder is not.
+     *
+     * @internal
+     *
+     * @param array<mixed> $unlocked
+     *
+     * @return list<string>
+     */
+    public static function commandsAmong(array $unlocked): array
+    {
+        $commands = [];
+        foreach ($unlocked as $what) {
+            if (!\is_string($what) || preg_match('/^' . preg_quote(self::CLI, '/') . '([a-z][a-z0-9:-]*(?: "…")?)$/D', $what, $typed) !== 1) {
+                return [];
+            }
+            $commands[] = self::cli() . $typed[1];
+        }
+
+        return $commands;
+    }
+
     /** The governed door as a person types it here: {@see self::ENABLE_COMMAND} after the declared way in ({@see self::cli()}). */
     public static function enableCommand(): string
     {
@@ -703,7 +729,7 @@ final class Capabilities
 
         $result = $installer->install(trim($pedido), $runner, $dryRun);
 
-        return $result + CapabilityCatalogue::origin($index)
+        return $result + CapabilityCatalogue::consulted($index)
             + CapabilityCatalogue::published($index['capabilities'][$result['capability'] ?? ''] ?? null);
     }
 
