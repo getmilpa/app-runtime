@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.250.3](https://github.com/getmilpa/app-runtime/compare/v0.250.2...v0.250.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* resolve PHPStan level 8 diagnostics and enforce level 8 ([#989](https://github.com/getmilpa/app-runtime/issues/989)) ([b9e1770](https://github.com/getmilpa/app-runtime/commit/b9e177029bd7ebd3a74f5e3a42429f02a555004b))
+
 ## [0.250.2](https://github.com/getmilpa/app-runtime/compare/v0.250.1...v0.250.2) (2026-12-25)
 
 
