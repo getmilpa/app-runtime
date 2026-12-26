@@ -1,6 +1,18 @@
 # Changelog
 
 
+## [0.252.0](https://github.com/getmilpa/app-runtime/compare/v0.251.2...v0.252.0) (2026-12-26)
+
+
+### Features
+
+* **console,http:** fail-closed CLI flag parsing, per-command help, JSON list, and HTTP exposure dry-run ([#1006](https://github.com/getmilpa/app-runtime/issues/1006)) ([8484bc5](https://github.com/getmilpa/app-runtime/commit/8484bc5739efbaae42a3b101c6e969342af71bab))
+
+
+### Bug Fixes
+
+* **console:** support object-shaped properties, close web/theme empty schemas, and print signed house:start steps ([#1008](https://github.com/getmilpa/app-runtime/issues/1008)) ([60970a9](https://github.com/getmilpa/app-runtime/commit/60970a959885aafa9bcf88108e3e458c9a450a1c))
+
 ## [0.251.2](https://github.com/getmilpa/app-runtime/compare/v0.251.1...v0.251.2) (2026-12-26)
 
 
