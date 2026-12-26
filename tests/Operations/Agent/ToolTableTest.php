@@ -104,6 +104,21 @@ final class ToolTableTest extends TestCase
         self::assertNull($this->table($this->house(kernel: false))->assemble());
     }
 
+    /** What a caller adds to the table goes through the same rule: the agent is not handed the verbs that judge its session. */
+    public function testAVerbThatJudgesTheSessionIsWithdrawnThoughItIsAddedByHand(): void
+    {
+        $added = array_map(
+            static fn (string $name): Operation => new Operation(name: $name, description: $name, handler: static fn (): array => [], effects: EffectProfile::readOnly()),
+            ['agent:answer', 'agent:mode', 'agent:discard', 'notebook:note'],
+        );
+        $registry = $this->table($this->house())->assemble($added);
+
+        self::assertNotNull($registry?->getDefinition('notebook_note'), 'the control: what is added does reach the table');
+        foreach (['agent_answer', 'agent_mode', 'agent_discard'] as $verb) {
+            self::assertNull($registry->getDefinition($verb), $verb);
+        }
+    }
+
     public function testWhatTheArrowHoldsIsLeftOffOnlyWhereALabAskedForIt(): void
     {
         $arrow = ['foundation' => ['shelf_write']];
