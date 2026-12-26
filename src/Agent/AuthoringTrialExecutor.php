@@ -24,11 +24,12 @@ use Milpa\ToolRuntime\Contracts\ToolContext;
 final class AuthoringTrialExecutor
 {
     /**
+     * @param TrialRunner|\Closure(): TrialRunner           $runner   a closure is asked only when a call runs in a trial
      * @param (\Closure(): ?\Milpa\Agent\SessionStore)|null $sessions
      */
     public function __construct(
         private readonly string $root,
-        private readonly TrialRunner $runner,
+        private readonly TrialRunner|\Closure $runner,
         private readonly ?\Closure $sessions,
         private readonly AuthoringWriteSetPolicy $writeSet,
     ) {
@@ -54,7 +55,8 @@ final class AuthoringTrialExecutor
             }
             $prepared = (new RecordedEdit($this->root, $sessions))->prepare($input, $context);
         }
-        $router = new TrialRouter($this->root, $this->runner, \dirname(__DIR__, 2) . '/resources/trial-run.php', confinedTesting: true);
+        $runner = $this->runner instanceof \Closure ? ($this->runner)() : $this->runner;
+        $router = new TrialRouter($this->root, $runner, \dirname(__DIR__, 2) . '/resources/trial-run.php', confinedTesting: true);
         $plan = $router->planFor($operation, $input);
         if ($plan === null) {
             throw new \RuntimeException('This authoring call cannot run in a confined trial.');
@@ -68,7 +70,7 @@ final class AuthoringTrialExecutor
             unset($executionInput['plugin']);
         }
         try {
-            $run = $this->runner->run(
+            $run = $runner->run(
                 $plan->workspace,
                 $prepared === null ? $operation->name : 'implement',
                 $executionInput,

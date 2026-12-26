@@ -78,6 +78,8 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     private readonly StandingExecutionGate $standingGate;
 
     /**
+     * @param TrialRunner|null                              $runner       who runs an authoring trial; null is the default
+     *                                                                    one, built for the first call that needs it
      * @param (\Closure(): ?\Milpa\Agent\SessionStore)|null $sessions
      * @param JudgedPermission|null                         $judged       the HTTP policy's verdict on the permissioned
      *                                                                    operation now running; without it a mutation
@@ -92,7 +94,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      */
     public function __construct(
         private readonly string $root,
-        private readonly TrialRunner $runner = new TrialRunner(),
+        private ?TrialRunner $runner = null,
         private readonly ?\Closure $sessions = null,
         private readonly ?JudgedPermission $judged = null,
         private readonly ?\Closure $permissions = null,
@@ -103,7 +105,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         $this->catalogued = new \ArrayObject();
         $this->twice = new \ArrayObject();
         $this->writeSet = new AuthoringWriteSetPolicy($this->root);
-        $this->trialExecutor = new AuthoringTrialExecutor($this->root, $this->runner, $this->sessions, $this->writeSet);
+        $this->trialExecutor = new AuthoringTrialExecutor($this->root, $this->runner(...), $this->sessions, $this->writeSet);
         $this->standingGate = new StandingExecutionGate(
             $this->root,
             $this->standing(...),
@@ -111,6 +113,15 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             $this->answeredTwice(...),
         );
         \Milpa\AppRuntime\Standing\OperationPin::processStarted(); // asked here, where a process builds its boundary: the second it started in
+    }
+
+    /**
+     * Every request installs this boundary and almost none runs a trial, so what a trial runs with is looked for when
+     * one is asked for (greenhouse evidence/1325).
+     */
+    private function runner(): TrialRunner
+    {
+        return $this->runner ??= new TrialRunner();
     }
 
     /**
@@ -217,7 +228,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      */
     public function runsElsewhereOnALeg(Operation $operation): bool
     {
-        return HouseWork::declaresWork($operation) || (new TrialRouter($this->root, $this->runner, ''))->eligible($operation);
+        return HouseWork::declaresWork($operation) || (new TrialRouter($this->root, $this->runner(), ''))->eligible($operation);
     }
 
     /**
@@ -375,7 +386,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             }
             if (\in_array($name, self::BUILD, true)) {
                 $this->writeSet->writePaths($context, $name, $arguments);
-                if (!$this->runner->available()) {
+                if (!$this->runner()->available()) {
                     throw new OperationRefusedException('Plugin authoring requires an available write-confined trial; the host cannot execute this call directly.');
                 }
             } elseif ($name === 'sandbox_discard') {
