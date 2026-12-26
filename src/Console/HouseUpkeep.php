@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Console;
 
+use Milpa\AppRuntime\Framework\HttpTemplates;
 use Milpa\AppRuntime\Support\BootProbe;
 use Milpa\AppRuntime\Support\HouseBootWitness;
 use Milpa\AppRuntime\Support\StagedComposerRunner;
@@ -45,6 +46,12 @@ final readonly class HouseUpkeep
         $heard = self::heard('update', $typed);
         if (\is_string($heard)) {
             return ConsoleOutput::refused(['✗ ' . $heard]);
+        }
+
+        // THE FILES COMPOSER WILL NOT MOVE, said before it moves the rest (greenhouse decisions/0672). It is a warning: the
+        // stage below knows which milpa/http would really land, and refuses the one this entry cannot answer with.
+        foreach (HttpTemplates::warnings($this->root) as $warning) {
+            ConsoleOutput::line('  ! ' . $warning);
         }
 
         // THE UPDATE BOOTS A STAGE BEFORE IT LANDS (greenhouse decisions/0527): no kernel is needed for that either.

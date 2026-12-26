@@ -122,6 +122,21 @@ final class HouseDoctorTest extends TestCase
         self::assertStringContainsString("  ! 1 open agent proposal(s) awaiting human review — run: php bin/coa proposals:list\n\n", $said);
     }
 
+    public function testATemplateTheNextUpdateWouldBreakIsAWarningAndFailsNothing(): void
+    {
+        $this->declares([]);
+        is_dir($this->root . '/vendor/composer') || mkdir($this->root . '/vendor/composer', 0o777, true);
+        is_dir($this->root . '/public') || mkdir($this->root . '/public');
+        file_put_contents($this->root . '/public/index.php', '<?php $psr17 = new Psr17Factory(); $r = (new ServerRequestCreator($psr17, $psr17, $psr17, $psr17))->fromGlobals();');
+        foreach (['v0.6.0' => 1, 'v0.8.1' => 0] as $version => $times) {
+            file_put_contents($this->root . '/vendor/composer/installed.json', (string) json_encode(['packages' => [['name' => 'milpa/http', 'version' => $version]]]));
+            [$exit, $said] = $this->said($this->doctor()->report(...));
+
+            self::assertSame(0, $exit, $said);
+            self::assertSame($times, substr_count($said, '  ! public/index.php answers with the installed milpa/http'), $said);
+        }
+    }
+
     public function testAPromiseNobodyCanKeepIsSaidAfterTheVerdictAndFailsNothing(): void
     {
         $this->declares([]);
