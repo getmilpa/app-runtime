@@ -17,6 +17,9 @@ namespace Milpa\AppRuntime\Tests\Operations\Agent;
 use Milpa\AppRuntime\Operations\Agent\LegSettings;
 use Milpa\AppRuntime\Tests\Fixtures\AgentHouse;
 use Milpa\AppRuntime\Tests\Fixtures\AgentToolsPlugin;
+use Milpa\AiGateway\PlanBoard;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -102,6 +105,29 @@ final class LegSettingsTest extends TestCase
         self::assertNull($settings->planBoard('', $house->sessions));
         self::assertNull($settings->planBoard('s', null));
         self::assertNull($this->settings([])->planBoard('s', $house->sessions));
+    }
+
+    /** `SessionPlanBoard` implements an interface of the gateway: without it, loading the adapter is a fatal and not a refusal. */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testAGatewayWithoutAPlanBoardLeavesTheAgentWithoutOneAndRunning(): void
+    {
+        $house = $this->house(['reprojectPlan' => true]);
+        $house->sessions->start('s', 'Lend');
+        self::assertFalse(interface_exists(PlanBoard::class, false), 'nothing has loaded it yet, or this measures nothing');
+        $asked = [];
+        foreach (spl_autoload_functions() as $loader) {
+            spl_autoload_unregister($loader);
+            spl_autoload_register(static function (string $class) use ($loader, &$asked): void {
+                $asked[] = $class;
+                if ($class !== PlanBoard::class) {
+                    $loader($class);
+                }
+            });
+        }
+
+        self::assertNull((new LegSettings($house->access()))->planBoard('s', $house->sessions));
+        self::assertContains(PlanBoard::class, $asked);
     }
 
     /** Do not order what you did not hand over. */
