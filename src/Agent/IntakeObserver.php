@@ -20,6 +20,8 @@ use Milpa\Agent\WindowMessageClass;
 use Milpa\AiGateway\ChannelObserver;
 use Milpa\AiGateway\ReasoningObserver;
 use Milpa\AiGateway\ReturnObserver;
+use Milpa\AppRuntime\Config\SecretArguments;
+use Milpa\AppRuntime\Config\SecretRedaction;
 
 /**
  * El cable entre el canal y el stream.
@@ -76,19 +78,39 @@ final class IntakeObserver implements ChannelObserver, ReasoningObserver, Return
         return $classified;
     }
 
-    /** Graba lo que viajó como un hecho de la sesión, junto a lo que el agente hizo con ello. */
+    /**
+     * Records what travelled as a fact of the session, beside what the agent did with it.
+     *
+     * The payload is kept AS IT TRAVELLED: {@see RedactedLlmService} is what takes the secrets out, before it leaves, and
+     * a record cleaned here would vouch for a request that was not. The window never travelled — it is composed from the
+     * log, whose questions keep the value a person was asked about — so it is redacted here.
+     */
     public function observe(string $uri, array $payload): void
     {
         try {
             $this->sessions->recordModelCall($this->session, ModelCallIntake::fromChannelPayload(
                 $uri,
                 $payload,
-                window: $this->window,
+                window: $this->windowWithoutSecrets(),
             ));
         } catch (\Throwable) {
             // Se pierde la observación, no la corrida. Observar no puede cambiar lo observado, y eso
             // incluye no poder tumbarlo.
         }
+    }
+
+    /** @return list<array{role: string, content: string, class: value-of<WindowMessageClass>}>|null */
+    private function windowWithoutSecrets(): ?array
+    {
+        if ($this->window === null) {
+            return null;
+        }
+        $proposed = SecretArguments::proposedIn($this->sessions->stream($this->session));
+
+        return array_map(
+            fn (array $message): array => [...$message, 'content' => SecretRedaction::inText($message['content'], $this->root, $proposed)],
+            $this->window,
+        );
     }
 
     /**
@@ -103,7 +125,7 @@ final class IntakeObserver implements ChannelObserver, ReasoningObserver, Return
     public function observeReturn(string $uri, array $meta): void
     {
         try {
-            $kept = \Milpa\AppRuntime\Config\SecretRedaction::inResult($meta, $this->root);
+            $kept = SecretRedaction::inResult($meta, $this->root);
             $this->sessions->recordModelReturn($this->session, \is_array($kept) ? $kept : $meta);
         } catch (\Throwable) {
             // Same contract as observe(): observing a channel may not change it.
@@ -119,7 +141,7 @@ final class IntakeObserver implements ChannelObserver, ReasoningObserver, Return
     public function observeReasoning(string $uri, string $reasoning): void
     {
         try {
-            $this->sessions->recordModelReasoning($this->session, \Milpa\AppRuntime\Config\SecretRedaction::inText($reasoning, $this->root));
+            $this->sessions->recordModelReasoning($this->session, SecretRedaction::inText($reasoning, $this->root));
         } catch (\Throwable) {
             // Same contract as observe(): observing a channel may not change it.
         }

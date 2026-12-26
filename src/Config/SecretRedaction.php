@@ -81,12 +81,14 @@ final class SecretRedaction
     /**
      * Redact every secret value from a tool result, in place of structure: strings are masked, the shape
      * and every non-secret value are preserved so the resident still reads the rest.
+     *
+     * @param list<string> $also values to match beside the ones the house keeps ({@see SecretArguments})
      */
-    public static function inResult(mixed $result, ?string $root): mixed
+    public static function inResult(mixed $result, ?string $root, array $also = []): mixed
     {
         return match (true) {
-            \is_string($result) => self::inText($result, $root),
-            \is_array($result) => array_map(static fn (mixed $item): mixed => self::inResult($item, $root), $result),
+            \is_string($result) => self::inText($result, $root, $also),
+            \is_array($result) => array_map(static fn (mixed $item): mixed => self::inResult($item, $root, $also), $result),
             default => $result,
         };
     }
@@ -94,11 +96,13 @@ final class SecretRedaction
     /**
      * Redact every secret value wherever it appears in a string. The rest of the text is untouched — the
      * control the slice measured: the resident keeps reading everything that is not a secret.
+     *
+     * @param list<string> $also values to match beside the ones the house keeps ({@see SecretArguments})
      */
-    public static function inText(string $text, ?string $root): string
+    public static function inText(string $text, ?string $root, array $also = []): string
     {
         try {
-            return str_replace(self::values($root), self::REDACTED, $text);
+            return str_replace(self::values($root, $also), self::REDACTED, $text);
         } catch (\RuntimeException) {
             // Withhold the entire message when credentials cannot be enumerated safely.
             return self::REDACTED;
@@ -109,12 +113,16 @@ final class SecretRedaction
      * Every value the house keeps as a secret, and the forms it takes once encoded, longest first so a secret that
      * contains another (a token that ends in a shorter one) is masked whole instead of leaving its tail dangling.
      *
+     * @param list<string> $also values to match beside the ones the house keeps ({@see SecretArguments})
+     *
+     * @throws \RuntimeException when the house has secrets whose values cannot be read
+     *
      * @return list<string>
      */
-    public static function values(?string $root): array
+    public static function values(?string $root, array $also = []): array
     {
         $values = [];
-        $tree = [$root === null ? [] : SecretOverlay::sobre([], $root), ProviderCredentials::ofTheEnvironment()];
+        $tree = [$root === null ? [] : SecretOverlay::sobre([], $root), ProviderCredentials::ofTheEnvironment(), $also];
         array_walk_recursive(
             $tree,
             static function (mixed $value) use (&$values): void {
@@ -134,17 +142,16 @@ final class SecretRedaction
     /**
      * A value as it appears in the text a tool returns: as it is, inside a JSON string, in a URL and in HTML. The
      * ledger is written from rendered JSON, so a secret with a quote or a slash in it reached it escaped and the
-     * plain match missed it (greenhouse decisions/0628).
+     * plain match missed it (greenhouse decisions/0628). JSON has two ways to write a slash and two to write a letter
+     * that is not ASCII, and the house uses more than one of them.
      *
      * @return list<string>
      */
     private static function encoded(string $value): array
     {
-        $json = json_encode($value, \JSON_UNESCAPED_UNICODE);
         $forms = [$value, rawurlencode($value), htmlspecialchars($value, \ENT_QUOTES | \ENT_SUBSTITUTE)];
-        if (\is_string($json) && \strlen($json) >= 2) {
-            $forms[] = substr($json, 1, -1);
-            $forms[] = substr((string) json_encode($value), 1, -1);
+        foreach ([0, \JSON_UNESCAPED_SLASHES, \JSON_UNESCAPED_UNICODE, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE] as $flags) {
+            $forms[] = substr((string) json_encode($value, $flags), 1, -1);
         }
 
         return array_values(array_filter($forms, static fn (string $f): bool => \strlen($f) >= self::MIN_LENGTH));

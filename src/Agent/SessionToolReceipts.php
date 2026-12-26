@@ -19,6 +19,8 @@ use Milpa\Agent\EffectObservation;
 use Milpa\Agent\SessionEvent;
 use Milpa\Agent\Session;
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Config\SecretArguments;
+use Milpa\AppRuntime\Config\SecretRedaction;
 use Milpa\Command\Consent\ConsentGrant;
 use Milpa\Command\Consent\OperationId;
 use Milpa\Command\Operation;
@@ -71,8 +73,7 @@ final class SessionToolReceipts
             return;
         }
         try {
-            $kept = \Milpa\AppRuntime\Config\SecretRedaction::inText($reason, $this->houseRoot);
-            $arguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($attempt['arguments'], $this->houseRoot);
+            [$arguments, $kept] = $this->withoutSecrets($attempt['tool'], $attempt['arguments'], $reason);
             $this->sessions->recordToolCall($this->session->id, $attempt['tool'], $arguments, $kept, false, false, mb_strlen($kept));
             $this->receiptAttempts[$id]['recorded'] = true;
         } catch (\Throwable) {
@@ -115,6 +116,24 @@ final class SessionToolReceipts
     }
 
     /**
+     * A call as the log keeps it: without the secrets of the house, and without the credential it was handed to declare,
+     * which the house does not hold yet — or never will ({@see SecretArguments}).
+     *
+     * @param array<string, mixed> $arguments
+     *
+     * @return array{0: array<string, mixed>, 1: string} its arguments, and what was answered
+     */
+    private function withoutSecrets(string $tool, array $arguments, string $said): array
+    {
+        $handed = SecretArguments::of($tool, $arguments);
+
+        return [
+            (array) SecretRedaction::inResult(SecretArguments::masked($tool, $arguments), $this->houseRoot, $handed),
+            SecretRedaction::inText($said, $this->houseRoot, $handed),
+        ];
+    }
+
+    /**
      * A CALL TO SOMETHING THE SESSION WAS NOT OFFERED IS KEPT (greenhouse decisions/0601; decided by Rod on
      * 2026-10-08). The loop answered it by itself and nothing reached this gate: no question was asked and nothing
      * ran. What is written is a refused call — the name that was called, its arguments, and why it was not on the
@@ -130,12 +149,11 @@ final class SessionToolReceipts
     public function notOffered(string $tool, array $arguments, string $because, string $reason): void
     {
         $said = (string) json_encode(['ok' => false, 'not_offered' => true, 'because' => $because, 'error' => $reason], \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE);
-        $kept = \Milpa\AppRuntime\Config\SecretRedaction::inText($said, $this->houseRoot);
-        $keptArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
+        [$keptArguments, $kept] = $this->withoutSecrets($tool, $arguments, $said);
         $this->sessions->recordToolCall(
             $this->session->id,
             $tool,
-            \is_array($keptArguments) ? $keptArguments : $arguments,
+            $keptArguments,
             $kept,
             false,
             false,
@@ -165,8 +183,7 @@ final class SessionToolReceipts
         if ($id !== null && $this->receiptAttempts[$id]['planned']) {
             // Planning validates a contract but runs no handler: no prerequisite, loop, trial, inverse or effect.
             if (!$this->esContabilidad($tool)) {
-                $kept = \Milpa\AppRuntime\Config\SecretRedaction::inText($result, $this->houseRoot);
-                $safeArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
+                [$safeArguments, $kept] = $this->withoutSecrets($tool, $arguments, $result);
                 $this->sessions->recordToolCall($this->session->id, $tool, $safeArguments, $kept, $ok, false, mb_strlen($kept));
             }
             $this->callReceiptRecorded($tool, $arguments);
@@ -255,8 +272,7 @@ final class SessionToolReceipts
         // surface paints and what `agent:result` hands back: a secret kept here travels from here. Measured on
         // published 0.211.1 (evidence/1130): the model was sent `[secret]` and this log kept the key. The
         // observers above saw the call as it was; what is WRITTEN is the redacted answer, and its length.
-        $kept = \Milpa\AppRuntime\Config\SecretRedaction::inText($result, $this->houseRoot);
-        $keptArguments = \Milpa\AppRuntime\Config\SecretRedaction::inResult($arguments, $this->houseRoot);
+        [$keptArguments, $kept] = $this->withoutSecrets($tool, $arguments, $result);
         // A PROMOTION ASKED FOR AGAIN CHANGED NOTHING (greenhouse decisions/0586). The house answers «already
         // promoted» — ok, and nothing written — to a promotion of a trial it has already applied. The operation
         // mutates; THIS call did not. Kept as a mutation it read as a change of the house to everyone who counts
@@ -268,7 +284,7 @@ final class SessionToolReceipts
         $seqDeLaLlamada = $this->sessions->recordToolCall(
             $this->session->id,
             $tool,
-            \is_array($keptArguments) ? $keptArguments : $arguments,
+            $keptArguments,
             $kept,
             $ok,
             $operacion instanceof Operation && $operacion->mutating && !$nadaCambio,

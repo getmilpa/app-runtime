@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Operations\Agent;
 
 use Milpa\AiGateway\LlmService;
 use Milpa\AiGateway\RunTermination;
+use Milpa\AppRuntime\Agent\RedactedLlmService;
 use Milpa\AppRuntime\Config\AgentEndpoint;
 use Milpa\AppRuntime\Config\ProviderCredentials;
 use Milpa\AppRuntime\Support\Capabilities;
@@ -93,7 +94,16 @@ final readonly class ProviderAccess
         }
         [$provider, $key, $model] = $credential;
 
-        return new LlmService($key, $model, $provider, new NullLogger(), baseUrl: $this->baseUrl(), extraHeaders: $this->headers());
+        return new RedactedLlmService(
+            $this->house->root(),
+            static fn (): array => [],
+            $key,
+            $model,
+            $provider,
+            new NullLogger(),
+            baseUrl: $this->baseUrl(),
+            extraHeaders: $this->headers(),
+        );
     }
 
     /**

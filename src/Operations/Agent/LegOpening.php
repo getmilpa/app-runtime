@@ -23,11 +23,14 @@ use Milpa\AppRuntime\Agent\LegWindow;
 use Milpa\AppRuntime\Agent\ObservedExecutor;
 use Milpa\AppRuntime\Agent\RunLease;
 use Milpa\AppRuntime\Config\AgentEndpoint;
+use Milpa\AppRuntime\Config\SecretArguments;
+use Milpa\AppRuntime\Config\SecretRedaction;
 use Milpa\AppRuntime\Operations\RecipeOperations;
 use Milpa\AppRuntime\Support\Capabilities;
 use Milpa\AppRuntime\Support\Operations;
 use Milpa\Console\McpProjector;
 use Milpa\EventStore\Event;
+use Milpa\EventStore\InMemoryEventStore;
 
 /**
  * The session a leg runs in: started or resumed, its window composed, its declarations and consent seeded, and the turn
@@ -120,7 +123,7 @@ final readonly class LegOpening
 
         $inherited = $leg->window?->inheritedContext();
         $leg->history = $session->window($inherited);
-        $leg->compacted = $this->host->compactor()->compactIfNeeded($store, $session) !== null;
+        $leg->compacted = $this->compact($store, $session);
         if ($leg->compacted) {
             // Read again: sending the old window would do the work of compacting without collecting the benefit.
             $session = $store->load($leg->session);
@@ -129,6 +132,34 @@ final readonly class LegOpening
         $leg->declaredWindow = $session?->classifiedWindow($inherited);
 
         return null;
+    }
+
+    /**
+     * Compact the session if it is time to, with no secret in the summary that is kept.
+     *
+     * The summary is written from the log, whose questions keep the value a person was asked about, and the compactor
+     * appends what it wrote: so it writes on a copy of the stream, and what this session keeps is that text redacted. A
+     * house that cannot read its secrets does not compact — it throws before anything is written.
+     */
+    private function compact(SessionStore $store, Session $session): bool
+    {
+        $compactor = $this->host->compactor();
+        if (!$compactor->shouldCompact($session)) {
+            return false;
+        }
+        $stream = $store->stream($session->id);
+        $secrets = SecretRedaction::values($this->host->redactRoot(), SecretArguments::proposedIn($stream));
+        $copy = new InMemoryEventStore();
+        array_walk($stream, $copy->append(...));
+        $draft = new SessionStore($copy);
+        $summary = $compactor->compactIfNeeded($draft, $session);
+        if ($summary === null) {
+            return false;
+        }
+        $compacted = array_reverse($draft->stream($session->id))[0];
+        $store->compact($session->id, str_replace($secrets, SecretRedaction::REDACTED, $summary), (int) $compacted->payload['through']);
+
+        return true;
     }
 
     /**

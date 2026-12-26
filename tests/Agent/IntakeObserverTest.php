@@ -223,6 +223,28 @@ final class IntakeObserverTest extends TestCase
     }
 
     /**
+     * The window is composed from the log, where a question keeps the value a person was asked about. It is recorded
+     * beside a request that no longer carries it, so it does not carry it either. The request is kept as it travelled:
+     * cleaned here, the log would vouch for one that was not clean.
+     */
+    public function testTheRecordedWindowLeavesOutWhatTheSessionProposedAsASecret(): void
+    {
+        $store = new SessionStore(new InMemoryEventStore());
+        $store->start('s1', 'declare it');
+        $why = (string) json_encode(['operation' => 'provider:declare', 'arguments' => ['key' => 'a.b', 'value' => 'whsec_9a8b7c6d']]);
+        $store->ask('s1', new \Milpa\Agent\PendingQuestion('perm:provider:declare', 'Run it?', why: $why));
+        $window = [['role' => 'user', 'content' => 'yes — ' . $why, 'class' => 'turn']];
+        $wire = [['role' => 'user', 'content' => 'whsec_9a8b7c6d']];
+
+        (new IntakeObserver($store, 's1', $window))->observe('https://model.example', ['messages' => $wire]);
+
+        $calls = array_values(array_filter($store->stream('s1'), static fn ($event): bool => $event->type === 'session.model_called'));
+        self::assertCount(1, $calls);
+        self::assertSame([['role' => 'user', 'content' => 'yes — ' . str_replace('whsec_9a8b7c6d', '[secret]', $why), 'class' => 'turn']], $calls[0]->payload['window']);
+        self::assertSame($wire, $calls[0]->payload['messages']);
+    }
+
+    /**
      * OBSERVING MAY NOT BREAK WHAT IT OBSERVES.
      *
      * A recorder that throws would turn a working agent into a broken one the moment somebody asked
