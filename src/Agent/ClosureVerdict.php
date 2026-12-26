@@ -90,6 +90,11 @@ final class ClosureVerdict
      * ({@see HouseExecutedWork}); this line is what tells a builder that tried from one that did not. Absent when
      * nothing was rehearsed.
      *
+     * WHAT A TRIAL VERIFIED COUNTS ONCE ITS BYTES LAND (decisions/0673): a class judged in a trial has a current
+     * verification when that trial was promoted and the house still holds the very bytes the judge read
+     * ({@see PromotedVerifications}). It settles what the class owed; it is not by itself the positive evidence a
+     * session needs, and what no promotion carried verifies nothing.
+     *
      * WHAT IS MISSING, BY OBJECTIVE (`objectives`, greenhouse evidence/1324): beside a verdict that does not close, when
      * each thing last changed, where that change is, what a judge said of it, and every reason it holds the closure by
      * ({@see ClosureSummary}). `$summarized` is false for whoever only asks whether it closed.
@@ -185,8 +190,8 @@ final class ClosureVerdict
             $observation = null;
         }
 
-        $artifacts = array_values(array_filter($facts->workState()['artifacts'] ?? [], 'is_array'));
-        foreach ($artifacts as $key => $entry) {
+        $artifacts = PromotedVerifications::of($stream)->beside(array_values(array_filter($facts->workState()['artifacts'] ?? [], 'is_array')));
+        foreach (array_filter($artifacts, static fn (array $entry): bool => ($entry['promoted']['state'] ?? null) !== 'current') as $key => $entry) {
             $verification = $entry['verification'] ?? null;
             $artifact = \is_array($entry['artifact'] ?? null) && \is_string($entry['artifact']['value'] ?? null)
                 ? $entry['artifact']['value']

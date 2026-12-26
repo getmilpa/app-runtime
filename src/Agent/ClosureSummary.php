@@ -36,7 +36,8 @@ use Milpa\EventStore\Event;
  * {@see ClosureVerdict} decides; `missing` carries its reasons word for word, every one of them, and an objective with
  * an empty `missing` holds nothing. `admission` is where the last change that succeeded is — in the house, or only in a
  * trial — and, for a verb, whether a person admitted it. A judge that spoke inside a trial is said as that —
- * `in_a_trial`, with its words — and never as a verification: the verdict does not take it for one.
+ * `in_a_trial`, with its words — and not as a verification, until the bytes it judged land
+ * ({@see PromotedVerifications}): then it is `current`, or `superseded` with the change that took it back.
  */
 final class ClosureSummary
 {
@@ -183,6 +184,9 @@ final class ClosureSummary
      */
     private static function judged(array $entry, ?array $made, array $results): array
     {
+        if (\is_array($entry['promoted'] ?? null)) {
+            return $entry['promoted'];
+        }
         $verdict = $entry['verification'];
         if (\is_array($verdict)) {
             $state = $verdict['verified'] === true ? ($entry['state'] === 'verified' ? 'current' : 'superseded') : 'red';

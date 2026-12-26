@@ -1305,6 +1305,11 @@ nobody installed. The first write prepares it, and one that failed to prepare is
 `work:snapshot` answers `closure`: whether the session would close now, and `objectives`, one row for each task, class
 and verb it recorded, with its last change, where that change is, what verified it and every reason still missing.
 
+In that `closure`, a class verified in a trial counts as verified once the trial is promoted. Before, no call could give
+one written in a trial its verification. It counts while the house holds the same bytes the check read, by SHA-256: a
+later change to the file, an undo, or a trial left open with a change to it takes it back until it is verified again. A
+trial that nobody promoted verifies nothing.
+
 `capabilities:enable` answers `catalogue`: the source, date and signature of the index it was resolved with. Those facts
 stood at the root of the answer (`verified`, `derived_at`, `age_seconds`, `index_source`, `registry`, `signature`,
 `key_id`, `fallback_reason`), where `verified: no` read as an install that failed its check. A script that read them
