@@ -39,6 +39,9 @@ use Milpa\Command\Operation;
  */
 final class ScreenOperations implements CommandProvider
 {
+    /** A command that takes nothing says so: left undeclared, a flag it does not have was dropped in silence. */
+    private const NO_INPUT = ['type' => 'object', 'properties' => [], 'required' => [], 'additionalProperties' => false];
+
     /**
      * @param list<string> $types the component types a screen may be declared as (data-table, state-machine,
      *                            …); an unknown type is refused so a screen never registers against a class
@@ -113,6 +116,7 @@ final class ScreenOperations implements CommandProvider
                 name: 'screen:types',
                 description: 'List registered components that can render as HTML screens and round-trip actions. Names come from the live registry, including plugins registered after boot.',
                 handler: fn (array $input): array => ($this->registry)()?->catalogue() ?? ['types' => [], 'unavailable' => []],
+                inputSchema: self::NO_INPUT,
                 effects: EffectProfile::readOnly(),
                 outputSchema: ['type' => 'object', 'properties' => ['types' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => ['name' => ['type' => 'string']]]]]],
             )]),
@@ -120,6 +124,7 @@ final class ScreenOperations implements CommandProvider
                 name: 'screen:readings',
                 description: 'List the readings this house lends to its screens: live data a screen binds to with source {reading, arguments} — what each shows, the arguments it takes, the props (or word inputs) it fills, and who may see it. The house wrote them; a screen only names one.',
                 handler: fn (array $input): array => ['readings' => ($this->readings)()?->catalogue() ?? []],
+                inputSchema: self::NO_INPUT,
                 effects: EffectProfile::readOnly(),
                 outputSchema: ['type' => 'object', 'properties' => ['readings' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => ['name' => ['type' => 'string']]]]]],
             )]),
@@ -181,6 +186,7 @@ final class ScreenOperations implements CommandProvider
                 name: 'screen:list',
                 description: 'List the live screens declared at runtime — name, where each is served, and its shape. Read-only.',
                 handler: fn (array $input): array => ['screens' => $this->store->catalogue()],
+                inputSchema: self::NO_INPUT,
                 effects: EffectProfile::readOnly(),
             ),
             new Operation(

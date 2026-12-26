@@ -202,12 +202,13 @@ final class HouseStart
             !$unfounded => null,
             $recipe !== null => [
                 'step' => 'become a domain',
-                'command' => Capabilities::cli() . 'recipe:apply --recipe=' . basename($recipe, '.json'),
+                'command' => Capabilities::cli() . 'recipe:apply --recipe=' . basename($recipe, '.json') . ' --sign',
                 'why' => 'a recipe originates governed work: the foundation, the capabilities it needs and the scaffolds, each through the gate — it pauses for your consent; answer with agent:answer and call it again',
             ],
             isset($offered['foundation:found']) => [
                 'step' => 'found the house',
-                'command' => Capabilities::cli() . 'foundation:found',
+                // The two fields the rite requires, to be filled in: a «…» left there is refused before anything is written.
+                'command' => Capabilities::cli() . 'foundation:found --domain="…" --objective="…" --sign',
                 'why' => 'until a domain and an objective are declared, the agent can only read',
             ],
             default => null,

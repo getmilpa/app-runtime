@@ -133,11 +133,7 @@ final class TheFirstHourTest extends TestCase
         self::assertContains('php bin/coa capabilities:enable milpa/auth --sign', $bare);
         // EVERY TAUGHT COMMAND RUNS. A privileged one printed without `--sign` is refused the moment
         // somebody types it, which is worse than not offering it (greenhouse decisions/0241).
-        foreach ($bare as $command) {
-            if (str_starts_with($command, 'php bin/coa capabilities:enable ')) {
-                self::assertStringEndsWith(' --sign', $command, sprintf('«%s» would be refused as printed', $command));
-            }
-        }
+        self::assertRunsAsPrinted($bare);
         $vendor = $this->vendorWith([
             $this->package('milpa/devtools', 'devtools'),
             $this->package('milpa/auth', 'identity'),
@@ -204,24 +200,41 @@ final class TheFirstHourTest extends TestCase
         file_put_contents($this->root . '/recipes/notes.json', '{}');
 
         $commands = array_column($this->booted()->houseStart()['next'], 'command');
-        self::assertNotContains('php bin/coa recipe:apply --recipe=notes', $commands, 'a recipe on disk is not a step when recipe:apply is not offered');
-        self::assertContains('php bin/coa foundation:found', $commands, 'an unfounded app without a recipe to apply is told to found itself');
+        $apply = 'php bin/coa recipe:apply --recipe=notes --sign';
+        // With the two fields the rite requires. Left as they are, they are refused as a placeholder, before a write.
+        $found = 'php bin/coa foundation:found --domain="…" --objective="…" --sign';
+        self::assertNotContains($apply, $commands, 'a recipe on disk is not a step when recipe:apply is not offered');
+        self::assertContains($found, $commands, 'an unfounded app without a recipe to apply is told to found itself');
+        self::assertRunsAsPrinted($commands);
 
         // POSITIVE CONTROL: the same recipe, now with recipe:apply offered AND the governed runtime switched on —
         // the step appears and displaces the founding one.
         $this->declareOperations(['AgentOperations', 'CapabilityOperations', 'FoundationOperations', 'RecipeOperations']);
         $grown = $this->vendorWith([$this->package('milpa/agent', 'agent')]);
         $commands = array_column($this->booted()->houseStart($grown)['next'], 'command');
-        self::assertContains('php bin/coa recipe:apply --recipe=notes', $commands);
-        self::assertNotContains('php bin/coa foundation:found', $commands);
+        self::assertContains($apply, $commands);
+        self::assertNotContains($found, $commands);
+        self::assertRunsAsPrinted($commands);
 
         // Without the session store the recipe would refuse (measured on cattle, evidence/0562), so the house
         // names milpa/agent first and the recipe not yet. The gate is milpa/tool-runtime's (decisions/0225):
         // the model gateway is NOT asked for — a door a human opens needs no model on the other side.
         $bare = array_column($this->booted()->houseStart($this->vendorWith([]))['next'], 'command');
-        self::assertNotContains('php bin/coa recipe:apply --recipe=notes', $bare);
+        self::assertNotContains($apply, $bare);
         self::assertContains('php bin/coa capabilities:enable milpa/agent --sign', $bare);
         self::assertNotContains('php bin/coa capabilities:enable milpa/ai-gateway', $bare, 'the door does not need the model gateway');
+    }
+
+    /**
+     * Every step but the server changes this house, so every line but that one is printed signed.
+     *
+     * @param list<string> $commands
+     */
+    private static function assertRunsAsPrinted(array $commands): void
+    {
+        foreach (array_diff($commands, ['php bin/coa serve']) as $command) {
+            self::assertStringEndsWith(' --sign', $command, sprintf('«%s» would be refused as printed', $command));
+        }
     }
 
     #[Test]
