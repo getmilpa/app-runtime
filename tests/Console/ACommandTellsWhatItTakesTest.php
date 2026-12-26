@@ -15,10 +15,17 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Console;
 
 use Milpa\AppRuntime\Console\Application;
+use Milpa\AppRuntime\Console\CommandHelp;
 use Milpa\AppRuntime\Console\ConsoleHelp;
+use Milpa\AppRuntime\Console\RunnerInput;
+use Milpa\AppRuntime\Console\UnsignedTerminal;
 use Milpa\AppRuntime\Operations\AgentOperations;
 use Milpa\AppRuntime\Operations\FoundationOperations;
+use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
+use Milpa\Command\Effect\Externality;
+use Milpa\Command\Effect\Mutation;
+use Milpa\Command\Effect\Reversibility;
 use Milpa\Command\Operation;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -227,5 +234,40 @@ final class ACommandTellsWhatItTakesTest extends TestCase
         [, $text] = $this->coa('list');
         preg_match_all('/^  (\S+)  /m', $text, $listed);
         self::assertEqualsCanonicalizing($listed[1], array_keys($rows), 'the same commands the text lists');
+    }
+
+    /**
+     * An operation may declare its empty `properties` as an object, which is how JSON Schema writes it. Read as an array
+     * it ended the process: `--help` of a command that signs, and the line offered to whoever called it unsigned.
+     */
+    public function testAnOperationWhosePropertiesAreAnObjectIsToldLikeAnyOther(): void
+    {
+        $shapes = [];
+        foreach ([[], new \stdClass()] as $properties) {
+            $operation = new Operation(
+                name: 'shelf:clear',
+                description: 'Empty the shelf',
+                handler: static fn (): array => ['ok' => true],
+                inputSchema: ['type' => 'object', 'properties' => $properties],
+                mutating: true,
+                scopes: ['shelf:clear'],
+                effects: new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::ManualRecovery, Authority::Privileged),
+            );
+            $shapes[] = [
+                CommandHelp::operation($operation),
+                UnsignedTerminal::signedLineOrNull($operation, ['dry_run' => true, 'all' => false, 'row' => 'a']),
+                UnsignedTerminal::lasts($operation, ['dry_run' => true]),
+            ];
+        }
+
+        self::assertSame($shapes[0], $shapes[1]);
+        self::assertSame([true, "php bin/coa shelf:clear --dry-run --row='a' --sign", true], [$shapes[1][0]['signature'], $shapes[1][1], $shapes[1][2]]);
+
+        // The control: with the field declared, the same call is a preview and its «no» is said.
+        $declared = (object) ['dry_run' => ['type' => 'boolean'], 'all' => ['type' => 'boolean']];
+        $operation = new Operation(name: 'shelf:clear', description: '', handler: static fn (): array => [], inputSchema: ['type' => 'object', 'properties' => $declared], mutating: true);
+        self::assertStringContainsString('--all=\'false\'', (string) UnsignedTerminal::signedLineOrNull($operation, ['all' => false]));
+        self::assertFalse(UnsignedTerminal::lasts($operation, ['dry_run' => true]));
+        self::assertSame([['boolean'], []], [RunnerInput::types($operation, 'all'), RunnerInput::types($operation, 'row')]);
     }
 }

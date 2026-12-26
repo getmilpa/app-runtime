@@ -1289,6 +1289,8 @@ did not know: `coa serve --port 8770` listened on port 1, and `coa routes:list -
   loose `true` or `false`, and nothing is signed.
 - **`coa update` and `coa repair` refuse a flag they do not have, and a word that names no package.** `coa update
   --dryrun` used to update. Their flags are the ones `--help` lists; `--sign` and `--json` are not among them.
+- **`ui:theme:get`, `ui:theme:reset`, `screen:types`, `screen:readings` and `screen:list` take nothing, and say so.**
+  `coa ui:theme:reset --dry-run --sign` used to delete the theme.
 - **`coa sandbox:undo` and `coa plugins:disable-unsafe` on a house that does not boot** follow the same rule.
 - **`coa standing:suspend` does not**: a stop is never sent back for how it was worded. Whatever is not its grant is
   its reason.
@@ -1303,6 +1305,9 @@ with their types and defaults, and whether it asks for a signature. It used to p
 `http:expose`, `http:unexpose` and `http:openapi` take `--dry-run`. It passes the same guards, asks the same boot
 witness about the file as it would be, and answers the exact lines of `config/http.php` it would change. It writes
 nothing and asks for no signature.
+
+`coa house:start` prints the founding and the recipe steps as they run: with `--sign`, and with the two fields founding
+requires for you to fill in.
 
 `coa mcp` in a house without `milpa/mcp-server` now leaves with 1 instead of 0, and names the line that switches it on.
 

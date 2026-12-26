@@ -36,6 +36,9 @@ final class ThemeOperations implements CommandProvider
     /** Scope required to mutate or reset a house's visual theme configuration. */
     public const SCOPE = 'milpa:ui:theme';
 
+    /** A command that takes nothing says so. Left undeclared, `ui:theme:reset --dry-run --sign` deleted the theme. */
+    private const NO_INPUT = ['type' => 'object', 'properties' => [], 'required' => [], 'additionalProperties' => false];
+
     public function __construct(
         private readonly ThemeStore $store,
     ) {
@@ -53,6 +56,7 @@ final class ThemeOperations implements CommandProvider
                 name: 'ui:theme:get',
                 description: 'Inspect the house visual theme specification, its WCAG 2.1 contrast verification report, layered CSS token output, and TUI palette projection. Read-only.',
                 handler: fn (array $input): array => $this->get(),
+                inputSchema: self::NO_INPUT,
                 effects: EffectProfile::readOnly(),
             ),
             new Operation(
@@ -114,6 +118,7 @@ final class ThemeOperations implements CommandProvider
                 name: 'ui:theme:reset',
                 description: 'Reset the house visual theme back to Milpa defaults by removing config/theme.json.',
                 handler: fn (array $input): array => $this->reset(),
+                inputSchema: self::NO_INPUT,
                 mutating: true,
                 scopes: [self::SCOPE],
                 effects: new EffectProfile(

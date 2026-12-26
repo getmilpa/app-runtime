@@ -91,7 +91,7 @@ final class CommandHelp
             'usage' => Capabilities::cli() . $command . implode('', $words) . ($optional ? ' [flags]' : '') . ($signs ? ' --sign' : ''),
             'flags' => $flags,
             'signature' => $signs,
-            ...($signs && isset($operation->inputSchema['properties']['dry_run']) && !self::signs($operation, ['dry_run' => true]) ? ['unsigned_dry_run' => true] : []),
+            ...($signs && RunnerInput::declares($operation, 'dry_run') && !self::signs($operation, ['dry_run' => true]) ? ['unsigned_dry_run' => true] : []),
         ];
     }
 
