@@ -1275,6 +1275,22 @@ $response = $handler->handle($request);
 
 ## Upgrading
 
+### After 0.251.2 — the terminal runs only what it heard
+
+`coa` used to read a flag with no `=` as «yes», drop the word after it, and leave out in silence a flag or a word it
+did not know: `coa serve --port 8770` listened on port 1, and `coa routes:list --dry-run` ran.
+
+- **A value may follow its flag**: `--port 8770` and `--port=8770` say the same. A value that begins with a dash goes
+  after the `=`, except a negative number where a number is expected. `--` ends the flags.
+- **A flag that is not a switch needs its value.** `coa serve --port` is refused, exit 1, and nothing runs.
+- **A flag the operation does not declare, and a word with no place, are refused** the same way, for every operation
+  that declares its input. A word never replaces a field that a flag already names.
+- **`coa sandbox:undo` and `coa plugins:disable-unsafe` on a house that does not boot** follow the same rule.
+- **`coa standing:suspend` does not**: a stop is never sent back for how it was worded. Whatever is not its grant is
+  its reason.
+
+A script that relied on a word or a flag being ignored now stops, and the message names it.
+
 ### After 0.220.2 — a token minted with no scopes holds none (breaking)
 
 **This one breaks on purpose.** Up to 0.220.2 a token minted with no scopes — `token:new --actor=ci` with

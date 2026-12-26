@@ -230,7 +230,8 @@ final class UnsignedTerminal
                 continue;
             }
             $text = match (true) {
-                $value === true => null,
+                // Bare only where the terminal reads a bare flag as «yes» ({@see RunnerInput::terminal()}).
+                $value === true => isset($op->inputSchema['properties'][$name]) && !RunnerInput::isSwitch($op, (string) $name) ? 'true' : null,
                 \is_scalar($value) => (string) $value,
                 default => (string) json_encode($value, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE),
             };

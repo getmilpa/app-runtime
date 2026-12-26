@@ -129,12 +129,11 @@ final class WhatTheTerminalTellsTheJudgeIsWhatItsRunnerHandsOnTest extends TestC
         $expected = ['--first=alpha', '--save_as=a-b=c', '--last=end', '--sign'];
 
         self::assertSame([$expected, null], RunnerInput::terminal($operation, $argv));
-        self::assertSame([$expected, null], RunnerInput::terminal($operation, [...$argv, 'extra'], recovery: true));
         self::assertSame(
             [[], '«extra» was given without a flag, and «lab:two_words» takes only 2 that way. Nothing ran. Name what it is: --first, --save-as, --last.'],
             RunnerInput::terminal($operation, [...$argv, 'extra'])
         );
-        self::assertSame([['--save_as=', '--debug'], null], RunnerInput::terminal($operation, ['--save-as=', '--debug']));
+        self::assertSame([['--save_as='], null], RunnerInput::terminal($operation, ['--save-as=']));
         self::assertNull(RunnerInput::unsignedRefusal($operation, [], null));
     }
 }

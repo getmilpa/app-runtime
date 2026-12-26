@@ -74,6 +74,25 @@ final class DisableUnsafeWithoutBootTest extends TestCase
         self::assertFileDoesNotExist($this->root . '/storage/plugins.json');
     }
 
+    /** Recovery is not a door where a word is dropped: turning off half of what was named would look like all of it. */
+    public function testWhatItWasNotAbleToHearTurnsNothingOff(): void
+    {
+        foreach ([
+            '«Other» was given without a flag, and «plugins:disable-unsafe» takes only 1 that way.' => ['Blog', 'Other'],
+            "unknown field 'dry_run': «plugins:disable-unsafe» has no flag --dry-run." => ['--name=Blog', '--dry-run'],
+            '--name needs a value (string) and got none.' => ['--name'],
+        ] as $says => $typed) {
+            [$exit, $out] = $this->coa(['plugins:disable-unsafe', ...$typed, '--sign']);
+
+            self::assertSame(1, $exit, $out);
+            self::assertStringContainsString($says . ' Nothing ran.', $out);
+            self::assertFileDoesNotExist($this->root . '/storage/plugins.json');
+        }
+
+        [$exit, $out] = $this->coa(['plugins:disable-unsafe', '--name', 'Blog', '--sign']);
+        self::assertSame(0, $exit, $out);
+    }
+
     public function testAKeyWithoutPluginsWriteIsRefused(): void
     {
         (new FileEnrollmentStore($this->root . '/storage/identity/enrollments.json'))->record(new IdentityEnrolled((new LabSigner())->fingerprint, ['agent:run', 'agent:read'], 'key:0000'));

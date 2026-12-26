@@ -114,8 +114,8 @@ final readonly class HouseRecovery
         }
         // THE SAME RULE FOR AN UNSIGNED CALL AS THE ORDINARY DOOR (greenhouse decisions/0522): a lasting change is never
         // made as the terminal. No receipt is cited here: every call signs.
-        [$tokens] = RunnerInput::terminal($operation, $argv, recovery: true);
-        $refusal = RunnerInput::unsignedRefusal($operation, $tokens, null);
+        [$tokens, $unheard] = RunnerInput::terminal($operation, $argv);
+        $refusal = $unheard ?? RunnerInput::unsignedRefusal($operation, $tokens, null);
         if ($refusal !== null) {
             return ConsoleOutput::refused($renderer->presentError($refusal));
         }
