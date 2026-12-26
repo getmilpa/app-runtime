@@ -156,30 +156,39 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      * Tells the installed boundary which of the catalogue's operations are typed by `permission`, and hands the
      * catalogue back unchanged.
      *
+     * Where an operation is written is asked only when two of them answer to one identity: reading it takes a
+     * reflection of the handler, and most catalogues have no two.
+     *
+     * A PART OF THE CATALOGUE TELLS LESS. It cannot say that an identity has only one operation, nor which operations
+     * this house has: a process that was told a part keeps what it knew, and where it knew nothing the judge of
+     * standing grants still says that this process was never told ({@see verdict()}).
+     *
      * @param list<Operation> $operations
+     * @param bool            $whole      whether these are all the operations of the house
      *
      * @return list<Operation>
      */
-    public static function catalogue(\Milpa\Interfaces\Di\DIContainerInterface $container, array $operations): array
+    public static function catalogue(\Milpa\Interfaces\Di\DIContainerInterface $container, array $operations, bool $whole = true): array
     {
         $boundary = $container->has(OperationBoundary::class) ? $container->get(OperationBoundary::class) : null;
         if ($boundary instanceof self) {
             $told = [];
             foreach ($operations as $operation) {
-                $told[(new OperationId($operation->name))->canonical][self::writtenAt($operation)] = true;
-            }
-            foreach ($told as $identity => $written) {
-                if (\count($written) > 1) {
-                    $boundary->twice[$identity] = array_keys($written);
-                } elseif (isset($boundary->twice[$identity])) {
-                    unset($boundary->twice[$identity]);
-                }
-            }
-            foreach ($operations as $operation) {
+                $told[(new OperationId($operation->name))->canonical][] = $operation;
                 if ($operation->permission !== null) {
                     $boundary->permissioned[McpProjector::toolName($operation->name)] = $operation;
                 }
-                $boundary->catalogued[(new OperationId($operation->name))->canonical] = $operation;
+            }
+            foreach ($told as $identity => $named) {
+                $written = \count($named) > 1 ? array_values(array_unique(array_map(self::writtenAt(...), $named))) : [];
+                if (\count($written) > 1) {
+                    $boundary->twice[$identity] = $written;
+                } elseif ($whole) {
+                    unset($boundary->twice[$identity]);
+                }
+                if ($whole) {
+                    $boundary->catalogued[$identity] = $named[array_key_last($named)];
+                }
             }
         }
 
