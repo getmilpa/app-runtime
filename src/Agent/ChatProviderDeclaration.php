@@ -112,6 +112,8 @@ final class ChatProviderDeclaration
 
     private static function isDeclaration(string $tool): bool
     {
-        return McpProjector::toolName($tool) === McpProjector::toolName(self::OPERATION);
+        // A model may qualify a name or vary its case and separators. Protect the arguments even when
+        // the tool is unknown. This comparison must never turn a misspelling into an executable alias.
+        return preg_match('/(?:^|[^a-z0-9])provider[^a-z0-9]*declare[^a-z0-9]*\z/i', $tool) === 1;
     }
 }
