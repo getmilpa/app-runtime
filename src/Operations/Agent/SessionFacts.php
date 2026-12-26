@@ -30,13 +30,15 @@ final readonly class SessionFacts
     /**
      * @param \Closure(): ?SessionStore                                                $sessionStore where this app keeps its sessions
      * @param \Closure(string): array{0: PolicyProvider|null, 1: SessionIdentity|null} $identity     the policy and the admission of the house at a root
+     * @param (\Closure(): SessionClosure)|null                                        $closure      the verdict a leg would record now; null says nothing of it
      */
-    public function __construct(private HouseAccess $house, private \Closure $sessionStore, private \Closure $identity)
+    public function __construct(private HouseAccess $house, private \Closure $sessionStore, private \Closure $identity, private ?\Closure $closure = null)
     {
     }
 
     /**
-     * The session's work state, derived once from its own stream (D-06, greenhouse decisions/0187).
+     * The session's work state, derived once from its own stream (D-06, greenhouse decisions/0187) — and, beside it, the
+     * verdict its leg would record if it ended now, with what each objective lacks (greenhouse evidence/1324).
      *
      * @param array<string, mixed> $input
      *
@@ -50,11 +52,17 @@ final readonly class SessionFacts
         }
 
         $store = ($this->sessionStore)();
-        if ($store === null || $store->load($session) === null) {
+        $loaded = $store?->load($session);
+        if ($store === null || $loaded === null) {
             return ['ok' => false, 'error' => 'the session «' . $session . '» does not exist here'];
         }
+        $said = WorkSnapshot::fromEvents($session, $store->stream($session))->toArray();
+        if ($this->closure === null) {
+            return $said;
+        }
 
-        return WorkSnapshot::fromEvents($session, $store->stream($session))->toArray();
+        // Ahead of the lists: a reader with a small budget is cut at the end.
+        return \array_slice($said, 0, 3) + ['closure' => ($this->closure)()->standing($store, $loaded)] + $said;
     }
 
     /**

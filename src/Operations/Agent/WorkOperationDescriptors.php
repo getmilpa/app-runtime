@@ -109,7 +109,7 @@ final readonly class WorkOperationDescriptors
             )] : []),
             new Operation(
                 name: 'work:snapshot',
-                description: 'Where the WORK stands in one call, derived from the session\'s own stream: objective, materialized, verified, blocked, unclosable, next executable actions and the house debt — so nothing is re-derived by re-reading files (greenhouse decisions/0187, D-06)',
+                description: 'Where the WORK stands in one call, derived from the session\'s own stream: objective, materialized, verified, blocked, unclosable, next executable actions, the house debt, and the closure as it would be recorded now with what each objective lacks — so nothing is re-derived by re-reading files (greenhouse decisions/0187, D-06)',
                 handler: fn (array $input): array => $this->facts->workSnapshot($input),
                 inputSchema: [
                     'type' => 'object',
@@ -128,6 +128,7 @@ final readonly class WorkOperationDescriptors
                         'ok' => ['type' => 'boolean'],
                         'session' => ['type' => 'string'],
                         'objective' => ['type' => 'string', 'description' => 'The plan of record — the criterion the rest is judged by'],
+                        'closure' => ['type' => 'object', 'description' => 'The verdict the house would record if the leg ended now: verified, reasons, scope and — while it does not close — objectives, one row per todo, verb or artifact with its last change, where that change is (admission), its current verification and what it is missing'],
                         'materialized' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Artifacts a mutating call\'s own ok:true proved into being'],
                         'verified' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Artifacts whose latest producer-declared verdict is still positive'],
                         'blocked' => ['type' => 'array', 'items' => ['type' => 'object'], 'description' => 'What a human must decide: the pending question and any blocked todo'],

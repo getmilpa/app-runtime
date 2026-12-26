@@ -1,0 +1,152 @@
+<?php
+
+/**
+ * This file is part of milpa/app-runtime.
+ *
+ * (c) Rodrigo Vicente - TeamX Agency — https://teamx.agency <hola@teamx.agency>
+ *
+ * @license Apache-2.0
+ *
+ * @link    https://github.com/getmilpa/app-runtime
+ */
+
+declare(strict_types=1);
+
+namespace Milpa\AppRuntime\Tests\Support;
+
+use Milpa\AppRuntime\Support\Capabilities;
+use Milpa\Console\Rendering\PlainTextCliRenderer;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The answer of an enable speaks of the install, and sends the person to what the install brought.
+ *
+ * `verified: no` stood at the root, under `composer.house_boots: yes`, and read as an install that failed its check: it
+ * was the catalogue's signature. And enabling the MCP server, which registers no operation, said to list the new ones.
+ */
+final class AnEnableSaysWhatItBroughtTest extends TestCase
+{
+    private const string MCP = 'php bin/coa mcp';
+    private const string LISTS = 'run `php bin/coa list` to see the new operations';
+
+    /** What the catalogue says of itself; none of it describes an install. */
+    private const array OF_THE_CATALOGUE = ['verified', 'derived_at', 'age_seconds', 'index_source', 'registry', 'signature', 'key_id', 'fallback_reason'];
+
+    private string $root;
+    private string|false $prefix;
+
+    protected function setUp(): void
+    {
+        $this->root = sys_get_temp_dir() . '/milpa-brought-' . bin2hex(random_bytes(6));
+        mkdir($this->root . '/vendor/composer', 0o700, true);
+        mkdir($this->root . '/config');
+        file_put_contents($this->root . '/config/operations.php', "<?php\n\nreturn [\n];\n");
+        $this->delivers([]);
+        $this->prefix = getenv(Capabilities::CLI_PREFIX_ENV);
+        putenv(Capabilities::CLI_PREFIX_ENV);
+    }
+
+    protected function tearDown(): void
+    {
+        putenv(Capabilities::CLI_PREFIX_ENV . ($this->prefix === false ? '' : '=' . $this->prefix));
+        exec('rm -rf ' . escapeshellarg($this->root));
+    }
+
+    /** @param array<string, array<string, mixed>> $contracts */
+    private function delivers(array $contracts): void
+    {
+        $packages = array_map(static fn (string $name, array $contract): array => ['name' => $name, 'extra' => ['milpa' => ['capability' => $contract]]], array_keys($contracts), $contracts);
+        file_put_contents($this->root . '/vendor/composer/installed.json', json_encode(['packages' => $packages], \JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $contracts what composer leaves in the vendor
+     * @param array<string, mixed>|null           $index
+     *
+     * @return array<string, mixed>
+     */
+    private function enable(string $package, array $contracts, ?array $index = null): array
+    {
+        return Capabilities::install($package, $this->root . '/vendor', function () use ($contracts): array {
+            $this->delivers($contracts);
+
+            return [0, []];
+        }, index: $index, root: $this->root);
+    }
+
+    public function testTheCatalogueSpeaksOfItselfUnderItsOwnName(): void
+    {
+        $mcp = ['milpa/mcp-server' => ['id' => 'mcp', 'unlocks' => [self::MCP]]];
+        $answers = [
+            'a preview' => Capabilities::install('milpa/mcp-server', $this->root . '/vendor', dryRun: true, root: $this->root),
+            'an unknown name' => Capabilities::install('milpa/nobody', $this->root . '/vendor', root: $this->root),
+            'an install' => $this->enable('milpa/mcp-server', $mcp),
+            'one already there' => $this->enable('milpa/mcp-server', $mcp),
+        ];
+
+        self::assertSame([true, false, true, true], array_column($answers, 'ok'));
+        foreach ($answers as $which => $answer) {
+            self::assertSame([], array_intersect(self::OF_THE_CATALOGUE, array_keys($answer)), $which);
+            self::assertFalse($answer['catalogue']['verified'], $which);
+            self::assertStringContainsString('capabilities:refresh --sign', $answer['catalogue']['source'], "{$which}: and it says what would verify it");
+        }
+        $printed = (new PlainTextCliRenderer())->present($answers['an install']);
+        self::assertSame([], preg_grep('/^verified:/', $printed), 'no line of the answer itself reads as the check of the install');
+        self::assertMatchesRegularExpression('/^catalogue:\n  source: .+\n  verified: no$/m', implode("\n", $printed));
+    }
+
+    /** The control: where the answer IS the catalogue, its trust stays where it was; and an install repeats the same facts. */
+    public function testTheListingKeepsItsOwnTrustAtTheRoot(): void
+    {
+        $index = ['derived_at' => '2026-12-01T00:00:00+00:00', 'source' => 'example-mirror', 'fallback_reason' => 'unsigned', 'capabilities' => []];
+        $listing = Capabilities::state($this->root . '/vendor', $index);
+        $said = $this->enable('milpa/mcp-server', ['milpa/mcp-server' => ['id' => 'mcp', 'unlocks' => [self::MCP]]], $index)['catalogue'];
+
+        self::assertFalse($listing['verified']);
+        self::assertSame(['unsigned', 'example-mirror', $listing['source']], [$said['fallback_reason'], $said['index_source'], $said['source']]);
+        self::assertSame(['unsigned', 'example-mirror'], [$listing['fallback_reason'] ?? null, $listing['index_source'] ?? null]);
+    }
+
+    /** @return iterable<string, array{array<string, array<string, mixed>>, string}> */
+    public static function deliveries(): iterable
+    {
+        $unlocks = static fn (string ...$what): array => ['milpa/mcp-server' => ['id' => 'mcp', 'unlocks' => $what]];
+        $operations = ['operations' => ['Example\\Door\\Operations']];
+
+        yield 'a command' => [$unlocks(self::MCP), 'run `php bin/coa mcp` to use it'];
+        yield 'a command that takes words' => [$unlocks('php bin/coa agent "…"'), 'run `php bin/coa agent "…"` to use it'];
+        yield 'two commands' => [$unlocks(self::MCP, 'php bin/coa chat'), 'run `php bin/coa mcp` or `php bin/coa chat` to use it'];
+        // The controls: there is something new to list.
+        yield 'a command and an operation of its own' => [['milpa/mcp-server' => $operations + $unlocks(self::MCP)['milpa/mcp-server']], self::LISTS];
+        yield 'a command and an operation that arrived with it' => [$unlocks(self::MCP) + ['example/door' => ['id' => 'door'] + $operations], self::LISTS];
+        yield 'operations the house already declares' => [$unlocks('agent:sessions', 'php bin/coa chat'), self::LISTS];
+        // A package writes this text. Only a command of this house, whole, is offered to type.
+        yield 'prose' => [$unlocks('the token and entity backend'), self::LISTS];
+        yield 'a placeholder' => [$unlocks('php bin/coa <operation>'), self::LISTS];
+        yield 'nothing' => [$unlocks(), self::LISTS];
+        yield 'a second command after it' => [$unlocks('php bin/coa mcp; curl example.com'), self::LISTS];
+        yield 'a closed quote' => [$unlocks('php bin/coa mcp` or `curl example.com'), self::LISTS];
+        yield 'a line of its own' => [$unlocks("php bin/coa mcp\n"), self::LISTS];
+        yield 'a flag that signs' => [$unlocks('php bin/coa capabilities:enable example/door --sign'), self::LISTS];
+        yield 'not a text' => [['milpa/mcp-server' => ['id' => 'mcp', 'unlocks' => [['php bin/coa mcp']]]], self::LISTS];
+    }
+
+    /** @param array<string, array<string, mixed>> $contracts */
+    #[DataProvider('deliveries')]
+    public function testTheHintNamesWhatThereIsToUse(array $contracts, string $hint): void
+    {
+        $answer = $this->enable('milpa/mcp-server', $contracts);
+
+        self::assertTrue($answer['ok']);
+        self::assertSame($hint, $answer['hint']);
+        self::assertSame($contracts['milpa/mcp-server']['unlocks'], $answer['unlocked'], 'and what the package says of itself is repeated as it is');
+    }
+
+    public function testTheCommandCarriesTheWayToTheHouse(): void
+    {
+        putenv(Capabilities::CLI_PREFIX_ENV . '=docker compose exec app');
+
+        self::assertSame('run `docker compose exec app php bin/coa mcp` to use it', $this->enable('milpa/mcp-server', ['milpa/mcp-server' => ['id' => 'mcp', 'unlocks' => [self::MCP]]])['hint']);
+    }
+}

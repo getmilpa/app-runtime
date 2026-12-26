@@ -52,10 +52,16 @@ final class CapabilityDefaults
      * a service, so a plugin that binds its own source would no longer boot. For the same reason
      * a house that mounts nothing waits for {@see wire()}.
      *
+     * Nothing listens when there is no default to give: milpa/openapi is not installed, or `config/boot.php` already
+     * bound a source. A source nobody bound YET is the case this exists for, so it is not a reason to skip.
+     *
      * @param array<string, mixed> $config
      */
     public static function beforeRoutes(MilpaEventDispatcherInterface $dispatcher, DIContainerInterface $container, string $root, array $config): void
     {
+        if (!self::missing($container, OpenApiSourceInterface::class)) {
+            return;
+        }
         $dispatcher->subscribe(RuntimeEvents::PLUGIN_BOOTED, static function (string $name, array $payload) use ($container, $root, $config): void {
             $event = $payload[RuntimeEvents::SUBJECT_KEY] ?? null;
             if ($event instanceof PluginBootedEvent && $event->pluginName === self::HTTP_PLUGIN && self::mountsOpenApi($root)) {

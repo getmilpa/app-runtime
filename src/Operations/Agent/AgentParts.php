@@ -77,7 +77,13 @@ final readonly class AgentParts
     /** The facts of a session a surface asks for. */
     public function facts(): SessionFacts
     {
-        return new SessionFacts($this->house, $this->host->sessionStore(...), $this->identity);
+        return new SessionFacts($this->house, $this->host->sessionStore(...), $this->identity, fn (): SessionClosure => $this->closure());
+    }
+
+    /** Whether the work of a session is closed. */
+    private function closure(): SessionClosure
+    {
+        return new SessionClosure($this->host, $this->house, $this->table(), $this->memo);
     }
 
     /** The tools an agent of this app is handed. */
@@ -150,7 +156,7 @@ final readonly class AgentParts
     /** One leg, from its entry to its report. */
     public function leg(): LegRunner
     {
-        $closure = new SessionClosure($this->host, $this->house, $this->table(), $this->memo);
+        $closure = $this->closure();
         $children = new ChildLegs($this->host, $this->settings(), $this->seat, $this->notebooks(), $this->table(), $this->roles(), $this->skills());
 
         return new LegRunner(

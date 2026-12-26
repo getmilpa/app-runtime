@@ -6,6 +6,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\DevTools\Operations\ImplementationBody;
+use Milpa\DevTools\Operations\EditPairs;
 use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\DevTools\Operations\StaticAnalysisFindings;
 use Milpa\DevTools\Operations\SyntaxFinding;
@@ -29,15 +30,65 @@ final readonly class AuthoringDiagnostic
      */
     public static function prepare(string $tool, array $arguments, TrialWorkspace $workspace, ?array $state, ?array $writePaths, bool $observeFinish = false): ?self
     {
-        if ($tool !== 'implement' || $state === null
-            || ($writePaths === null && (!$observeFinish || ($arguments['mode'] ?? null) !== 'finish'))
-            || !class_exists(ImplementationBody::class)) {
+        return $tool !== 'implement' || ($writePaths === null && (!$observeFinish || ($arguments['mode'] ?? null) !== 'finish'))
+            ? null : self::bind($arguments, $workspace, $state, $writePaths);
+    }
+
+    /**
+     * Observe what a judge is about to say, whoever asked: a call of any authority, and an `edit` of the file as it stands.
+     *
+     * A finding is news for the progress guard because it binds to the bytes judged and to a tree that did not change,
+     * and neither depends on who called (greenhouse evidence/1324). What this answers is never a source to edit from,
+     * and grants nothing ({@see FileEffectObserver::FINDING_ONLY}); {@see prepare()} is what binds one.
+     *
+     * @param array<string, mixed>       $arguments
+     * @param array<string, string>|null $state
+     * @param list<string>|null          $writePaths null for a caller with no finite write set
+     */
+    public static function observe(string $tool, array $arguments, TrialWorkspace $workspace, ?array $state, ?array $writePaths): ?self
+    {
+        $proposal = match ($tool) {
+            'implement' => $arguments,
+            'edit' => self::edited($arguments, $workspace),
+            default => null,
+        };
+        return $proposal === null ? null : self::bind($proposal, $workspace, $state, $writePaths);
+    }
+
+    /** The complete body an edit proposes: its pairs over the bytes the copy holds, by the installed editor's own rule.
+     * Whether those bytes are the ones the trial started from is asked by {@see bind()}, of an edit as of a body.
+     *
+     * @param array<string, mixed> $arguments
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function edited(array $arguments, TrialWorkspace $workspace): ?array
+    {
+        ['plugin' => $plugin, 'class' => $class, 'edits' => $edits] = $arguments + ['plugin' => null, 'class' => null, 'edits' => null];
+        if (array_key_exists('source', $arguments) || !is_string($plugin) || !is_string($class) || !is_array($edits)
+            || !class_exists(EditPairs::class) || !class_exists(ImplementHandler::class)) {
             return null;
         }
+        $file = ImplementHandler::scaffold($workspace->copy, $plugin, trim($class));
+        $bytes = $file === null || is_link($file) ? false : @file_get_contents($file);
+        if ($bytes === false) {
+            return null;
+        }
+        $proposed = EditPairs::apply($bytes, $edits)['content'] ?? null;
+        return is_string($proposed) ? ['plugin' => $plugin, 'class' => $class, 'content' => $proposed] : null;
+    }
+
+    /** Take the hashes a receipt has to name from the copy itself, before the judge runs.
+     * @param array<string, mixed>       $arguments
+     * @param array<string, string>|null $state
+     * @param list<string>|null          $writePaths
+     */
+    private static function bind(array $arguments, TrialWorkspace $workspace, ?array $state, ?array $writePaths): ?self
+    {
         $plugin = $arguments['plugin'] ?? null;
         $class = $arguments['class'] ?? null;
         $mode = $arguments['mode'] ?? null;
-        if (!is_string($plugin) || !is_string($class)
+        if ($state === null || !class_exists(ImplementationBody::class) || !is_string($plugin) || !is_string($class)
             || !in_array($mode, [null, 'finish'], true) || !class_exists(ImplementHandler::class)
             || ($writePaths !== null && !in_array('src/Plugins/' . $plugin, $writePaths, true))) {
             return null;

@@ -68,7 +68,7 @@ final class LegClosure
      */
     public static function betweenSteps(Session $session, array $stream, ?\Closure $lasting = null): ?array
     {
-        return self::verdict($session, $stream, null, $lasting);
+        return self::verdict($session, $stream, null, $lasting, null, false);
     }
 
     /**
@@ -78,7 +78,7 @@ final class LegClosure
      *
      * @return array<string, mixed>|null
      */
-    private static function verdict(Session $session, array $stream, ?\Closure $observe, ?\Closure $lasting, ?\Closure $admitted = null): ?array
+    private static function verdict(Session $session, array $stream, ?\Closure $observe, ?\Closure $lasting, ?\Closure $admitted = null, bool $summarized = true): ?array
     {
         $facts = SessionFacts::fromEvents($session->id, $stream);
         try {
@@ -91,7 +91,7 @@ final class LegClosure
                             'bindingState' => 'awaiting_candidate'];
                 }
 
-                return ClosureVerdict::derive($session, $facts, $stream, $lasting, $admitted);
+                return ClosureVerdict::derive($session, $facts, $stream, $lasting, $admitted, $summarized);
             }
             if ($observe === null) {
                 return null;

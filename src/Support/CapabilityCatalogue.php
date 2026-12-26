@@ -38,7 +38,6 @@ final class CapabilityCatalogue
         $indexed = \is_array($index['capabilities'] ?? null) ? $index['capabilities'] : [];
         $facts = self::origin($index);
         $date = $facts['derived_at'] ?? null;
-        $trust = $facts['verified'] ? 'verified Ed25519' : 'unverified';
 
         return [
             'installed' => array_map(
@@ -48,12 +47,37 @@ final class CapabilityCatalogue
             ),
             'available' => self::offers(array_diff_key($indexed, $installed), array_diff_key(Capabilities::knownOptIns(), $installed)),
             'ports' => Capabilities::ports($vendor),
-            'source' => $date !== null
-                ? "cached {$trust} registry index derived {$date}, offline floor beneath"
-                : 'offline floor — no derived index; run `capabilities:refresh --sign` to build one',
+            'source' => self::source($facts),
             'complete' => $date !== null,
             ...($date === null ? ['grow' => Capabilities::cli() . 'capabilities:refresh --sign'] : []),
         ] + $facts;
+    }
+
+    /**
+     * The catalogue an enable was resolved with, under its own name.
+     *
+     * Beside what the install did, a bare `verified: no` read as an install that failed its check, while all it says is
+     * that nobody has refreshed the signed index.
+     *
+     * @param array<string, mixed>|null $index
+     *
+     * @return array{catalogue: array{source: string, verified: bool, derived_at?: string, age_seconds?: int, index_source?: string, registry?: string, signature?: array<string, string>, key_id?: string, fallback_reason?: string}}
+     */
+    public static function consulted(?array $index): array
+    {
+        $facts = self::origin($index);
+
+        return ['catalogue' => ['source' => self::source($facts)] + $facts];
+    }
+
+    /** @param array{verified: bool, derived_at?: string} $facts */
+    private static function source(array $facts): string
+    {
+        $trust = $facts['verified'] ? 'verified Ed25519' : 'unverified';
+
+        return isset($facts['derived_at'])
+            ? "cached {$trust} registry index derived {$facts['derived_at']}, offline floor beneath"
+            : 'offline floor — no derived index; run `capabilities:refresh --sign` to build one';
     }
 
     /**

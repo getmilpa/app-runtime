@@ -125,6 +125,21 @@ final class HouseUpkeepTest extends TestCase
         self::assertStringContainsString("changed: nada se movió\n", $said);
     }
 
+    /** What an update would take down is said before Composer is asked, also in a rehearsal. */
+    public function testWhatAnUpdateWouldTakeDownIsSaidFirst(): void
+    {
+        $this->installed('1.0.0');
+        file_put_contents($this->root . '/vendor/composer/installed.json', '{"packages": [{"name": "milpa/http", "version": "v0.6.0"}]}');
+        is_dir($this->root . '/public') || mkdir($this->root . '/public');
+        file_put_contents($this->root . '/public/index.php', '<?php $psr17 = new Psr17Factory(); $r = (new ServerRequestCreator($psr17, $psr17, $psr17, $psr17))->fromGlobals();');
+
+        [$exit, $said, $asked] = $this->withComposer("echo 'nothing to do'", fn (): int => $this->upkeep()->update(['--dry-run']));
+
+        self::assertSame([0, "update milpa/* --dry-run --no-interaction\n"], [$exit, $asked], 'a rehearsal writes nothing, so it is not stopped');
+        self::assertStringStartsWith('  ! public/index.php answers with the installed milpa/http v0.6.0', $said);
+        self::assertStringContainsString("\nok:          1\n", $said);
+    }
+
     /** @param list<string> $typed */
     #[DataProvider('slips')]
     public function testASlipRunsNothing(string $command, array $typed, string $says): void

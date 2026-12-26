@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Console;
 
 use Milpa\AppRuntime\Config\MachineOverlay;
 use Milpa\AppRuntime\Config\SecretFiles;
+use Milpa\AppRuntime\Framework\HttpTemplates;
 use Milpa\AppRuntime\Proposals\ProposalStore;
 use Milpa\AppRuntime\Standing\StandingLedger;
 use Milpa\AppRuntime\Support\BootProbe;
@@ -110,13 +111,13 @@ final readonly class HouseDoctor
     }
 
     /**
-     * What the doctor warns of on disk, the capabilities installed but unwired (greenhouse decisions/0650) and the
-     * proposals nobody reviewed.
+     * What the doctor warns of on disk, the template files the next update would leave behind (0672), the capabilities
+     * installed but unwired (greenhouse decisions/0650) and the proposals nobody reviewed.
      */
     private function warnings(DoctorReport $report): void
     {
         $given = get_object_vars($report)['warnings'] ?? [];
-        $warnings = \is_array($given) ? array_values(array_filter($given, 'is_string')) : [];
+        $warnings = [...\is_array($given) ? array_values(array_filter($given, 'is_string')) : [], ...HttpTemplates::warnings($this->house->root)];
         $vendor = $this->house->root . '/vendor';
         foreach (is_dir($vendor) ? Capabilities::declaredBy($vendor) : [] as $package => $manifest) {
             $unwired = Capabilities::unwired($this->house->root, $manifest, $package);

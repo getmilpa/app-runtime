@@ -606,7 +606,8 @@ final class TheHouseExercisesWhatItIsAboutToCloseOnTest extends TestCase
     /**
      * Measured on a house a build run left (greenhouse evidence/1171): a session that does not close is also told of
      * every class it wrote that no call verified — eight lines there, before the one that says what threw. The verdict
-     * says sixteen facts and counts the rest; what the house saw must never be among the counted.
+     * says sixteen facts and counts the rest; what the house saw must never be among the counted. Classes that only lack a
+     * verification are one fact when they do not fit (evidence/1324), so each of these has a red judge of its own.
      */
     public function testHoweverManyFactsAreRecordedWhatThrewIsAmongTheOnesSaid(): void
     {
@@ -618,6 +619,13 @@ final class TheHouseExercisesWhatItIsAboutToCloseOnTest extends TestCase
         $closure = $this->atTheEnd($this->threw([['operation' => 'ledger:open', 'class' => 'Error', 'kind' => 'engine', 'line' => self::UNDEFINED, 'pass' => 1]]));
 
         self::assertFalse($closure['verified']);
+        self::assertCount(1, $this->seen($closure), implode("\n", $closure['reasons']));
+        self::assertCount(1, preg_grep('/^\d+ artifacts have no current verification: .*Extra18/', $closure['reasons']) ?: [], 'and every class is named, in one fact');
+
+        foreach (range(1, 18) as $i) {
+            $this->store->recordToolCall('s', 'validate', ['target' => "Extra{$i}"], '{"ok":false,"checks":["static"]}', ok: false);
+        }
+        $closure = $this->verdict();
         self::assertCount(16, $closure['reasons']);
         self::assertStringStartsWith('… and ', (string) end($closure['reasons']));
         self::assertCount(1, $this->seen($closure), implode("\n", $closure['reasons']));
@@ -627,6 +635,7 @@ final class TheHouseExercisesWhatItIsAboutToCloseOnTest extends TestCase
         $this->setUp();
         foreach (range(1, 18) as $i) {
             $this->fill("Extra{$i}", "src/Plugins/Ledger/Support/Extra{$i}.php", $this->both());
+            $this->store->recordToolCall('s', 'validate', ['target' => "Extra{$i}"], '{"ok":false,"checks":["static"]}', ok: false);
         }
         $seq = $this->built();
         $elsewhere = $this->landElsewhere();

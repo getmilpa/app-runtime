@@ -12,6 +12,15 @@ use Milpa\Agent\EffectObservation;
  */
 final class FileEffectObserver
 {
+    /** Who says what a call did to its tree. */
+    private const PRODUCER = 'app-runtime/file-effects/v1';
+
+    /**
+     * The same observation when the judge's finding is all it carries: it is news, and it binds no proposal that a
+     * recorded edit may start from ({@see RecordedEdit}).
+     */
+    public const FINDING_ONLY = 'app-runtime/file-effects-finding-only/v1';
+
     /** Snapshot the current copy using the same manifest/diff vocabulary as promotion.
      * @return array<string, string>|null
      */
@@ -73,11 +82,12 @@ final class FileEffectObserver
      * @param array<string, string>|null $after
      * @param list<string>               $evidence
      * @param list<string>               $diagnostics
+     * @param bool                       $findingOnly whether the diagnostics come from a proposal nobody may edit from
      */
-    public static function compare(?array $before, ?array $after, string $stage, array $evidence = [], array $diagnostics = []): EffectObservation
+    public static function compare(?array $before, ?array $after, string $stage, array $evidence = [], array $diagnostics = [], bool $findingOnly = false): EffectObservation
     {
         if ($before === null || $after === null) {
-            return new EffectObservation('app-runtime/file-effects/v1', false);
+            return new EffectObservation(self::PRODUCER, false);
         }
         $identities = [];
         foreach (array_unique([...array_keys($before), ...array_keys($after)]) as $path) {
@@ -86,7 +96,7 @@ final class FileEffectObserver
             }
         }
         sort($identities);
-        return new EffectObservation('app-runtime/file-effects/v1', true, $identities, $evidence, $diagnostics);
+        return new EffectObservation($findingOnly ? self::FINDING_ONLY : self::PRODUCER, true, $identities, $evidence, $diagnostics);
     }
 
     /** A structured native test verdict witnesses behavior of this exact copied input tree.

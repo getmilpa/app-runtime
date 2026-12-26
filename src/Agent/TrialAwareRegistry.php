@@ -459,6 +459,9 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         }
         $explicit = ($args['workspace'] ?? null) === $plan->workspace->id;
         $authoring = AuthoringDiagnostic::prepare($executionName, $executionInput, $plan->workspace, $before, $paths, $explicit);
+        // What binds no source is still a finding when the judge answers: the guard counts it, the recorded door does not open for it.
+        $finding = $paths !== null && $executionName === 'implement' ? null
+            : AuthoringDiagnostic::observe($executionName, $executionInput, $plan->workspace, $before, $paths);
         try {
             $run = $this->acrossTheJudge(
                 $ctx,
@@ -473,7 +476,7 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
             return ToolResult::error($refused->getMessage());
         }
 
-        return $this->finalizeTrialOutcome($name, $operation, $plan, $args, $observedArgs, $executionName, $executionInput, $prepared, $before, $diffBefore, $authoring, $paths !== null, $run);
+        return $this->finalizeTrialOutcome($name, $operation, $plan, $args, $observedArgs, $executionName, $executionInput, $prepared, $before, $diffBefore, $authoring, $finding, $run);
     }
 
     /**
@@ -506,7 +509,7 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         ?array $before,
         array $diffBefore,
         ?AuthoringDiagnostic $authoring,
-        bool $scoped,
+        ?AuthoringDiagnostic $finding,
         TrialRun $run,
     ): ToolResult {
         $meta = ['trial' => ['workspace' => $plan->workspace->id, 'exit' => $run->exit, 'bounds' => $run->bounds, 'report' => $run->report]];
@@ -523,8 +526,7 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
             $this->router->recordInputCall($this->sessionId, $name, $args, $witness);
         }
         $this->record($plan, $operation->name, $witness, $run, $execution);
-        // Observing a draft in a whole copy does not earn scoped progress or unlock a recorded edit.
-        $recorded = $this->observeTrialEffect($name, $args, $observedArgs, $executionName, $executionInput, $before, $after, $scoped ? $authoring : null, $run);
+        $recorded = $this->observeTrialEffect($name, $args, $observedArgs, $executionName, $executionInput, $before, $after, $finding ?? $authoring, $finding !== null, $run);
 
         if (!$run->ok()) {
             return TrialCallOutcome::failure($operation, $executionName, $executionInput, $plan, $run, $prepared, $recorded, $meta, $state);
@@ -548,7 +550,8 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         array $executionInput,
         ?array $before,
         ?array $after,
-        ?AuthoringDiagnostic $authoring,
+        ?AuthoringDiagnostic $judged,
+        bool $findingOnly,
         TrialRun $run,
     ): bool {
         if ($this->sessions === null || $this->sessionId === null) {
@@ -557,10 +560,10 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         $evidence = FileEffectObserver::testEvidence($name, $observedArgs, $after, $run->output);
         $diagnostics = $run->exit === 1 && $before !== null && $before === $after
             ? FileEffectObserver::testDiagnostics($name, $observedArgs, $after, $run->output) : [];
-        $diagnostics = [...$diagnostics, ...($authoring?->identities($before, $after, $run->output, $run->exit) ?? [])];
-        $this->recordEffect($name, $args, FileEffectObserver::compare($before, $after, 'proposal', $evidence, $diagnostics));
+        $diagnostics = [...$diagnostics, ...($judged?->identities($before, $after, $run->output, $run->exit) ?? [])];
+        $this->recordEffect($name, $args, FileEffectObserver::compare($before, $after, 'proposal', $evidence, $diagnostics, $findingOnly));
 
-        return $executionName === 'implement' && RecordedEdit::admits($executionInput, $run->output, $run->exit, $diagnostics);
+        return !$findingOnly && $executionName === 'implement' && RecordedEdit::admits($executionInput, $run->output, $run->exit, $diagnostics);
     }
 
     /**

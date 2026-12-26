@@ -17,6 +17,7 @@ namespace Milpa\AppRuntime\Console;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\TrialRunner;
 use Milpa\AppRuntime\Config\Containment;
+use Milpa\AppRuntime\Framework\HttpTemplates;
 use Milpa\AppRuntime\Operations\AgentOperations;
 use Milpa\AppRuntime\Support\AcceptedOnTheConsole;
 use Milpa\AppRuntime\Support\AppKernel;
@@ -391,6 +392,10 @@ final class Application
 
     private function kernel(): Kernel
     {
+        if ($this->booted === null) {
+            HttpTemplates::refuseWhatStopsAnswering($this->root);
+        }
+
         return $this->booted ??= AppKernel::boot($this->root);
     }
 }

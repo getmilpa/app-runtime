@@ -49,9 +49,6 @@ final class ClosureVerdict
      */
     public const EVENT = 'session.closure_derived';
 
-    /** Reasons name facts, they do not dump them: past this many, the rest is counted. */
-    private const MAX_REASONS = 16;
-
     /**
      * Derive the closure verdict for a session's final answer from its recorded facts.
      *
@@ -93,15 +90,25 @@ final class ClosureVerdict
      * ({@see HouseExecutedWork}); this line is what tells a builder that tried from one that did not. Absent when
      * nothing was rehearsed.
      *
-     * @return array{verified: bool, reasons: list<string>, scope: string, derivedFrom?: array<string, mixed>, houseOwes?: array{capabilities: list<array{subject: string, seq: int, threwAt: int, changedAt: ?int, tried: bool}>, holdsAlone: bool}, rehearsed?: array{calls: int, of_verbs_that_change_state: int, applied: false}}
+     * WHAT A TRIAL VERIFIED COUNTS ONCE ITS BYTES LAND (decisions/0673): a class judged in a trial has a current
+     * verification when that trial was promoted and the house still holds the very bytes the judge read
+     * ({@see PromotedVerifications}). It settles what the class owed; it is not by itself the positive evidence a
+     * session needs, and what no promotion carried verifies nothing.
+     *
+     * WHAT IS MISSING, BY OBJECTIVE (`objectives`, greenhouse evidence/1324): beside a verdict that does not close, when
+     * each thing last changed, where that change is, what a judge said of it, and every reason it holds the closure by
+     * ({@see ClosureSummary}). `$summarized` is false for whoever only asks whether it closed.
+     *
+     * @return array{verified: bool, reasons: list<string>, scope: string, objectives?: list<array<string, mixed>>, derivedFrom?: array<string, mixed>, houseOwes?: array{capabilities: list<array{subject: string, seq: int, threwAt: int, changedAt: ?int, tried: bool}>, holdsAlone: bool}, rehearsed?: array{calls: int, of_verbs_that_change_state: int, applied: false}}
      */
-    public static function derive(Session $session, SessionFacts $facts, ?array $stream = null, ?\Closure $lasting = null, ?\Closure $admitted = null): array
+    public static function derive(Session $session, SessionFacts $facts, ?array $stream = null, ?\Closure $lasting = null, ?\Closure $admitted = null, bool $summarized = true): array
     {
+        $summary = new ClosureSummary();
         $verified = array_column(array_filter($session->todos, static fn ($todo): bool => $session->isDoneVerified($todo->id)), 'id');
         $ask = $stream !== null ? StandingAsk::in($stream) : null;
         $hasEvidence = $planned = $ask?->hasPlan($verified) ?? ($verified !== []);
         $hasTodos = $ask?->hasTodos($session, $planned) ?? ($session->todos !== []);
-        $reasons = array_map(static fn ($todo): string => "todo {$todo->id} done without evidence", $session->unverifiedDones());
+        $reasons = array_map(static fn ($todo): string => $summary->lacks('todo', $todo->id, "todo {$todo->id} done without evidence"), $session->unverifiedDones());
 
         $open = \count($session->pendingTodos());
         if ($open > 0) {
@@ -127,7 +134,7 @@ final class ClosureVerdict
                 if ($evidence->kind === EvidenceKind::TestPassed) {
                     $last = LastTestRun::of($stream, $ref);
                     if ($last !== null && !$last['green']) {
-                        $reasons[] = "{$claim}, whose last test run is red (seq {$last['seq']})";
+                        $reasons[] = $summary->lacks('todo', $evidence->todo, "{$claim}, whose last test run is red (seq {$last['seq']})");
                     }
                 }
                 $trial = match ($evidence->kind) {
@@ -138,7 +145,7 @@ final class ClosureVerdict
                 };
                 if ($trial !== null) {
                     $did = $evidence->kind === EvidenceKind::OperationOk ? 'answered ok' : 'was made';
-                    $rehearsals[] = "{$claim}, which {$did} only inside a trial nothing promoted (seq {$trial['seq']})";
+                    $rehearsals[] = $summary->lacks('todo', $evidence->todo, "{$claim}, which {$did} only inside a trial nothing promoted (seq {$trial['seq']})");
                 }
             }
             array_push($reasons, ...$rehearsals);
@@ -183,8 +190,8 @@ final class ClosureVerdict
             $observation = null;
         }
 
-        $state = $facts->workState();
-        foreach (array_filter($state['artifacts'] ?? [], 'is_array') as $entry) {
+        $artifacts = PromotedVerifications::of($stream)->beside(array_values(array_filter($facts->workState()['artifacts'] ?? [], 'is_array')));
+        foreach (array_filter($artifacts, static fn (array $entry): bool => ($entry['promoted']['state'] ?? null) !== 'current') as $key => $entry) {
             $verification = $entry['verification'] ?? null;
             $artifact = \is_array($entry['artifact'] ?? null) && \is_string($entry['artifact']['value'] ?? null)
                 ? $entry['artifact']['value']
@@ -193,7 +200,7 @@ final class ClosureVerdict
             $hasEvidence = $hasEvidence || $current;
             if (\is_array($verification) && ($verification['verified'] ?? null) === false) {
                 $judge = \is_string($verification['operation'] ?? null) ? $verification['operation'] : '?';
-                $reasons[] = "judge {$judge} recorded red for {$artifact}";
+                $reasons[] = $summary->lacks('artifact', $key, "judge {$judge} recorded red for {$artifact}");
                 continue;
             }
             $touched = array_filter($entry['attempts'] ?? [], static fn ($attempt): bool =>
@@ -207,7 +214,7 @@ final class ClosureVerdict
                 continue;
             }
             if (!$current && ($touched !== [] || $verification !== null)) {
-                $reasons[] = "artifact {$artifact} has no current verification";
+                $reasons[] = $summary->unverified($key, $artifact);
             }
         }
         // What the HOUSE saw, apart from what the session's own record lacks: it is said first (below).
@@ -246,11 +253,8 @@ final class ClosureVerdict
         // was the ninth; and since the verdict says sixteen facts and counts the rest, with enough classes it was
         // counted and not said. What a session can act on comes before what no call of its can satisfy.
         $reasons = [...$owes, ...array_intersect($reasons, $seen), ...array_diff($reasons, $seen)];
-        if (\count($reasons) > self::MAX_REASONS) {
-            $overflow = \count($reasons) - (self::MAX_REASONS - 1);
-            $reasons = \array_slice($reasons, 0, self::MAX_REASONS - 1);
-            $reasons[] = "… and {$overflow} more recorded facts";
-        }
+        $objectives = $reasons === [] || !$summarized ? []
+            : ['objectives' => $summary->objectives($session, $artifacts, $stream, $lasting, $worked['verbs'] ?? [], $owed, $reasons)];
 
         $work = $worked !== null && $worked['derived'] ? ['work' => $worked['work']] : [];
         // The form the verdict takes — and, beside whichever it is, what the house owes.
@@ -269,7 +273,7 @@ final class ClosureVerdict
         // difference: so many calls were answered in a copy, and nothing of them is in the house.
         $rehearsed = \is_array($worked['rehearsed'] ?? null) ? ['rehearsed' => $worked['rehearsed']] : [];
 
-        return ['verified' => $reasons === [], 'reasons' => $reasons] + $form + $houseOwes + $rehearsed;
+        return ['verified' => $reasons === [], 'reasons' => $summary->bounded($reasons)] + $form + $houseOwes + $rehearsed + $objectives;
     }
 
     /**

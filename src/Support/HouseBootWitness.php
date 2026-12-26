@@ -65,6 +65,7 @@ final class HouseBootWitness implements BootWitnessInterface
     private readonly ?string $acceptanceRefused;
 
     /**
+     * @param BootProbe|null        $probe              who boots the house to answer; null is the default one, built when first asked ({@see probe()})
      * @param bool                  $probeBefore        false skips the copy and keeps only the ask after the write — 0506's order, kept
      *                                                  as the positive control of the window a copy closes (decisions/0512)
      * @param string|null           $unconfinedAccepted the risk someone accepted BY NAME so that, on a machine that cannot confine,
@@ -77,7 +78,7 @@ final class HouseBootWitness implements BootWitnessInterface
      */
     public function __construct(
         string $root,
-        private readonly BootProbe $probe = new BootProbe(),
+        private ?BootProbe $probe = null,
         private readonly bool $probeBefore = true,
         ?string $unconfinedAccepted = null,
         private readonly array $acceptedUnder = [],
@@ -90,6 +91,19 @@ final class HouseBootWitness implements BootWitnessInterface
         // `vendor/` away that spelling resolves to nothing, and every path after it with it.
         $real = realpath($root);
         $this->root = rtrim($real !== false ? $real : $root, '/');
+    }
+
+    /**
+     * The probe this witness asks, built the first time it is asked something.
+     *
+     * Every request builds this witness, because every entry point builds the operations that write through it, and
+     * almost none of them writes. Finding the PHP that a child runs and preparing the trial's runner on each GET was
+     * a measured cost for no answer (greenhouse evidence/1325). It is kept once it is built and never before: a probe
+     * that could not be prepared leaves nothing behind, so the next write asks again.
+     */
+    private function probe(): BootProbe
+    {
+        return $this->probe ??= new BootProbe();
     }
 
     /**
@@ -126,7 +140,7 @@ final class HouseBootWitness implements BootWitnessInterface
         // The boot check runs as a trial and says the two things 1180 §4.1 asks for: the ROOM it ran in (confined,
         // no network, the envelope and the keyring masked — or, with no bwrap, unconfined, said), and the plugins
         // that mounted FEWER routes without their secret. Carried into `said` so a writer's answer names them.
-        $check = $this->probeBefore ? $this->probe->check($this->root, $writes, $deletes, $ask) : null;
+        $check = $this->probeBefore ? $this->probe()->check($this->root, $writes, $deletes, $ask) : null;
         $why = $check['why'] ?? null;
         $room = $check === null ? [] : ['boot_room' => $check['room']]
             + ($check['mounted_less'] === [] ? [] : ['mounted_less_without_their_secret' => $check['mounted_less']])
@@ -143,7 +157,7 @@ final class HouseBootWitness implements BootWitnessInterface
         $commit();
         CompiledCode::forget($this->root, $paths);
 
-        $after = $this->probe->whyNot($this->root);
+        $after = $this->probe()->whyNot($this->root);
         if ($after === null) {
             return ['refused' => null, 'said' => ['house_boots' => true] + $room];
         }
@@ -162,7 +176,7 @@ final class HouseBootWitness implements BootWitnessInterface
 
         return [
             'refused' => 'The house did not boot after this change was written: ' . rtrim($after, '.') . '. It was put back to what it held.',
-            'said' => ['rolled_back' => $paths, 'house_boots' => $this->probe->whyNot($this->root) === null, 'reason' => $after],
+            'said' => ['rolled_back' => $paths, 'house_boots' => $this->probe()->whyNot($this->root) === null, 'reason' => $after],
         ];
     }
 
@@ -179,7 +193,7 @@ final class HouseBootWitness implements BootWitnessInterface
         if ($why === null) {
             return null;
         }
-        $now = $this->probe->whyNot($this->root);
+        $now = $this->probe()->whyNot($this->root);
 
         return $recovery && $now !== null ? null : [
             'refused' => 'The house does not boot with this change: ' . rtrim($why, '.') . '. Nothing was written; the house '
@@ -274,7 +288,7 @@ final class HouseBootWitness implements BootWitnessInterface
         // ASKED BEFORE COMPOSER RUNS: a boot that will not be run unconfined makes the install pointless, and the
         // refusal can say that nothing ran at all.
         $recorded = [];
-        if ($this->probeBefore && !$this->probe->canConfine()) {
+        if ($this->probeBefore && !$this->probe()->canConfine()) {
             if ($this->unconfinedAccepted === null) {
                 return $this->refusedUnconfined(self::COMPOSER_PATHS, 0, []);
             }
@@ -297,7 +311,7 @@ final class HouseBootWitness implements BootWitnessInterface
         } catch (\RuntimeException $e) {
             return [
                 'refused' => 'The house as it would be could not be staged to boot it: ' . $e->getMessage() . '. Nothing was written.',
-                'said' => ['unwritten' => self::COMPOSER_PATHS, 'house_boots' => $this->probe->whyNot($this->root) === null, 'reason' => $e->getMessage()],
+                'said' => ['unwritten' => self::COMPOSER_PATHS, 'house_boots' => $this->probe()->whyNot($this->root) === null, 'reason' => $e->getMessage()],
                 'code' => 1,
                 'output' => [],
             ];
@@ -313,7 +327,7 @@ final class HouseBootWitness implements BootWitnessInterface
             $plugins = self::pluginsNotLoaded($out);
             $room = $plugins === [] ? [] : ['plugins_not_loaded' => $plugins];
             if ($this->probeBefore) {
-                $check = $this->probe->checkTree($stage->path, $this->root);
+                $check = $this->probe()->checkTree($stage->path, $this->root);
                 if (!$check['confined'] && $this->unconfinedAccepted === null) {
                     // The machine lost its namespace between the two asks: still not run unconfined unaccepted.
                     return $this->refusedUnconfined(self::COMPOSER_PATHS, $code, $out);
@@ -373,7 +387,7 @@ final class HouseBootWitness implements BootWitnessInterface
         $this->forgetAutoloader();
 
         try {
-            $after = $this->probe->whyNot($this->root) ?? $afterBoot?->__invoke();
+            $after = $this->probe()->whyNot($this->root) ?? $afterBoot?->__invoke();
         } catch (\Throwable) {
             $after = 'The dependent change could not be verified.';
         }
@@ -388,7 +402,7 @@ final class HouseBootWitness implements BootWitnessInterface
 
         return [
             'refused' => 'The house did not boot after this change was written: ' . rtrim($after, '.') . '. It was put back to what it held.',
-            'said' => ['rolled_back' => self::COMPOSER_PATHS, 'house_boots' => $this->probe->whyNot($this->root) === null, 'reason' => $after] + $room,
+            'said' => ['rolled_back' => self::COMPOSER_PATHS, 'house_boots' => $this->probe()->whyNot($this->root) === null, 'reason' => $after] + $room,
         ];
     }
 

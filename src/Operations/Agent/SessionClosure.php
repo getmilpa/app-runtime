@@ -96,6 +96,16 @@ final readonly class SessionClosure
     }
 
     /**
+     * The verdict as it stands now, for whoever asks before closing: read, not recorded, and nothing is run for it.
+     *
+     * @return array<string, mixed>
+     */
+    public function standing(SessionStore $store, Session $session): array
+    {
+        return $this->verdict($store, $session);
+    }
+
+    /**
      * The verdict over the stream as it stands, with files read fresh ({@see LegClosure}, greenhouse decisions/0517).
      *
      * @return array<string, mixed>
