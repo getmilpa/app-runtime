@@ -1287,6 +1287,8 @@ did not know: `coa serve --port 8770` listened on port 1, and `coa routes:list -
   that declares its input. A word never replaces a field that a flag already names.
 - **`--sign` and `--json` take no value.** `--sign=false` used to sign. A value there is refused, after an `=` or as a
   loose `true` or `false`, and nothing is signed.
+- **`coa update` and `coa repair` refuse a flag they do not have, and a word that names no package.** `coa update
+  --dryrun` used to update. Their flags are the ones `--help` lists; `--sign` and `--json` are not among them.
 - **`coa sandbox:undo` and `coa plugins:disable-unsafe` on a house that does not boot** follow the same rule.
 - **`coa standing:suspend` does not**: a stop is never sent back for how it was worded. Whatever is not its grant is
   its reason.

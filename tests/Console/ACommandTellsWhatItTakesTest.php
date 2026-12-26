@@ -149,7 +149,7 @@ final class ACommandTellsWhatItTakesTest extends TestCase
     {
         yield 'mcp' => ['mcp', ['--profile=<all|domain>', '--only=<a,b>'], 'mcp-server'];
         yield 'doctor' => ['doctor', [], 'devtools'];
-        yield 'repair' => ['repair', ['--dry-run', '--accept-unconfined=<risk>'], 'devtools'];
+        yield 'repair' => ['repair', ['--package=<package>', '--dry-run', '--accept-unconfined=<risk>'], 'devtools'];
         yield 'update' => ['update', ['--dry-run', '--accept-unconfined=<risk>'], 'devtools'];
         yield 'shell' => ['shell', [], ''];
         yield 'panel' => ['panel', ['--json'], 'admin'];

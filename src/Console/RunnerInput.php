@@ -219,13 +219,18 @@ final class RunnerInput
             . ($names === [] ? 'It declares no flags.' : 'Its flags: ' . implode(', ', array_map(self::flag(...), $names)) . '.');
     }
 
+    /** A word as a refusal repeats it: whole when it is short, cut when it is long enough to be a credential. */
+    public static function shown(string $word): string
+    {
+        $word = mb_scrub($word, 'UTF-8');
+
+        return mb_strlen($word) > 20 ? mb_substr($word, 0, 16) . '…' : $word;
+    }
+
     /** @param list<string> $names */
     private static function surplus(Operation $operation, string $word, int $places, bool $takesWords, array $names): string
     {
-        $word = mb_scrub($word, 'UTF-8');
-        $word = mb_strlen($word) > 20 ? mb_substr($word, 0, 16) . '…' : $word;
-
-        return "«{$word}» was given without a flag, and «" . CommandName::of($operation->name) . '» takes '
+        return '«' . self::shown($word) . '» was given without a flag, and «' . CommandName::of($operation->name) . '» takes '
             . ($places > 0 ? "only {$places}" : ($takesWords ? 'no other argument' : 'no argument')) . ' that way. Nothing ran. '
             . ($names === [] ? 'It declares no flags.' : 'Name what it is: ' . implode(', ', array_map(self::flag(...), $names)) . '.');
     }

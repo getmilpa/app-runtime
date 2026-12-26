@@ -50,7 +50,11 @@ final class ConsoleCommands
                 'words' => ' <package>',
                 'description' => 'Install a package recommended by `' . Capabilities::cli() . 'doctor` and verify boot',
                 'needs' => ['devtools', 'milpa/devtools'],
-                'flags' => [['name' => '--dry-run', 'description' => 'Say what it would run, and run nothing'], $unconfined],
+                'flags' => [
+                    ['name' => '--package', 'value' => 'package', 'description' => 'The package, when it is not given as a word'],
+                    ['name' => '--dry-run', 'description' => 'Say what it would run, and run nothing'],
+                    $unconfined,
+                ],
             ],
             'update' => [
                 'written' => 'update [--dry-run]',
