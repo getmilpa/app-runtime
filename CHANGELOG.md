@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.251.0](https://github.com/getmilpa/app-runtime/compare/v0.250.3...v0.251.0) (2026-12-26)
+
+
+### Features
+
+* typed HTTP refusals, fast-path Operations::declaredForNames(), scoped MCP projection, and verified EffectProfile contracts ([#996](https://github.com/getmilpa/app-runtime/issues/996)) ([a7da667](https://github.com/getmilpa/app-runtime/commit/a7da6679393219c681bb97cb16629c2029cfdfbd))
+
 ## [0.250.3](https://github.com/getmilpa/app-runtime/compare/v0.250.2...v0.250.3) (2026-12-26)
 
 
