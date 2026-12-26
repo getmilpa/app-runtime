@@ -69,19 +69,19 @@ final class Operations
     }
 
     /**
-     * What this app declares, for a surface that serves only these names: the declared plugins alone when they are
-     * enough to answer, and {@see declared()} whenever they are not.
+     * What this app declares, for a surface that serves only these names: what the app wrote itself when that is
+     * enough to answer, and {@see declared()} whenever it is not.
      *
-     * An HTTP request that serves one verb of a plugin was building every provider of `config/operations.php` to
-     * look that verb up. What the house offers beside its plugins can only change the answer when a name is not
-     * written by a plugin (`*`, which asks for all of them, never is), when a plugin borrows its ceiling from the
-     * rest, or when a book of standing grants has to be judged, which takes the complete catalogue (greenhouse
-     * decisions/0615).
+     * An HTTP request that serves one verb of an app was building every provider the framework ships to look that
+     * verb up. The declared plugins are asked first, then the providers of `config/operations.php` that are not the
+     * framework's. What is left out can only change the answer when a name is not written by any of them (`*`, which
+     * asks for all, never is), when one of them borrows its ceiling from the rest, or when a book of standing grants
+     * has to be judged, which takes the complete catalogue (greenhouse decisions/0615).
      * In each of those the whole house is read, and no provider is built twice to find it out.
      *
      * A name is matched as it is written. Another spelling of it may be the name of an operation of the house, so
      * it is looked for in the whole catalogue too. What this cannot see is an operation of the house that has the
-     * very name of a plugin's: read whole, the house's is the last one under that name; here, the plugin's is.
+     * very name of one of the app's: read whole, the last one under that name is served; here, the app's is.
      *
      * @param list<class-string> $declared what `config/plugins.php` lists
      * @param list<string>       $names    the operations the surface serves, or `*`
@@ -102,33 +102,32 @@ final class Operations
      * catalogue, including any borrowed ceilings (0650), to judge standing grants.
      *
      * @param list<class-string> $declared
-     * @param list<string>|null  $names    stop at the declared plugins when they write all of these ({@see declaredForNames()})
+     * @param list<string>|null  $names    stop as soon as what the app wrote answers all of these ({@see declaredForNames()})
      *
      * @return list<Operation>
      */
     private static function collect(DIContainerInterface $container, string $root, array $declared, ?Kernel $kernel, ?array $names = null): array
     {
         PluginAuthoringPolicy::install($container, $root);
-        $operations = $kernel?->commands() ?? [];
+        $told = [];
         $borrowers = [];
         $whole = true;
-        foreach (self::providers($container, $declared, $root) as $provider) {
+        foreach (self::providers($container, $declared, $root, $names !== null) as $place => $provider) {
             if ($provider === null) {
-                $whole = $names === null || $borrowers !== [] || array_diff($names, array_column($operations, 'name')) !== []
-                    || StandingLedger::forRoot($root)->exists();
+                $whole = $borrowers !== [] || array_diff($names ?? [], array_column(array_merge(...$told), 'name')) !== [] || StandingLedger::forRoot($root)->exists();
                 if (!$whole) {
                     break;
                 }
                 continue;
             }
-            $own = $provider->operations();
-            foreach ($own as $operation) {
-                $operations[] = $operation;
-            }
+            $told[$place] = $provider->operations();
             if ($provider instanceof CatalogueBorrower) {
-                $borrowers[] = [$provider, array_column($own, 'name')];
+                $borrowers[] = [$provider, array_column($told[$place], 'name')];
             }
         }
+        // Whoever was asked first, the catalogue is in the order of the two lists.
+        ksort($told);
+        $operations = array_merge($kernel?->commands() ?? [], ...$told);
         if ($kernel === null && PluginAuthoringPolicy::closedTo($container, $root, null) !== null) {
             return [];
         }
@@ -141,24 +140,36 @@ final class Operations
     }
 
     /**
-     * Yield one provider at a time. A plugin must contribute its operations before the
-     * next constructor runs, and the config list may change after an installation.
-     * A null marks where the declared plugins end: until it is passed, the house's own list has not been read.
+     * Yield one provider at a time, under its place in the two lists. A plugin must contribute its operations before
+     * the next constructor runs, and the config list may change after an installation.
+     *
+     * For a surface that serves a few names, those of the framework come last, and a null says that what was yielded
+     * until then may be enough: past the first one the house's own list is read, and past the second, its classes.
      *
      * @param list<class-string> $declared
      *
      * @return \Generator<int, CommandProvider|null>
      */
-    private static function providers(DIContainerInterface $container, array $declared, string $root): \Generator
+    private static function providers(DIContainerInterface $container, array $declared, string $root, bool $few): \Generator
     {
-        foreach ($declared as $class) {
+        foreach ($declared as $place => $class) {
             if (class_exists($class) && is_a($class, CommandProvider::class, true)) {
-                yield new $class($container);
+                yield $place => new $class($container);
             }
         }
-        yield null;
-        foreach (self::listed($root) as $class) {
-            yield self::provider($class, $container);
+        if ($few) {
+            yield null;
+        }
+        $listed = self::written($root);
+        $own = array_filter($listed, static fn (string $class): bool => !str_starts_with(ltrim($class, '\\'), 'Milpa\\'));
+        foreach ($few ? [$own, null, array_diff_key($listed, $own)] : [$listed] as $classes) {
+            if ($classes === null) {
+                yield null;
+                continue;
+            }
+            foreach (array_filter($classes, class_exists(...)) as $place => $class) {
+                yield \count($declared) + $place => self::provider($class, $container);
+            }
         }
     }
 
@@ -169,11 +180,19 @@ final class Operations
      */
     public static function listed(string $root): array
     {
-        $file = $root . '/config/operations.php';
-        /** @var list<class-string<CommandProvider>> $providers */
-        $providers = is_file($file) ? require $file : [];
+        return array_values(array_filter(self::written($root), class_exists(...)));
+    }
 
-        return array_values(array_filter($providers, class_exists(...)));
+    /**
+     * That list as it is written, before anything it names is looked for.
+     *
+     * @return list<class-string<CommandProvider>>
+     */
+    private static function written(string $root): array
+    {
+        $file = $root . '/config/operations.php';
+
+        return is_file($file) ? array_values(require $file) : [];
     }
 
     /**

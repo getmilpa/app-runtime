@@ -30,8 +30,8 @@ use PHPUnit\Framework\TestCase;
  * An HTTP request that serves one verb of a plugin does not build the house's own providers to serve it.
  *
  * It is a shortcut, so it is taken only when what it leaves out cannot change the answer: every name asked for is
- * written by a declared plugin, no plugin borrows its ceiling from the rest, and the house keeps no book of standing
- * grants. Anything else is answered with the whole catalogue, as before.
+ * written by a declared plugin or by a provider the app lists for itself, none of them borrows its ceiling from the
+ * rest, and the house keeps no book of standing grants. Anything else is answered with the whole catalogue, as before.
  */
 final class AnHttpSurfaceLoadsOnlyWhatItNamesTest extends TestCase
 {
@@ -130,6 +130,69 @@ final class AnHttpSurfaceLoadsOnlyWhatItNamesTest extends TestCase
         self::assertSame(array_fill_keys([...$declared, WhatAHouseOffers::class], 1), WhatAShelfOffers::$built, 'and no provider is built twice to get there');
         $whole = Operations::declared(new DIContainer(), $declared, $this->root);
         self::assertSame(array_map(static fn (Operation $operation): string => $operation->name, $whole), $answered);
+    }
+
+    /**
+     * The provider an app writes for itself and lists in `config/operations.php`, by a name that is not the framework's.
+     *
+     * @param class-string $as what it is
+     */
+    private function listsItsOwn(string $as): void
+    {
+        $own = 'Shop\\' . substr($as, (int) strrpos($as, '\\') + 1);
+        if (!class_exists($own, false)) {
+            class_alias($as, $own);
+        }
+        file_put_contents($this->root . '/config/operations.php', '<?php return [\\' . WhatAHouseOffers::class . "::class, \\{$own}::class, \\Milpa\\Nobody\\Installed::class];");
+    }
+
+    public function testAVerbTheAppListsForItselfIsServedWithoutBuildingWhatTheFrameworkOffers(): void
+    {
+        $this->listsItsOwn(WhatAShopOffers::class);
+        $asked = [];
+        spl_autoload_register($spy = static function (string $class) use (&$asked): void {
+            $asked[] = $class;
+        }, prepend: true);
+        try {
+            self::assertSame(['shelf.list', 'shelf.put', 'shop.count'], $this->named(['shop.count', 'shelf.list']));
+        } finally {
+            spl_autoload_unregister($spy);
+        }
+
+        self::assertSame([WhatAShelfOffers::class => 1, WhatAShopOffers::class => 1], WhatAShelfOffers::$built);
+        self::assertNotContains('Milpa\\Nobody\\Installed', $asked, 'and no class of the framework is even looked for');
+        self::assertNull($this->boundary()->operationNamed('shop.count'), 'told a part, it does not claim to know the catalogue');
+    }
+
+    /** @return iterable<string, array{0: list<string>, 1?: class-string, 2?: bool}> */
+    public static function whatTheAppsOwnAreNotEnoughFor(): iterable
+    {
+        yield 'a verb of the house beside one of the app' => [['shop.count', 'house.report']];
+        yield 'a name nobody has' => [['shop.count', 'shop.burn']];
+        yield 'every operation' => [['*']];
+        yield 'a provider of the app that borrows its ceiling' => [['shelf.any'], WhatALenderOffers::class];
+        yield 'a book of standing grants' => [['shop.count'], WhatAShopOffers::class, true];
+    }
+
+    /**
+     * @param list<string> $names
+     * @param class-string $own
+     */
+    #[DataProvider('whatTheAppsOwnAreNotEnoughFor')]
+    public function testOtherwiseTheWholeListIsReadInItsOwnOrder(array $names, string $own = WhatAShopOffers::class, bool $book = false): void
+    {
+        $this->listsItsOwn($own);
+        if ($book) {
+            file_put_contents($this->root . '/' . StandingLedger::PATH, '');
+        }
+
+        $answered = Operations::declaredForNames($this->container, [WhatAShelfOffers::class], $this->root, $names);
+
+        self::assertEquals([WhatAShelfOffers::class => 1, WhatAHouseOffers::class => 1, $own => 1], WhatAShelfOffers::$built, 'each one is built, and once');
+        $whole = Operations::declared(new DIContainer(), [WhatAShelfOffers::class], $this->root);
+        $told = static fn (Operation $operation): array => [$operation->name, $operation->effectCeiling()];
+        self::assertEquals(array_map($told, $whole), array_map($told, $answered), 'the same operations, in the same order, under the same ceilings');
+        self::assertNotNull($this->boundary()->operationNamed('house.report'), 'and the judge is told all of it');
     }
 
     public function testABorrowedCeilingIsLentByTheWholeCatalogue(): void
