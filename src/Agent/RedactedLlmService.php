@@ -27,18 +27,17 @@ use Psr\Log\LoggerInterface;
  * the ones the house plays. Measured on the published runtime, a credential declared by an agent went out in every one of
  * the 94 requests that followed its declaration, when the house already knew its value.
  *
- * It is taken out HERE, once, where the request is whole, and not in each thing that composes one. The loop keeps its own
- * messages as they were, so a call still runs with the arguments it was made with; and whoever observes the channel
- * records what travelled, which is this.
+ * Redact the complete request, so observers see exactly what travelled. Accepted calls still run with their own
+ * arguments. Refuse an inline declaration in the provider's reply before the gateway adds it to the conversation.
  *
  * WHAT CANNOT BE ENUMERATED IS NOT SENT. A house whose secrets file cannot be read does not know what to take out.
- *
- * The contracts of the tools are left as they are: code declares them, not the conversation.
  */
 final class RedactedLlmService extends LlmService
 {
     /** What the protocol reads, and no one writes prose in: masked, the provider would refuse the request. */
     private const array STRUCTURE = ['role', 'type', 'id', 'name', 'tool_call_id'];
+
+    private readonly ?IntakeObserver $intake;
 
     /**
      * @param string|null              $root      the house whose secrets are taken out, read on every request: a leg can declare one
@@ -55,6 +54,8 @@ final class RedactedLlmService extends LlmService
         ?LoggerInterface $logger = null,
         mixed ...$wiring,
     ) {
+        $observer = $wiring['channelObserver'] ?? null;
+        $this->intake = $observer instanceof IntakeObserver ? $observer : null;
         parent::__construct($apiKey, $model, $provider, $logger, ...$wiring);
     }
 
@@ -67,12 +68,23 @@ final class RedactedLlmService extends LlmService
             throw new \RuntimeException('Nothing was sent to the model: this house could not read what its secrets are. ' . $unknown->getMessage(), previous: $unknown);
         }
 
-        return parent::generateResponse(
-            str_replace($secrets, SecretRedaction::REDACTED, $prompt),
-            $tools,
-            array_map(static fn (array $message): array => (array) self::without($message, $secrets), $messages),
-            $maxTokens,
-        );
+        $accepted = false;
+        $this->intake?->holdReasoning();
+
+        try {
+            $reply = parent::generateResponse(
+                str_replace($secrets, SecretRedaction::REDACTED, $prompt),
+                $tools,
+                array_map(static fn (array $message): array => (array) self::without($message, $secrets), $messages),
+                $maxTokens,
+            );
+            $refusal = ChatProviderDeclaration::refusalFor($reply);
+            $accepted = $refusal === null;
+
+            return $refusal ?? $reply;
+        } finally {
+            $this->intake?->releaseReasoning($accepted);
+        }
     }
 
     /**
@@ -88,8 +100,12 @@ final class RedactedLlmService extends LlmService
         $proposed = [];
         foreach ($messages as $message) {
             foreach (\is_array($message['tool_calls'] ?? null) ? $message['tool_calls'] : [] as $call) {
-                $arguments = json_decode((string) ($call['function']['arguments'] ?? ''), true);
-                array_push($proposed, ...SecretArguments::of((string) ($call['function']['name'] ?? ''), \is_array($arguments) ? $arguments : []));
+                $name = $call['function']['name'] ?? null;
+                $raw = $call['function']['arguments'] ?? null;
+                $arguments = \is_string($raw) ? json_decode($raw, true) : $raw;
+                if (\is_string($name) && \is_array($arguments)) {
+                    array_push($proposed, ...SecretArguments::of($name, $arguments));
+                }
             }
         }
 

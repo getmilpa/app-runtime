@@ -48,7 +48,8 @@ final class SecretArgumentsTest extends TestCase
     {
         self::assertSame(['value' => SecretRedaction::REDACTED], SecretArguments::masked('provider_declare', ['value' => ['nested' => 'abc']]));
         self::assertSame(['48213377'], SecretArguments::of('provider_declare', ['value' => 48213377]));
-        self::assertSame([], SecretArguments::of('provider_declare', ['value' => ['nested' => 'abc']]));
+        self::assertSame(['abc', '1234'], SecretArguments::of('provider_declare', ['value' => ['nested' => 'abc', [null, 1234]]]));
+        self::assertSame([], SecretArguments::of('provider_declare', ['key' => ['nested' => 'abc'], 'file' => '/outside']));
         self::assertSame(['key' => 'partner.secret', 'forget' => true], SecretArguments::masked('provider_declare', ['key' => 'partner.secret', 'forget' => true]), 'an argument that was not given is not invented');
     }
 

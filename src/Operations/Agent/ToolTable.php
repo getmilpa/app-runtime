@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Operations\Agent;
 
 use Milpa\AppRuntime\Agent\AdmissionAwareRegistry;
 use Milpa\AppRuntime\Agent\AgentTable;
+use Milpa\AppRuntime\Agent\ChatProviderDeclaration;
 use Milpa\AppRuntime\Agent\LastingCalls;
 use Milpa\AppRuntime\Support\AppKernel;
 use Milpa\AppRuntime\Support\Operations;
@@ -238,6 +239,6 @@ final readonly class ToolTable
             $tools[] = $cannotSay === [] ? $tool : [...$tool, 'cannotSay' => $cannotSay];
         }
 
-        return $tools;
+        return ChatProviderDeclaration::catalogue($tools);
     }
 }
