@@ -153,7 +153,11 @@ final class RunnerInput
         return self::types($operation, $name) === ['boolean'];
     }
 
-    /** @return list<string> the types the schema declares for one field, without the one that says «nothing» */
+    /**
+     * The types the schema declares for one field, without the one that says «nothing».
+     *
+     * @return list<string>
+     */
     public static function types(Operation $operation, string $name): array
     {
         $field = (array) (((array) ($operation->inputSchema['properties'] ?? []))[$name] ?? []);
@@ -173,7 +177,8 @@ final class RunnerInput
             || (is_numeric($word) && array_intersect($types, ['integer', 'number']) !== []);
     }
 
-    private static function flag(string $name): string
+    /** A field as the terminal writes its flag. */
+    public static function flag(string $name): string
     {
         return '--' . str_replace('_', '-', $name);
     }

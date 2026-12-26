@@ -132,8 +132,19 @@ final class Application
     private function dispatch(array $argv): int
     {
         $comando = $argv[1] ?? 'help';
-        if (\in_array($comando, ['help', 'list'], true) || \in_array('--help', $argv, true) || \in_array('-h', $argv, true)) {
-            return (new ConsoleHelp($this->house()))->all();
+        $json = \in_array('--json', $argv, true);
+        $help = new ConsoleHelp($this->house());
+        if (\in_array($comando, ['help', 'list', '--help', '-h'], true)) {
+            $named = $comando === 'help' ? $argv[2] ?? '-' : '-';
+
+            return match (true) {
+                !str_starts_with($named, '-') => $help->of($named, $json),
+                $json => $help->document(),
+                default => $help->all(),
+            };
+        }
+        if (\in_array('--help', $argv, true) || \in_array('-h', $argv, true)) {
+            return $help->of($comando, $json);
         }
         if (\in_array($comando, ['doctor', 'repair', 'update'], true) && !Capabilities::installed('devtools')) {
             return ConsoleHelp::missing(

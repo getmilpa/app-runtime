@@ -14,7 +14,6 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Console;
 
-use Composer\Autoload\ClassLoader;
 use Milpa\AppRuntime\Console\ConsoleHelp;
 use Milpa\AppRuntime\Console\McpCommand;
 use Milpa\AppRuntime\Support\Capabilities;
@@ -35,36 +34,7 @@ use PHPUnit\Framework\TestCase;
 final class ACapabilityIsAnnouncedByTheNameItDeclaresTest extends TestCase
 {
     use OpensAConsole;
-
-    /**
-     * Do this in a house whose vendor holds exactly these capabilities, by package.
-     *
-     * @template T
-     *
-     * @param array<string, string> $capabilities
-     * @param \Closure(): T         $act
-     *
-     * @return T
-     */
-    private function having(array $capabilities, \Closure $act): mixed
-    {
-        mkdir($this->root . '/vendor/composer', 0o777, true);
-        file_put_contents($this->root . '/vendor/composer/installed.json', json_encode(['packages' => array_map(
-            static fn (string $package, string $id): array => ['name' => $package, 'extra' => ['milpa' => ['capability' => ['id' => $id]]]],
-            array_keys($capabilities),
-            array_values($capabilities),
-        )], \JSON_THROW_ON_ERROR));
-        file_put_contents($this->root . '/vendor/composer/installed.php', '<?php return ["root" => ["install_path" => dirname(__DIR__, 2)], "versions" => []];');
-        $loader = new ClassLoader($this->root . '/vendor');
-        $loader->register(true);
-        try {
-            self::assertSame($this->root, Capabilities::raizDeLaApp());
-
-            return $act();
-        } finally {
-            $loader->unregister();
-        }
-    }
+    use HoldsOnlyTheseCapabilities;
 
     private function help(): string
     {

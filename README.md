@@ -1291,6 +1291,11 @@ did not know: `coa serve --port 8770` listened on port 1, and `coa routes:list -
 
 A script that relied on a word or a flag being ignored now stops, and the message names it.
 
+`coa <command> --help` (and `-h`, and `coa help <command>`) now answers about that command: what it does, its flags
+with their types and defaults, and whether it asks for a signature. It used to print the whole catalogue, which `coa`,
+`coa help`, `coa --help` and `coa list` still do. `coa list --json` gives that catalogue as one line of JSON:
+`{"ok": true, "read": […], "change": […], "also": […]}`. `--help --json` does the same for one command.
+
 `coa mcp` in a house without `milpa/mcp-server` now leaves with 1 instead of 0, and names the line that switches it on.
 
 ### After 0.220.2 — a token minted with no scopes holds none (breaking)

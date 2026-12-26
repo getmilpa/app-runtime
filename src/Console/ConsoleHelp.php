@@ -14,8 +14,6 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Console;
 
-use Milpa\AppRuntime\Support\Capabilities;
-
 /**
  * What the terminal tells a person about its commands: all of them, the ones near a name, and the one that is missing.
  *
@@ -62,14 +60,72 @@ final readonly class ConsoleHelp
         // capability that exists and is not announced is found by nobody — and `doctor` is the one a person needs when
         // nothing else runs.
         ConsoleOutput::line('  Also:');
-        foreach (self::also() as [, $written, $description]) {
-            ConsoleOutput::line(\sprintf('    %-16s %s', $written, $description));
+        foreach (ConsoleCommands::here() as $command) {
+            ConsoleOutput::line(\sprintf('    %-16s %s', $command['written'], $command['description']));
         }
         ConsoleOutput::line('');
         ConsoleOutput::line('  An operation that demands a signature runs with --sign; --json turns the output');
         ConsoleOutput::line('  into a one-line document, for a program.');
 
         return 0;
+    }
+
+    /** The same catalogue as one document, for a program: every command, and whether it asks for a signature. */
+    public function document(): int
+    {
+        $rows = ['read' => [], 'change' => []];
+        foreach ($this->house->operations() as $operation) {
+            $rows[$operation->mutating ? 'change' : 'read'][] = [
+                'command' => CommandName::of($operation->name),
+                'operation' => $operation->name,
+                'description' => $operation->description,
+                'signature' => CommandHelp::signs($operation),
+            ];
+        }
+        $by = static fn (array $a, array $b): int => $a['command'] <=> $b['command'];
+        usort($rows['read'], $by);
+        usort($rows['change'], $by);
+        $also = ConsoleCommands::here();
+        self::json([...$rows, 'also' => array_map(
+            static fn (string $name, array $command): array => ['command' => $name, 'usage' => $command['written'], 'description' => $command['description']],
+            array_keys($also),
+            array_values($also),
+        )]);
+
+        return 0;
+    }
+
+    /**
+     * What ONE command takes, and nothing about the others. Asking never runs it.
+     *
+     * A command of the console itself is answered without booting the kernel, so that a house that does not come up can
+     * still be asked how `doctor` and `repair` are typed. A name that is no command fails, as when it is typed alone.
+     */
+    public function of(string $command, bool $json): int
+    {
+        $console = ConsoleCommands::all()[$command] ?? null;
+        $operation = $console === null ? CommandName::find($command, $this->house->operations()) : null;
+        $facts = match (true) {
+            $console !== null => CommandHelp::console($command, $console),
+            $operation !== null => CommandHelp::operation($operation),
+            default => null,
+        };
+        if ($facts === null) {
+            return $this->unknown($command, $json);
+        }
+        if ($json) {
+            self::json($facts);
+        } else {
+            array_map(ConsoleOutput::line(...), CommandHelp::lines($facts));
+        }
+
+        return 0;
+    }
+
+    /** @param array<string, mixed> $document */
+    private static function json(array $document): void
+    {
+        ConsoleOutput::line(json_encode(['ok' => true, ...$document], \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR));
     }
 
     /**
@@ -120,37 +176,6 @@ final readonly class ConsoleHelp
     }
 
     /**
-     * What this terminal carries that is no operation, as the help announces it: the word a person types, how the
-     * help writes it, and what it is. One list, so that a name near one of them is answered with it too.
-     *
-     * Each is announced only when it can be opened: this framework is tiny by default, and a help that announces a
-     * screen with nothing to show teaches that the help lies.
-     *
-     * @return list<array{0: string, 1: string, 2: string}>
-     */
-    private static function also(): array
-    {
-        $also = [];
-        if (Capabilities::installed('devtools')) {
-            $also[] = ['doctor', 'doctor', 'Explain the architectural state of this app WITHOUT booting it'];
-            $also[] = ['repair', 'repair <package>', 'Install a package recommended by `' . Capabilities::cli() . 'doctor` and verify boot'];
-            $also[] = ['update', 'update [--dry-run]', 'Update `milpa/*` packages and verify the app still boots'];
-        }
-        if (Capabilities::installed('mcp')) {
-            $also[] = ['mcp', 'mcp [--profile=domain] [--only=<a,b>]', 'Serve this app\'s operations over MCP stdio: all of them, or the ones chosen'];
-        }
-        $also[] = ['shell', 'shell', 'Every operation, on one screen'];
-        if (Capabilities::installed('admin')) {
-            $also[] = ['panel', 'panel', 'Every section of this app, on one screen (or one: `panel <section>`, `--json`)'];
-        }
-        if (Capabilities::installed('agent')) {
-            $also[] = ['chat', 'chat [<session>]', 'The agent, in a session that outlives the process'];
-        }
-
-        return $also;
-    }
-
-    /**
      * The commands a name that is no command may have meant, or null when it resembles none.
      *
      * A group without its verb is answered with what the group has; the beginning of a name, with the names that
@@ -198,8 +223,8 @@ final readonly class ConsoleHelp
             $name = CommandName::of($operation->name);
             $rows[$name] = [$name, $operation->description, $operation->requiresConfirmation];
         }
-        foreach (self::also() as [$name, , $description]) {
-            $rows[$name] ??= [$name, $description, false];
+        foreach (ConsoleCommands::here() as $name => $command) {
+            $rows[$name] ??= [$name, $command['description'], false];
         }
 
         return $rows;
