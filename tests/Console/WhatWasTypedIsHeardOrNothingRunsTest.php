@@ -21,6 +21,7 @@ use Milpa\AppRuntime\Console\TerminalCall;
 use Milpa\AppRuntime\Console\UnsignedTerminal;
 use Milpa\AppRuntime\Operations\AgentOperations;
 use Milpa\AppRuntime\Operations\FoundationOperations;
+use Milpa\AppRuntime\Operations\HttpExposureOperations;
 use Milpa\AppRuntime\Standing\StandingOperations;
 use Milpa\AppRuntime\Tests\Fixtures\LabSigner;
 use Milpa\Command\Effect\EffectProfile;
@@ -229,6 +230,20 @@ final class WhatWasTypedIsHeardOrNothingRunsTest extends TestCase
 
         self::assertSame("php bin/coa lab:every --first='one' --any='true' --dry-run --sign", $line);
         self::assertNull(RunnerInput::terminal($this->every(), ['--first=one', '--any=true', '--dry-run', '--sign'])[1]);
+    }
+
+    /** `http:openapi` mounts unless it is told not to: a line that left the `false` out did the opposite, signed. */
+    public function testTheLineTheHouseOffersSaysTheNoItWasGiven(): void
+    {
+        $openapi = null;
+        foreach ((new HttpExposureOperations(self::container(), $this->root))->operations() as $operation) {
+            $openapi = $operation->name === 'http:openapi' ? $operation : $openapi;
+        }
+        self::assertNotNull($openapi);
+
+        self::assertSame("php bin/coa http:openapi --enabled='false' --sign", UnsignedTerminal::signedLine($openapi, ['enabled' => false]));
+        [$tokens] = RunnerInput::terminal($openapi, ['--enabled=false', '--sign']);
+        self::assertFalse((new CliRunner())->deriveInput($openapi, $tokens)['enabled']);
     }
 
     // ── A stop ───────────────────────────────────────────────────────────────────────────────────────────────────────
