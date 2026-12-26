@@ -141,6 +141,65 @@ final class WhatWasTypedIsHeardOrNothingRunsTest extends TestCase
         self::assertStringNotContainsString('hunter2', (string) $refusal);
     }
 
+    /** @return iterable<string, array{list<string>, string}> */
+    public static function valuesGivenToTheConsolesOwnSwitches(): iterable
+    {
+        foreach (['=false', '=0', '=', '=true', '=hunter2'] as $value) {
+            yield '--sign' . $value => [['--sign' . $value, 'one', 'two'], '--sign takes no value: it is there or it is not. Nothing ran. Write --sign to sign this call, or leave it out.'];
+            yield '--json' . $value => [['one', 'two', '--json' . $value], '--json takes no value: it is there or it is not. Nothing ran. Write --json for one line of JSON, or leave it out.'];
+        }
+        // `false` used to be the first required field of a call that was signed.
+        yield '--sign false' => [['--sign', 'false', 'two'], '--sign takes no value: it is there or it is not. Nothing ran. Write --sign to sign this call, or leave it out. If «false» is an argument, write it before --sign.'];
+        yield '--json true' => [['--json', 'true', 'two'], '--json takes no value: it is there or it is not. Nothing ran. Write --json for one line of JSON, or leave it out. If «true» is an argument, write it before --json.'];
+    }
+
+    /**
+     * `--sign=false` signed. Whoever writes a value there says something the console does not hear, whatever the
+     * operation declares, and the value is not repeated.
+     *
+     * @param list<string> $typed
+     */
+    #[DataProvider('valuesGivenToTheConsolesOwnSwitches')]
+    public function testTheSignatureAndTheRendererTakeNoValue(array $typed, string $says): void
+    {
+        $bare = new Operation('lab:watch', 'Lab', static fn (array $input): array => ['ok' => true], effects: EffectProfile::readOnly());
+
+        foreach ([$this->every(), $this->every(['additionalProperties' => true]), $bare] as $operation) {
+            self::assertSame([[], $says], RunnerInput::terminal($operation, $typed), $operation->name);
+        }
+    }
+
+    public function testAnArgumentBeforeTheSignatureOrAfterTwoDashesIsStillHeard(): void
+    {
+        self::assertSame([['--first=one', '--last=false', '--sign'], null], RunnerInput::terminal($this->every(), ['one', 'false', '--sign']));
+        self::assertSame([['--sign', '--first=--sign=false', '--last=true'], null], RunnerInput::terminal($this->every(), ['--sign', '--', '--sign=false', 'true']));
+    }
+
+    /** The whole way: a real signer waits behind the console, and it signs only for the call that asked. */
+    public function testACallThatSaysNoToTheSignatureIsNeitherSignedNorRun(): void
+    {
+        $ran = [];
+        $found = new Operation('lab:found', 'Lab', static function (array $input) use (&$ran): array {
+            $ran[] = $input['domain'];
+
+            return ['ok' => true];
+        }, ['type' => 'object', 'properties' => ['domain' => ['type' => 'string']], 'required' => ['domain']], mutating: true, effects: $this->operation('lab:lasts', lasting: true)->effects);
+
+        foreach ([['--domain=demo', '--sign=false'], ['--sign=0', 'demo'], ['--sign', 'false'], ['--domain=demo', '--sign', '--json=0']] as $typed) {
+            [$exit, $said] = $this->signing($found, $typed);
+
+            self::assertSame(1, $exit, $said);
+            self::assertStringContainsString(' takes no value', $said);
+            self::assertStringNotContainsString('authorized by', $said);
+        }
+        self::assertSame([], $ran);
+
+        [$exit, $said] = $this->signing($found, ['--domain=demo', '--sign']);
+        self::assertSame(0, $exit, $said);
+        self::assertStringContainsString('authorized by', $said);
+        self::assertSame(['demo'], $ran);
+    }
+
     public function testASchemaThatSaysNothingAboutOtherFieldsRefusesThemAndOneThatOpensTheDoorDoesNot(): void
     {
         self::assertNotNull(RunnerInput::terminal($this->every(), ['--other=1'])[1]);
@@ -154,6 +213,27 @@ final class WhatWasTypedIsHeardOrNothingRunsTest extends TestCase
         $bare = new Operation('lab:watch', 'Lab', static fn (array $input): array => ['ok' => true], effects: EffectProfile::readOnly());
 
         self::assertSame([['--deep_one=a=b', '--sign', '--other'], null], RunnerInput::terminal($bare, ['word', '--deep-one=a=b', '-p', '--json', '--sign', '--other', 'word']));
+    }
+
+    /**
+     * One command typed at a console that has a key to sign with.
+     *
+     * @param list<string> $typed
+     *
+     * @return array{0: int, 1: string}
+     */
+    private function signing(Operation $operation, array $typed): array
+    {
+        $key = new LabSigner();
+        $house = $this->house($operation);
+        $house->container()->registerService(AppRoot::class, new AppRoot($this->root));
+
+        return $this->said(static fn (): int => (new TerminalCall($house, new ConsoleSigner($house, $key, $key)))->run(
+            $operation,
+            $typed,
+            new PlainTextCliRenderer(),
+            static fn (\Closure $run): int => $run(),
+        ));
     }
 
     // ── The commands themselves ──────────────────────────────────────────────────────────────────────────────────────
@@ -254,6 +334,8 @@ final class WhatWasTypedIsHeardOrNothingRunsTest extends TestCase
         yield 'a reason with no quotes' => [['--reason', 'it', 'went', 'wrong']];
         yield 'a reason nobody finished' => [['--reason']];
         yield 'a reason under another name' => [['--because=it went wrong']];
+        yield 'a renderer with a value' => [['--json=1']];
+        yield 'a word that looks like a value of the signature' => [['--sign', 'false']];
     }
 
     /** @param list<string> $reason */
@@ -271,15 +353,7 @@ final class WhatWasTypedIsHeardOrNothingRunsTest extends TestCase
 
             return ['ok' => true];
         });
-        $key = new LabSigner();
-        $house = $this->house($suspend);
-        $house->container()->registerService(AppRoot::class, new AppRoot($this->root));
-        [$exit, $said] = $this->said(static fn (): int => (new TerminalCall($house, new ConsoleSigner($house, $key, $key)))->run(
-            $suspend,
-            ['--grant=release-line', ...$reason, '--sign'],
-            new PlainTextCliRenderer(),
-            static fn (\Closure $run): int => $run(),
-        ));
+        [$exit, $said] = $this->signing($suspend, ['--grant=release-line', ...$reason, '--sign']);
 
         self::assertSame(0, $exit, $said);
         self::assertSame(['release-line'], $stopped);
@@ -295,6 +369,7 @@ final class WhatWasTypedIsHeardOrNothingRunsTest extends TestCase
         yield 'the grant as a word, after the reason' => [['--reason=it broke', 'g'], ['--grant=g', '--reason=it broke']];
         yield 'what nobody declared is part of the reason' => [['g', '--because=x', '--json'], ['--grant=g', '--reason=--because=x', '--json']];
         yield 'no grant is made up out of the reason' => [['--reason', 'broke'], ['--reason=broke']];
+        yield 'a signature that says no is not one, and does not send the stop back' => [['g', '--sign=false', '--json=1'], ['--grant=g', '--reason=--sign=false --json=1']];
     }
 
     /**

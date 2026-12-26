@@ -674,7 +674,7 @@ final class StandingOperations implements CommandProvider
         $console = $reason = [];
         foreach ($typed as $i => $word) {
             $after = $typed[$i - 1] ?? null;
-            if (preg_match('/\A--(?:sign|json)(?:=|\z)/', $word) === 1) {
+            if ($word === '--sign' || $word === '--json') {
                 $console[] = $word;
             } elseif (str_starts_with($word, '--grant=') || $after === '--grant') {
                 $grant = $after === '--grant' ? $word : substr($word, 8);

@@ -37,6 +37,9 @@ use Milpa\Console\SequenceReceipts;
  */
 final class RunnerInput
 {
+    /** The console's own switches, and what each is written for. */
+    private const CONSOLE_SWITCHES = ['sign' => 'to sign this call', 'json' => 'for one line of JSON'];
+
     /**
      * The input a run of this operation is handed for these tokens.
      *
@@ -78,6 +81,8 @@ final class RunnerInput
      * were left out of the call in silence, unless the schema was closed. Each of them ends the call here, before
      * anything runs: a default never grants more than was asked for (greenhouse decisions/0616).
      *
+     * `--sign` and `--json` are the console's, whatever the operation declares, and they take no value.
+     *
      * An operation that declares no input keeps receiving every flag as typed ({@see self::of()}), and one whose
      * schema opens the door to other fields (`additionalProperties`) keeps receiving those.
      *
@@ -107,11 +112,12 @@ final class RunnerInput
             $parts = explode('=', ltrim($word, '-'), 2);
             $name = str_replace('-', '_', $parts[0]);
             $long = str_starts_with($word, '--');
-            if ($long && $name === 'json') {
-                continue;
-            }
-            if ($long && $name === 'sign') {
-                $tokens[] = '--sign';
+            if ($long && isset(self::CONSOLE_SWITCHES[$name])) {
+                $next = \in_array($argv[$i + 1] ?? null, ['true', 'false'], true) ? $argv[$i + 1] : null;
+                if (isset($parts[1]) || $next !== null) {
+                    return [[], self::valued($name, isset($parts[1]) ? null : $next)];
+                }
+                $tokens = $name === 'sign' ? [...$tokens, '--sign'] : $tokens;
                 continue;
             }
             if (!$long || !isset($flags[$name])) {
@@ -190,6 +196,16 @@ final class RunnerInput
 
         return "{$flag} needs a value ({$type}) and got none. Nothing ran. Write {$flag}=<{$type}> or {$flag} <{$type}>."
             . (str_starts_with((string) $next, '-') ? ' A value that begins with «-» goes after the «=».' : '');
+    }
+
+    /**
+     * A value given to `--sign` or `--json`. `--sign=false` used to sign, and `--sign false` signed a call whose first
+     * argument was «false». A value after «=» is not repeated: whoever takes the flag for a passphrase writes it there.
+     */
+    private static function valued(string $name, ?string $next): string
+    {
+        return "--{$name} takes no value: it is there or it is not. Nothing ran. Write --{$name} " . self::CONSOLE_SWITCHES[$name] . ', or leave it out.'
+            . ($next === null ? '' : " If «{$next}» is an argument, write it before --{$name}.");
     }
 
     /**

@@ -1285,6 +1285,8 @@ did not know: `coa serve --port 8770` listened on port 1, and `coa routes:list -
 - **A flag that is not a switch needs its value.** `coa serve --port` is refused, exit 1, and nothing runs.
 - **A flag the operation does not declare, and a word with no place, are refused** the same way, for every operation
   that declares its input. A word never replaces a field that a flag already names.
+- **`--sign` and `--json` take no value.** `--sign=false` used to sign. A value there is refused, after an `=` or as a
+  loose `true` or `false`, and nothing is signed.
 - **`coa sandbox:undo` and `coa plugins:disable-unsafe` on a house that does not boot** follow the same rule.
 - **`coa standing:suspend` does not**: a stop is never sent back for how it was worded. Whatever is not its grant is
   its reason.
