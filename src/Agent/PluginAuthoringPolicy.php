@@ -21,6 +21,7 @@ use Milpa\AppRuntime\Standing\StandingDecision;
 use Milpa\AppRuntime\Standing\StandingLedger;
 use Milpa\Command\Consent\OperationId;
 use Milpa\Command\Operation;
+use Milpa\Console\Http\OperationRefusedException;
 use Milpa\Console\McpProjector;
 use Milpa\Console\OperationBoundary;
 use Milpa\Console\OperationPermissionPolicy;
@@ -305,8 +306,10 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      *                                         some grant has to do with it
      * @param Operation|null        $inHand    the operation that is about to run, when whoever asks holds it — the
      *                                         boundary does; the gate holds only a tool's name
+     * @param \Throwable|null       $accident  set to what broke while judging, when the call is denied because of it
+     *                                         and not because the house decided so
      */
-    private function verdict(ToolContext $context, ToolDefinition $tool, array $arguments, ?Operation $permissioned, ?StandingDecision &$decided = null, ?Operation $inHand = null): AuthorizationResult
+    private function verdict(ToolContext $context, ToolDefinition $tool, array $arguments, ?Operation $permissioned, ?StandingDecision &$decided = null, ?Operation $inHand = null, ?\Throwable &$accident = null): AuthorizationResult
     {
         try {
             $name = $tool->name;
@@ -319,7 +322,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             }
             if ($name === 'edit' && array_key_exists('source', $arguments)
                 && !$context->hasScope('agent:read') && !$context->hasScope('agent:answer')) {
-                throw new \RuntimeException('Recorded repair requires agent:read or agent:answer.');
+                throw new OperationRefusedException('Recorded repair requires agent:read or agent:answer.');
             }
             if ($name === 'sandbox_promote' || $name === 'sandbox_undo') {
                 $this->writeSet->checkExport($context, $name, $arguments);
@@ -364,7 +367,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             if (\in_array($name, self::BUILD, true)) {
                 $this->writeSet->writePaths($context, $name, $arguments);
                 if (!$this->runner->available()) {
-                    throw new \RuntimeException('Plugin authoring requires an available write-confined trial; the host cannot execute this call directly.');
+                    throw new OperationRefusedException('Plugin authoring requires an available write-confined trial; the host cannot execute this call directly.');
                 }
             } elseif ($name === 'sandbox_discard') {
                 $workspace = $this->writeSet->workspace($arguments);
@@ -372,15 +375,19 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
                 $plugin = \is_array($record) ? ($record['plugin'] ?? null) : null;
                 $this->writeSet->requirePlugin($context, $plugin);
             } elseif ($permissioned !== null) {
-                return $this->judgePermission($permissioned, $context, $arguments);
+                return $this->judgePermission($permissioned, $context, $arguments, $accident);
             } elseif ($tool->mutating && $tool->scopes === []) {
-                throw new \RuntimeException("Mutation '{$name}' declares no authority for a finite principal.");
+                throw new OperationRefusedException("Mutation '{$name}' declares no authority for a finite principal.");
             }
 
             return AuthorizationResult::allowed();
         } catch (MissingPermission $missing) {
             return AuthorizationResult::denied($missing->getMessage() . $this->whoGrantsIt($tool->name, $arguments, $missing->permission));
+        } catch (OperationRefusedException $refused) {
+            return AuthorizationResult::denied($refused->getMessage());
         } catch (\Throwable $error) {
+            $accident = $error;
+
             return AuthorizationResult::denied($error->getMessage());
         }
     }
@@ -445,8 +452,9 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
      * A finite caller of an operation typed by `permission`: the host's judge decides, and without one nothing runs.
      *
      * @param array<string, mixed> $arguments
+     * @param \Throwable|null      $accident  set to what the host's judge threw, when it could not decide
      */
-    private function judgePermission(Operation $operation, ToolContext $context, array $arguments): AuthorizationResult
+    private function judgePermission(Operation $operation, ToolContext $context, array $arguments, ?\Throwable &$accident): AuthorizationResult
     {
         $judge = $this->permissions === null ? null : ($this->permissions)();
         if (!$judge instanceof OperationPermissionPolicy) {
@@ -458,7 +466,26 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             ));
         }
 
-        return PermissionCallPolicy::judge($judge, $operation, $context, $arguments);
+        $asked = new class ($judge) implements OperationPermissionPolicy {
+            public ?\Throwable $broke = null;
+
+            public function __construct(private readonly OperationPermissionPolicy $judge)
+            {
+            }
+
+            public function enforce(Operation $op, ToolContext $caller, array $arguments): AuthorizationResult
+            {
+                try {
+                    return $this->judge->enforce($op, $caller, $arguments);
+                } catch (\Throwable $error) {
+                    throw $this->broke = $error;
+                }
+            }
+        };
+        $verdict = PermissionCallPolicy::judge($asked, $operation, $context, $arguments);
+        $accident = $asked->broke;
+
+        return $verdict;
     }
 
     /**
@@ -602,15 +629,15 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
         $name = McpProjector::toolName($operation->name);
         $stopped = $this->standing()->stops($context);
         if ($stopped !== null) {
-            throw new \RuntimeException($stopped);
+            throw new OperationRefusedException($stopped, 409, 'standing_stopped');
         }
         if ($this->judged?->take($operation) === true && !\in_array($name, [...self::BUILD, ...self::SANDBOX], true)) {
             $named = $this->standing()->decide($context, $operation, $input, $this->operationNamed(...), $this->answeredTwice(...));
             if ($named?->named() === true) {
-                throw new \RuntimeException(\sprintf(
+                throw new OperationRefusedException(\sprintf(
                     'A standing grant names this call of `%s`, and this door — a run the house\'s judge of permissions admitted over HTTP — does not ask the judge of standing grants. Nothing ran. A grant lends words, and this operation asks for a permission: a person gives the grant again over what the operation is now, or makes the call.',
                     (new OperationId($operation->name))->forCli(),
-                ));
+                ), 409, 'standing_conflict');
             }
 
             return $next();
@@ -623,10 +650,14 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             scopes: $operation->scopes,
             mutating: $operation->mutating,
         );
-        $decided = null;
-        $verdict = $this->verdict($handed, $tool, $input, $operation->permission !== null ? $operation : null, $decided, $operation);
+        $decided = $accident = null;
+        $verdict = $this->verdict($handed, $tool, $input, $operation->permission !== null ? $operation : null, $decided, $operation, $accident);
         if (!$verdict->allowed) {
-            throw new \RuntimeException((string) $verdict->reason);
+            // A refusal's sentence reaches whoever called, over HTTP too. What an accident says of itself was written
+            // for nobody: it denies the call as well, and stays a failure.
+            throw $accident === null
+                ? new OperationRefusedException((string) $verdict->reason)
+                : new \RuntimeException((string) $verdict->reason, 0, $accident);
         }
         if ($decided?->passes() !== true) {
             return $this->trialExecutor->run($operation, $input, $context, $name, $next);
