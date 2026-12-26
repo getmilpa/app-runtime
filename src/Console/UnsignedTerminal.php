@@ -58,7 +58,7 @@ final class UnsignedTerminal
      */
     public static function lasts(Operation $op, array $input = []): bool
     {
-        if (($input['dry_run'] ?? false) === true && isset($op->inputSchema['properties']['dry_run'])) {
+        if (($input['dry_run'] ?? false) === true && RunnerInput::declares($op, 'dry_run')) {
             return false;
         }
 
@@ -227,7 +227,7 @@ final class UnsignedTerminal
                 throw new \ValueError('a line the house offers never carries a flag the console keeps for a person');
             }
             // A «no» to a field the operation declares is said: left out, that field takes its default, which may be «yes».
-            $declared = isset($op->inputSchema['properties'][$name]);
+            $declared = RunnerInput::declares($op, (string) $name);
             if ($value === null || ($value === false && !$declared)) {
                 continue;
             }

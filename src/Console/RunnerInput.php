@@ -159,6 +159,12 @@ final class RunnerInput
         return self::types($operation, $name) === ['boolean'];
     }
 
+    /** Whether the schema declares one field. `properties` may be an object, as JSON Schema writes an empty one. */
+    public static function declares(Operation $operation, string $name): bool
+    {
+        return isset(((array) ($operation->inputSchema['properties'] ?? []))[$name]);
+    }
+
     /**
      * The types the schema declares for one field, without the one that says «nothing».
      *
