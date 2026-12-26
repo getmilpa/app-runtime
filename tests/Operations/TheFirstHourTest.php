@@ -124,7 +124,7 @@ final class TheFirstHourTest extends TestCase
         // what exists FIRST, then the generators, then the door; switched on → neither step, and the
         // answer does not even mention them.
         $bare = array_column($operations->houseStart($this->vendorWith([]))['next'], 'command');
-        self::assertSame('php bin/coa capabilities:refresh', $bare[0], 'a house that never looked cannot propose what it has not seen');
+        self::assertSame('php bin/coa capabilities:refresh --sign', $bare[0], 'a house that never looked cannot propose what it has not seen');
         // THE PANEL, IN THE FIRST MINUTE. It is station 2 of the ideal path, and this branch always
         // meant to propose it — it was unreachable in a newborn house only because `milpa/admin` was
         // missing from the offline floor (greenhouse decisions/0247).
@@ -166,7 +166,7 @@ final class TheFirstHourTest extends TestCase
 
         $answer = $operations->houseStart($vendor);
         self::assertContains('example/extra', array_column($answer['capabilities']['available'], 'package'));
-        self::assertNotContains('php bin/coa capabilities:refresh', array_column($answer['next'], 'command'));
+        self::assertNotContains('php bin/coa capabilities:refresh --sign', array_column($answer['next'], 'command'));
         $command = 'php bin/coa capabilities:enable milpa/sql --sign';
         $repairs = array_values(array_filter($answer['next'], static fn (array $step): bool => $step['command'] === $command));
         self::assertCount(1, $repairs);

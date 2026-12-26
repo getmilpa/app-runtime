@@ -139,7 +139,8 @@ final class ACapabilityDeclaresItsPluginTest extends TestCase
         $state = Capabilities::state($vendor, null);
 
         self::assertFalse($state['complete'], 'nothing was derived, so this is not the world');
-        self::assertSame('php bin/coa capabilities:refresh', $state['grow'] ?? null);
+        self::assertSame('php bin/coa capabilities:refresh --sign', $state['grow'] ?? null, 'without its signature the line is refused as printed');
+        self::assertStringEndsWith('run `capabilities:refresh --sign` to build one', $state['source']);
 
         exec('rm -rf ' . escapeshellarg($vendor));
     }

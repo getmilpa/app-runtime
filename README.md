@@ -1291,6 +1291,8 @@ did not know: `coa serve --port 8770` listened on port 1, and `coa routes:list -
 
 A script that relied on a word or a flag being ignored now stops, and the message names it.
 
+`coa mcp` in a house without `milpa/mcp-server` now leaves with 1 instead of 0, and names the line that switches it on.
+
 ### After 0.220.2 — a token minted with no scopes holds none (breaking)
 
 **This one breaks on purpose.** Up to 0.220.2 a token minted with no scopes — `token:new --actor=ci` with
