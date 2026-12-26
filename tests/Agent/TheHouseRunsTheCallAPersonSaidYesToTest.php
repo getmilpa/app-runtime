@@ -65,7 +65,7 @@ use Psr\Log\NullLogger;
  *         as the house names its tools, whether it lands or not; the house recording that it played it, and after
  *         which answer; the admission of a built verb resuming the call it was given for
  *
- * @refuses a «no»; a question that carries no call; what asks for a signature; an answer nobody proved; an answer
+ * @refuses a «no»; a question that carries no call; a call whose secret the question left out; what asks for a signature; an answer nobody proved; an answer
  *          older than the hour, dated after now or with no date; an answer that is no longer the last thing — a
  *          model call, a tool call, a question or a resume since; a leg somebody other than the seat runs; a grant
  *          that admits nothing, over a call that lands
@@ -186,6 +186,8 @@ final class TheHouseRunsTheCallAPersonSaidYesToTest extends TestCase
         yield 'what asks for a signature, whatever its id' => [[...self::upToTheModel(), self::event(4, 'session.question_asked', ['id' => 'perm:config:set', 'why' => json_encode(['operation' => 'config:set', 'arguments' => self::SET]), 'reason' => 'signature']), self::answered()]];
         yield 'a why whose operation is empty' => [[...self::upToTheModel(), self::event(4, 'session.question_asked', ['id' => 'perm:config:set', 'why' => json_encode(['operation' => '', 'arguments' => self::SET]), 'reason' => 'permission']), self::answered()]];
         yield 'a signature question by its id alone' => [[...self::upToTheModel(), self::event(4, 'session.question_asked', ['id' => 'sign:config:set', 'why' => json_encode(['operation' => 'config:set', 'arguments' => self::SET])]), self::answered('sign:config:set')]];
+        yield 'a call whose secret the question left out' => [[...self::upToTheModel(), self::asked(arguments: ['key' => 'site.title', 'value' => 'Before [secret] after']), self::answered()]];
+        yield 'a call that lost it deeper inside' => [[...self::upToTheModel(), self::asked(arguments: ['key' => 'site', 'value' => ['titles' => ['A', '[secret]']]]), self::answered()]];
         yield 'the answer to another question' => [[...$asked, self::answered('perm:plugins.enable')]];
         yield 'an answer that names no question' => [[...self::upToTheModel(), self::event(4, 'session.question_asked', ['why' => json_encode(['operation' => 'config:set', 'arguments' => self::SET]), 'reason' => 'permission']), self::event(5, 'session.question_answered', ['answer' => 'yes', 'by' => ['id' => 'key:' . self::HUMAN, 'verified' => true]])]];
         yield 'an answer that only claims to be proven' => [[...$asked, self::event(5, 'session.question_answered', ['id' => 'perm:config:set', 'answer' => 'yes', 'by' => ['id' => 'key:' . self::HUMAN, 'verified' => 'true']])]];

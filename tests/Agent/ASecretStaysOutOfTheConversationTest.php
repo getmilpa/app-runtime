@@ -16,8 +16,10 @@ namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\Agent\AutonomyMode;
 use Milpa\Agent\Compactor;
+use Milpa\Agent\PendingQuestion;
 use Milpa\Agent\Principal;
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Agent\GrantedCall;
 use Milpa\AppRuntime\Config\AgentEndpoint;
 use Milpa\AppRuntime\Config\SecretOverlay;
 use Milpa\AppRuntime\Config\SecretRedaction;
@@ -242,19 +244,71 @@ final class ASecretStaysOutOfTheConversationTest extends TestCase
     }
 
     /**
-     * The house redacts the question when it already knows the value, and after the yes it plays the arguments the
-     * question carries: what was written over the credential was its own mask.
+     * The question about a call leaves out a value the house already knows, and after the yes the house played the
+     * arguments of the question: what it wrote was its own mark. Now the question says a yes will not run it, and it
+     * does not — neither played by the house nor typed again by the model, which only ever read the mark.
+     *
+     * @param array<string, string> $arguments
      */
-    public function testACredentialTheHouseAlreadyHoldsIsNotReplacedByItsMask(): void
+    #[TestWith(['provider_declare', ['key' => self::KEY, 'value' => '{value}']])]
+    #[TestWith(['config_set', ['key' => 'agent.instructions', 'value' => 'Before {value} after']])]
+    public function testAYesDoesNotWriteTheMarkOfASecret(string $tool, array $arguments): void
+    {
+        $held = ['partner' => ['webhookSecret' => $this->value]];
+        $this->overlay($held);
+        $this->script($this->call($tool, str_replace('{value}', $this->value, $arguments)), $this->call($tool, str_replace('{value}', SecretRedaction::REDACTED, $arguments)));
+        $this->leg('Do it.');
+        self::assertStringContainsString('A yes will not run it', (string) $this->sessions->load('s')?->question?->question);
+        $this->answer('yes', str_replace('_', ':', $tool));
+        $said = (string) $this->leg('continue')['answer'];
+
+        self::assertSame([], $this->resumed(), 'the house played nothing');
+        self::assertCount(2, $this->requests(), 'the control: it was the model who typed the call again');
+        self::assertStringContainsString('did not run', $said);
+        self::assertSame([], $this->eventsThatHoldTheValue());
+        self::assertSame($held, SecretOverlay::sobre([], $this->root));
+        self::assertFileDoesNotExist($this->root . '/.milpa/agent.json');
+    }
+
+    /** The yes to a question of intent leaves no permission: it is read from the question, in any mode. */
+    #[TestWith([AutonomyMode::Ask])]
+    #[TestWith([AutonomyMode::Auto])]
+    public function testAConfirmedTargetDoesNotAdmitItEither(AutonomyMode $mode): void
+    {
+        $this->sessions->setMode('s', $mode);
+        $arguments = ['key' => 'agent.instructions', 'value' => 'Before ' . SecretRedaction::REDACTED . ' after'];
+        $this->sessions->ask('s', new PendingQuestion('intent-0123456789ab', 'Confirm it?', ['yes', 'no'], (string) json_encode(['operation' => 'config:set', 'arguments' => $arguments]), reason: 'target_not_named'));
+        $this->answer('yes', null);
+        $this->script($this->call('config_set', $arguments), ['content' => 'Done.']);
+        $said = (string) $this->leg('continue')['answer'];
+
+        self::assertSame([], $this->resumed(), 'the house played nothing');
+        self::assertCount(1, $this->requests(), 'the control: the model was asked, and it is the one who typed the call');
+        self::assertStringContainsString('did not run', $said);
+        self::assertFileDoesNotExist($this->root . '/.milpa/agent.json');
+    }
+
+    /** The mark alone refuses nothing: a call nobody said yes to yet is asked about, as it always was. */
+    public function testACallThatSaysTheMarkIsStillAskedAbout(): void
+    {
+        $this->script($this->call('config_set', ['key' => 'agent.instructions', 'value' => 'Never print ' . SecretRedaction::REDACTED]));
+        $this->leg('Do it.');
+
+        self::assertSame('perm:config:set', $this->sessions->load('s')?->question?->id);
+    }
+
+    /** THE CONTROL: the same change with nothing taken out of it is asked about, played after the yes, and written whole. */
+    public function testTheSameCallWithoutASecretIsAskedAboutAndPlayed(): void
     {
         $this->overlay(['partner' => ['webhookSecret' => $this->value]]);
-        $this->script($this->proposal(), ['content' => 'Declared.']);
-        $this->leg('Declare it.');
-        self::assertStringContainsString(SecretRedaction::REDACTED, (string) $this->sessions->load('s')?->question?->why, 'the premise: the house knew the value when it asked');
-        $this->answer('yes');
+        $this->script($this->call('config_set', ['key' => 'agent.instructions', 'value' => 'Before and after']), ['content' => 'Done.']);
+        $this->leg('Do it.');
+        self::assertStringContainsString('If you say yes, the house runs it.', (string) $this->sessions->load('s')?->question?->question);
+        $this->answer('yes', 'config:set');
         $this->leg('continue');
 
-        self::assertSame(['partner' => ['webhookSecret' => $this->value]], SecretOverlay::sobre([], $this->root));
+        self::assertCount(1, $this->resumed());
+        self::assertSame(['agent' => ['instructions' => 'Before and after']], json_decode((string) file_get_contents($this->root . '/.milpa/agent.json'), true));
     }
 
     // ── what the test reads ─────────────────────────────────────────────────────────────────────
@@ -265,6 +319,12 @@ final class ASecretStaysOutOfTheConversationTest extends TestCase
         $holding = array_filter($this->sessions->stream('s'), fn (Event $event): bool => str_contains((string) json_encode($event->payload), $this->value));
 
         return array_values(array_unique(array_map(static fn (Event $event): string => $event->type, $holding)));
+    }
+
+    /** @return list<Event> the calls the house played */
+    private function resumed(): array
+    {
+        return array_values(array_filter($this->sessions->stream('s'), static fn (Event $event): bool => $event->type === GrantedCall::RESUMED));
     }
 
     /** @return list<Event> */
@@ -294,24 +354,34 @@ final class ASecretStaysOutOfTheConversationTest extends TestCase
         self::fail('the agent operation was not offered');
     }
 
-    private function answer(string $answer): void
+    private function answer(string $answer, ?string $granted = 'provider:declare'): void
     {
         $question = $this->sessions->load('s')?->question;
         self::assertNotNull($question, 'the house asked a person');
         $person = new Principal('key:' . self::HUMAN, true);
         $this->sessions->answer('s', $question->id, $answer, $person, 'fixture');
-        if ($answer === 'yes') {
-            $this->sessions->grant('s', 'provider:declare');
+        if ($answer === 'yes' && $granted !== null) {
+            $this->sessions->grant('s', $granted);
         }
     }
 
     /** @return array<string, mixed> the model's message proposing the credential */
     private function proposal(): array
     {
+        return $this->call('provider_declare', ['key' => self::KEY, 'value' => $this->value]);
+    }
+
+    /**
+     * @param array<string, string> $arguments
+     *
+     * @return array<string, mixed>
+     */
+    private function call(string $tool, array $arguments): array
+    {
         return ['content' => '', 'tool_calls' => [[
             'id' => 'call_1',
             'type' => 'function',
-            'function' => ['name' => 'provider_declare', 'arguments' => (string) json_encode(['key' => self::KEY, 'value' => $this->value])],
+            'function' => ['name' => $tool, 'arguments' => (string) json_encode($arguments)],
         ]]];
     }
 

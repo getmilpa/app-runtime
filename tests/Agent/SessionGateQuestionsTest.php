@@ -84,6 +84,7 @@ final class SessionGateQuestionsTest extends TestCase
             $shown = $questions->pause($question);
             self::assertStringNotContainsString($value, $shown);
             self::assertStringContainsString(SecretRedaction::REDACTED, $shown);
+            self::assertStringContainsString('A yes will not run it', $shown, 'the call lost the name it was about');
             $saved = $store->load('s')?->question;
             self::assertNotNull($saved);
             self::assertStringNotContainsString($value, $saved->question);

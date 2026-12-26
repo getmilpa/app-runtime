@@ -11,6 +11,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Config\SecretRedaction;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\EventStoreInterface;
 
@@ -22,7 +23,8 @@ use Milpa\EventStore\EventStoreInterface;
  * retyping arguments the house held byte for byte (evidence/1109, call 6). What is resumed is narrow on purpose:
  *
  *  - the call recorded at the seq the grant was given for, with the arguments recorded there — the grant's own fact
- *    carries their digest, and a call that does not match it is not that call;
+ *    carries their digest, and a call that does not match it is not that call. One recorded without a secret it
+ *    carried is not resumed: what is left of it writes the mark and not the value;
  *  - a producer the authoring policy confines in a trial ({@see PluginAuthoringPolicy::BUILD}), never a promotion or
  *    anything else that lands: what the trial shows is read by the model, and landing it stays a judged act. And,
  *    since greenhouse decisions/0600, the verb of a capability built in the house when the grant is the ADMISSION
@@ -113,7 +115,8 @@ final class GrantedCall
             }
         }
         if ($grant === null || ($grant->payload['tool'] ?? null) !== $tool
-            || ($grant->payload['arguments_sha256'] ?? null) !== ConsentBridge::digest($arguments)) {
+            || ($grant->payload['arguments_sha256'] ?? null) !== ConsentBridge::digest($arguments)
+            || SecretRedaction::marks($arguments)) {
             return null;
         }
         // WHAT A SCOPE MAY RESUME IS WHAT DOES NOT LAND BY ITSELF. A grant names a scope, not a call: whoever gave it

@@ -114,6 +114,17 @@ final class SecretRedactionTest extends TestCase
         self::assertStringNotContainsString('SECRET', $out, 'the longer value must be masked whole, not leave TOKEN dangling');
     }
 
+    /** What lost a secret says so wherever it was, and nothing else does. */
+    public function testWhatCarriesTheMarkIsRecognized(): void
+    {
+        foreach (['[secret]', 'Before [secret] after', ['value' => '[secret]'], ['a' => ['b' => ['c', 'x [secret]']]], ['[secret]' => 1]] as $marked) {
+            self::assertTrue(SecretRedaction::marks($marked), (string) json_encode($marked));
+        }
+        foreach (['', 'secret', '[ secret ]', [], ['value' => 'secret', 'n' => 3, 'b' => true, 'z' => null], 3, null] as $whole) {
+            self::assertFalse(SecretRedaction::marks($whole), (string) json_encode($whole));
+        }
+    }
+
     /** The house writes its questions as JSON with the slashes as they are: the one form of a value that was missing. */
     public function testAValueIsMatchedAsTheHouseWritesItInAQuestion(): void
     {

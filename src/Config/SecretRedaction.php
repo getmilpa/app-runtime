@@ -110,6 +110,25 @@ final class SecretRedaction
     }
 
     /**
+     * Whether something carries the mark a secret leaves when it is taken out. Arguments that do are not the ones the
+     * call was made with, and running them writes the mark where the value was. Text that says the mark on its own
+     * looks the same from here, and is treated the same.
+     */
+    public static function marks(mixed $said): bool
+    {
+        if (!\is_array($said)) {
+            return \is_string($said) && str_contains($said, self::REDACTED);
+        }
+        foreach ($said as $name => $value) {
+            if (self::marks($name) || self::marks($value)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Every value the house keeps as a secret, and the forms it takes once encoded, longest first so a secret that
      * contains another (a token that ends in a shorter one) is masked whole instead of leaving its tail dangling.
      *
