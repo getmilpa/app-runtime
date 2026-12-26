@@ -14,12 +14,15 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Support;
 
+use Milpa\Events\PluginBootedEvent;
 use Milpa\Interfaces\Di\DIContainerInterface;
+use Milpa\Interfaces\Event\MilpaEventDispatcherInterface;
 use Milpa\Jobs\FileIdempotencyStore;
 use Milpa\Jobs\FileJobStore;
 use Milpa\Jobs\IdempotencyStoreInterface;
 use Milpa\Jobs\JobStoreInterface;
 use Milpa\OpenApi\OpenApiSourceInterface;
+use Milpa\Runtime\Event\RuntimeEvents;
 use Milpa\Runtime\Kernel;
 use Milpa\Sql\ConnectionInterface;
 use Milpa\Sql\MigrationProviderInterface;
@@ -27,13 +30,42 @@ use Milpa\Sql\PdoConnection;
 use Milpa\Sql\SqlConfig;
 
 /**
- * Fill unbound capability contracts after plugins finish booting. The objects
- * below defer opening files, reading declarations and querying providers until use.
+ * Fill unbound capability contracts after plugins finish booting, so a plugin can bind its own.
+ * The OpenAPI source is the one contract a mounted route needs earlier: see beforeRoutes().
+ * The objects below defer opening files, reading declarations and querying providers until use.
  *
  * @internal
  */
 final class CapabilityDefaults
 {
+    /** The name that the skeleton's OperationsHttpPlugin declares in its metadata. */
+    private const HTTP_PLUGIN = 'OperationsHttp';
+
+    /**
+     * Fill the OpenAPI source for a house that mounts its document in `config/http.php`.
+     *
+     * The runtime boots one plugin, collects its routes and moves on to the next one. The plugin that
+     * mounts the document asks for the source while its routes are collected, before Kernel::boot()
+     * returns. So the default arrives right after that plugin boots, as late as the route can use it.
+     *
+     * Registering it before every plugin would be simpler and wrong. The container refuses to redefine
+     * a service, so a plugin that binds its own source would no longer boot. For the same reason
+     * a house that mounts nothing waits for {@see wire()}.
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function beforeRoutes(MilpaEventDispatcherInterface $dispatcher, DIContainerInterface $container, string $root, array $config): void
+    {
+        $dispatcher->subscribe(RuntimeEvents::PLUGIN_BOOTED, static function (string $name, array $payload) use ($container, $root, $config): void {
+            $event = $payload[RuntimeEvents::SUBJECT_KEY] ?? null;
+            if ($event instanceof PluginBootedEvent && $event->pluginName === self::HTTP_PLUGIN && self::mountsOpenApi($root)) {
+                self::openApi($container, $config, static fn (): Kernel => $container->has(Kernel::class)
+                    ? $container->get(Kernel::class)
+                    : throw new \LogicException('The OpenAPI catalogue is available once the kernel finishes booting.'));
+            }
+        });
+    }
+
     /**
      * Wire installed capabilities independently so an explicit binding of one
      * contract leaves the others available.
@@ -46,6 +78,15 @@ final class CapabilityDefaults
         $var = $kernel->root() . '/var';
         self::sql($kernel, $container, $var, $config);
         self::jobs($container, $var, $config);
+        self::openApi($container, $config, $kernel);
+    }
+
+    /**
+     * @param array<string, mixed>      $config
+     * @param Kernel|\Closure(): Kernel $kernel
+     */
+    private static function openApi(DIContainerInterface $container, array $config, Kernel|\Closure $kernel): void
+    {
         if (self::missing($container, OpenApiSourceInterface::class)) {
             $container->registerService(OpenApiSourceInterface::class, new HouseOpenApiSource(
                 $kernel,
@@ -53,6 +94,15 @@ final class CapabilityDefaults
                 $config['app']['version'] ?? '0.1.0',
             ));
         }
+    }
+
+    /** The plugin itself judges the declared path. Any value other than false asks for the source. */
+    private static function mountsOpenApi(string $root): bool
+    {
+        $file = $root . '/config/http.php';
+        $http = is_file($file) ? require $file : [];
+
+        return \is_array($http) && ($http['openapi'] ?? false) !== false;
     }
 
     /** @param array<string, mixed> $config */

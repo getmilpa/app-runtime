@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Operations;
 
 use Milpa\AppRuntime\Support\AppRoot;
+use Milpa\AppRuntime\Support\HouseBootWitness;
 use Milpa\AppRuntime\Support\Operations;
 use Milpa\Command\CommandProvider;
 use Milpa\Command\Effect\Authority;
@@ -352,7 +353,7 @@ final readonly class HttpExposureOperations implements CommandProvider
             ];
         }
 
-        $writeResult = $this->writeConfigFile($loaded['file'], $rewritten);
+        $writeResult = $this->writeConfigFile($root, $loaded['file'], $rewritten, recovery: !$enabled);
         if (!$writeResult['ok']) {
             return $writeResult;
         }
@@ -504,7 +505,7 @@ final readonly class HttpExposureOperations implements CommandProvider
             ];
         }
 
-        $writeResult = $this->writeConfigFile($file, $rewritten, $operation);
+        $writeResult = $this->writeConfigFile($root, $file, $rewritten, recovery: !$exposed, addByHand: $operation);
         if (!$writeResult['ok']) {
             return $writeResult;
         }
@@ -526,9 +527,13 @@ final readonly class HttpExposureOperations implements CommandProvider
     }
 
     /**
+     * Writes the file only if a copy of the house boots with it. A witness that the host registered decides;
+     * otherwise {@see HouseBootWitness} does. `$recovery` is for closing the HTTP surface: a house that is
+     * already broken may still do that, but it may not open more of it.
+     *
      * @return array{ok: true, said: array<string, mixed>}|array{ok: false, error: string, add_by_hand?: string}
      */
-    private function writeConfigFile(string $file, string $rewritten, ?string $addByHand = null): array
+    private function writeConfigFile(string $root, string $file, string $rewritten, bool $recovery, ?string $addByHand = null): array
     {
         $written = false;
         $write = static function () use ($file, $rewritten, &$written): void {
@@ -541,13 +546,14 @@ final readonly class HttpExposureOperations implements CommandProvider
         $witness = $this->container->has(BootWitnessInterface::class)
             ? $this->container->get(BootWitnessInterface::class)
             : null;
-        $boot = $witness instanceof BootWitnessInterface
-            ? $witness->writeIfItBoots([self::CONFIG_PATH => $rewritten], $write, recovery: false)
-            : null;
-
-        if ($boot === null) {
-            $write();
-            $boot = ['refused' => null, 'said' => []];
+        if (!$witness instanceof BootWitnessInterface) {
+            $witness = new HouseBootWitness($root);
+        }
+        $boot = $witness->writeIfItBoots([self::CONFIG_PATH => $rewritten], $write, $recovery);
+        if ($recovery) {
+            // The witness compares the routes before and after. Here the change itself removes some,
+            // so the difference says nothing about a secret.
+            unset($boot['said']['mounted_less_without_their_secret']);
         }
 
         if ($boot['refused'] !== null) {

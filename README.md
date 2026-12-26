@@ -1065,6 +1065,11 @@ A service registered by `config/boot.php` or a plugin wins for its own contract.
   selected in `config/http.php` under `expose` enter the document. An empty list
   yields no paths. An explicit `'*'` selects all HTTP-capable operations in
   the live catalogue. Register your own `OpenApiSourceInterface` for manual routes.
+  When `config/http.php` mounts the document with `openapi`, its route needs the
+  source during boot, so the default is filled right after `OperationsHttpPlugin`
+  boots. Then register your own in `config/boot.php` or in a plugin that boots
+  before it. A plugin that boots later and binds another source stops the boot,
+  so `http:openapi` refuses to mount the document in that house and writes nothing.
 
 A rejected signed call leaves standing session authority unchanged. With a
 sequential store and a matching agent, live session writes use the sequence
