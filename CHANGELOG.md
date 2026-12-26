@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.253.0](https://github.com/getmilpa/app-runtime/compare/v0.252.0...v0.253.0) (2026-12-26)
+
+
+### Features
+
+* **runtime:** defer boot probe, guard pre-0.60 updates, close 1324 diagnostics, and scope enable catalogue ([#1009](https://github.com/getmilpa/app-runtime/issues/1009)) ([11fa84a](https://github.com/getmilpa/app-runtime/commit/11fa84a74e4b8aa609e5ebacc6ce6759160547da))
+
 ## [0.252.0](https://github.com/getmilpa/app-runtime/compare/v0.251.2...v0.252.0) (2026-12-26)
 
 
