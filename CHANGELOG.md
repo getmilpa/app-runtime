@@ -1,6 +1,16 @@
 # Changelog
 
 
+## [0.251.2](https://github.com/getmilpa/app-runtime/compare/v0.251.1...v0.251.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **agent:** redact secrets at outbound model boundary, receipts, compaction, and redacted resumes ([#1003](https://github.com/getmilpa/app-runtime/issues/1003)) ([778ba63](https://github.com/getmilpa/app-runtime/commit/778ba63a2a1890f2d07262fbda6e22aa9fc9a11c))
+* **agent:** require an external file reference for provider:declare in chat ([#1004](https://github.com/getmilpa/app-runtime/issues/1004)) ([c8672d1](https://github.com/getmilpa/app-runtime/commit/c8672d1aca5b157179cfc5054933f3391306e7b3))
+* **agent:** withhold misspelled provider:declare calls in chat and cover finite sequences ([#1005](https://github.com/getmilpa/app-runtime/issues/1005)) ([0435004](https://github.com/getmilpa/app-runtime/commit/0435004885844de030e226bb0a3377570ac47a73))
+* **kernel,http:** register OpenAPI default before route collection and verify boot before writing config/http.php ([#1001](https://github.com/getmilpa/app-runtime/issues/1001)) ([ef02f5e](https://github.com/getmilpa/app-runtime/commit/ef02f5e1a3dcce6a30337013c83c5d7c1a97efb6))
+
 ## [0.251.1](https://github.com/getmilpa/app-runtime/compare/v0.251.0...v0.251.1) (2026-12-26)
 
 
