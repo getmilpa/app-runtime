@@ -15,11 +15,13 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\Agent\AutonomyMode;
+use Milpa\AppRuntime\Agent\ChatProviderDeclaration;
 use Milpa\AppRuntime\Agent\ConsentBridge;
 use Milpa\AppRuntime\Agent\SessionToolGate;
 use Milpa\AppRuntime\Config\SecretOverlay;
 use Milpa\AppRuntime\Operations\Agent\ToolTable;
 use Milpa\AppRuntime\Operations\ConfigOperations;
+use Milpa\AppRuntime\Sequence\GovernedDoor;
 use Milpa\AppRuntime\Tests\Fixtures\AgentHouse;
 use Milpa\Command\Consent\ConsentGrant;
 use Milpa\Command\Consent\OperationId;
@@ -86,11 +88,46 @@ final class ChatProviderDeclarationTest extends TestCase
         self::assertSame(json_encode($original), json_encode(array_column($this->registry->getToolSummaries(), null, 'name')));
     }
 
+    public function testAFiniteSequenceKeepsItsOwnContractAndStillAsksForConsent(): void
+    {
+        $root = $this->house->root;
+        mkdir($root . '/config');
+        file_put_contents($root . '/config/operations.php', '<?php return [' . ConfigOperations::class . '::class];');
+        $kernel = $this->house->access()->kernel();
+        $session = $this->house->sessions->load('s');
+        self::assertNotNull($kernel);
+        self::assertNotNull($session);
+        $sequence = GovernedDoor::open($kernel, $root, $this->house->sessions, $session, 'Run the sequence.');
+        $offer = array_column($sequence->getToolSummaries(), null, 'name');
+        self::assertArrayHasKey('value', $offer['provider_declare']['inputSchema']['properties']);
+        $call = ['key' => self::KEY, 'value' => $this->secret];
+        try {
+            $sequence->callTool('provider:declare', $call);
+            self::fail('The sequence must ask first.');
+        } catch (ToolCallRefused) {
+            $question = $this->house->sessions->load('s')?->question;
+            self::assertNotNull($question);
+            self::assertSame($call, json_decode((string) $question->why, true)['arguments']);
+        }
+        self::assertSame([], SecretOverlay::sobre([], $root));
+    }
+
+    public function testAnotherToolThatUsesTheWordProviderKeepsItsArguments(): void
+    {
+        foreach (['provider_declare_status', 'otherprovider_declare', 'provider_detail'] as $name) {
+            self::assertFalse(ChatProviderDeclaration::refuses($name, ['value' => 'ordinary input']));
+        }
+    }
+
     /** @return iterable<string, array{string, string}> */
     public static function refused(): iterable
     {
         yield 'tool' => ['provider_declare', 'plain'];
         yield 'operation' => ['provider:declare', 'plain'];
+        yield 'tool namespace' => ['functions.provider_declare', 'plain'];
+        yield 'case' => ['Provider_Declare', 'plain'];
+        yield 'separator' => ['provider-declare', 'plain'];
+        yield 'padded' => [' provider_declare ', 'plain'];
         yield 'mixed' => ['provider_declare', 'both'];
         yield 'even when forgetting' => ['provider_declare', 'remove'];
         yield 'wrong type' => ['provider_declare', 'nested'];

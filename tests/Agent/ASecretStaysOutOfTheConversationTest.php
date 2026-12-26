@@ -319,12 +319,22 @@ final class ASecretStaysOutOfTheConversationTest extends TestCase
 
     #[TestWith(['provider_declare', 'plain'])]
     #[TestWith(['provider:declare', 'nested'])]
+    #[TestWith(['functions.provider_declare', 'plain'])]
+    #[TestWith(['Provider_Declare', 'plain'])]
+    #[TestWith(['provider-declare', 'plain'])]
+    #[TestWith([' provider_declare ', 'plain'])]
+    #[TestWith(['tools.Provider.Declare', 'nested'])]
+    #[TestWith(['functions.provider_declare', 'plain', true])]
     #[TestWith(['provider_declare', 'broken'])]
     #[TestWith(['provider_declare', 'mixed'])]
     #[TestWith(['provider_declare', 'object'])]
     #[TestWith(['provider_declare', 'batch'])]
-    public function testARefusedReplyDoesNotReachASecondRequestOrTheJournal(string $name, string $form): void
+    public function testARefusedReplyDoesNotReachASecondRequestOrTheJournal(string $name, string $form, bool $lazy = false): void
     {
+        if ($lazy) {
+            $this->config['agent']['lazyTools'] = true;
+            $this->found();
+        }
         $reply = $this->proposal();
         $arguments = ['key' => self::KEY, 'value' => $form === 'nested' ? [$this->value] : $this->value];
         if ($form === 'mixed') {
