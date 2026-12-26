@@ -98,6 +98,11 @@ final class RecipeOperations implements CommandProvider
                 // recipe the request applies must be named in the request, not chosen for the operator.
                 mutating: true,
                 namedTarget: 'recipe',
+                preconditions: Conditions::of([
+                    'recipe-named' => '`recipe` is the name of one, never a path',
+                    'recipe-readable' => 'recipes/<recipe>.json exists in this app and declares a recipe',
+                ]),
+                observableEvidence: '`applied`, `paused` and `executed_count` say how far it went, and `remaining` what its steps left to do',
                 // The scope, for the reason `capabilities:enable` carries one: applying a recipe writes
                 // code into the app, its consent is DERIVED from its ceiling rather than declared, and
                 // a policy can only judge what an operation declares. It opts into no http surface

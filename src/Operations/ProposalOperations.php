@@ -103,8 +103,20 @@ final readonly class ProposalOperations implements CommandProvider
                     reversibility: Reversibility::Compensatable,
                     authority: Authority::None,
                     subject: Subject::Data,
+                    rollbackContract: 'a person closes it with `proposal:resolve`; the inbox only grows, and keeps it',
                 ),
                 surfaces: ['cli', 'tui', 'mcp'],
+                preconditions: Conditions::of([
+                    'category-known' => '`category` is one of the closed list',
+                    'every-field-said' => 'every field is filled, and no longer than its limit',
+                    'not-answered-before' => 'nobody answered this same proposal already: raising it again does not reopen it',
+                    'inbox-has-room' => 'fewer proposals are open than this house holds at once',
+                ]),
+                postconditions: Conditions::of([
+                    'recorded-open' => '`proposals:list` shows it, open',
+                    'credentials-masked' => 'a credential this house keeps, in its environment file or its secrets, is masked before it is written',
+                ]),
+                observableEvidence: 'the `proposal` as it was written, with its `id`; `proposals:list` reads it back',
             ),
             new Operation(
                 name: 'proposals:list',
@@ -179,9 +191,18 @@ final readonly class ProposalOperations implements CommandProvider
                     authority: Authority::Privileged,
                     subject: Subject::Data,
                     escalatesOn: ['id'],
+                    rollbackContract: 'answer it again with `proposal:resolve` and another status; every answer stays in the inbox, and none reopens it',
                 ),
                 surfaces: ['cli'],
                 namedTarget: 'id',
+                preconditions: Conditions::of([
+                    'proposal-known' => '`id` names a proposal of this house',
+                    'answer-has-a-reason' => '`reason` says why, for whoever raised it',
+                ]),
+                postconditions: Conditions::of([
+                    'answer-kept' => '`proposals:list` shows the answer and its reason',
+                ]),
+                observableEvidence: 'the `proposal` with its `resolution`; `proposals:list` reads both back',
             ),
         ];
     }

@@ -131,6 +131,15 @@ final readonly class FoundationOperations implements CommandProvider
                 // contract (ADR-0044) exists to stop.
                 mutating: true,
                 namedTarget: 'domain',
+                preconditions: Conditions::of([
+                    'house-not-founded' => 'this house has no constitution yet: one that is founded, broken or unreadable is refused, never written over',
+                    'domain-and-objective-said' => '`domain` and `objective` say what this app is and what for: an empty one or a placeholder is refused',
+                    'authorities-are-human' => 'every authority named is "human": any other value is refused before anything is written',
+                ]),
+                postconditions: Conditions::of([
+                    'house-is-founded' => '`foundation` reads the constitution back and answers that this house is founded',
+                ]),
+                observableEvidence: 'the constitution written and the two paths under `wrote`; `foundation` reads the first one back',
                 surfaces: ['cli', 'tui', 'mcp'],
             ),
         ];

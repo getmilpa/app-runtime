@@ -23,6 +23,8 @@ use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\Mutation;
 use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
+use Milpa\AppRuntime\Tests\Operations\KeepsWhatItDeclares;
+use Milpa\Plugin\Contracts\BootWitnessInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
@@ -40,6 +42,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(FrameworkOperations::class)]
 final class ApplyingTakesOnlyWhatIsSafeTest extends TestCase
 {
+    use KeepsWhatItDeclares;
+
     /** @var list<string> */
     private array $dirs = [];
 
@@ -233,6 +237,45 @@ final class ApplyingTakesOnlyWhatIsSafeTest extends TestCase
         self::assertStringContainsString('uncommitted changes', (string) $dirty['refused'], 'an uncommitted edit is not overwritten, even where the reconciliation says the file is safe');
 
         self::rmGit($house);
+    }
+
+    /** What `framework:apply` declares about itself is what it does (greenhouse decisions/0183). */
+    public function testItKeepsWhatItDeclares(): void
+    {
+        $apply = array_column((new FrameworkOperations())->operations(), null, 'name')['framework:apply'];
+        $in = fn (bool $stamped = true, bool $offered = true): array => FrameworkUpdate::apply($this->houseWithAnOfferedFile(stamped: $stamped, offered: $offered), self::AGAINST);
+
+        $this->keepsWhatItDeclares($apply, [
+            'birth-record-kept' => [static fn (): array => $in(stamped: false), 'no birth record'],
+            'something-safe-to-take' => [static fn (): array => $in(offered: false), 'nothing is safe to take'],
+            'git-is-the-way-back' => [static fn (): array => $in(), 'not a git repository'],
+        ], [
+            // The handler hands the house's own witness to this very step; here one that says no.
+            'house-boots-with-it' => function (): void {
+                [$tree, $house] = [$this->dir('release'), $this->dir('house')];
+                file_put_contents($tree . '/public/index.php', '<?php // the newer entry');
+                file_put_contents($house . '/public/index.php', '<?php // the older entry');
+                $says = static fn (?string $no): BootWitnessInterface => new class ($no) implements BootWitnessInterface {
+                    public function __construct(private readonly ?string $no)
+                    {
+                    }
+
+                    public function writeIfItBoots(array $writes, callable $commit, bool $recovery = false, array $deletes = []): array
+                    {
+                        if ($this->no === null) {
+                            $commit();
+                        }
+
+                        return ['refused' => $this->no, 'said' => []];
+                    }
+                };
+
+                $refused = FrameworkApply::takeIfItBoots($tree, $house, ['public/index.php'], $says('it does not boot'));
+                self::assertSame([[], 'it does not boot'], [$refused['applied'], $refused['refused']]);
+                self::assertSame('<?php // the older entry', file_get_contents($house . '/public/index.php'));
+                self::assertSame(['public/index.php'], FrameworkApply::takeIfItBoots($tree, $house, ['public/index.php'], $says(null))['applied'], 'control: with a yes it lands');
+            },
+        ]);
     }
 
     /** Without a birth record nothing can be judged safe, so nothing is written. */

@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Standing;
 
+use Milpa\AppRuntime\Operations\Conditions;
 use Milpa\AppRuntime\Agent\PluginAuthoringPolicy;
 use Milpa\AppRuntime\Identity\FileEnrollmentStore;
 use Milpa\AppRuntime\Identity\IdentityKey;
@@ -74,7 +75,8 @@ final class StandingOperations implements CommandProvider
     public function operations(): array
     {
         // What a person's act on a grant is: it decides what the house lets a seat do without asking.
-        $personal = new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::Privileged, subject: Subject::Configuration);
+        $personal = static fn (string $undone): EffectProfile => new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::Privileged, subject: Subject::Configuration, rollbackContract: $undone);
+        $signed = ['signed-by-a-person' => 'the call carries the signature of a person this house recognizes, over exactly these arguments'];
         $id = ['type' => 'string', 'description' => 'The id of the grant, as `standing:granted` shows it'];
 
         return [
@@ -89,7 +91,10 @@ final class StandingOperations implements CommandProvider
                 requiresConfirmation: true,
                 scopes: [StandingBook::AUTHORITY],
                 surfaces: ['cli'],
-                effects: $personal,
+                effects: $personal('`standing:revoke` with the id of the grant; what was done under it stays done'),
+                preconditions: Conditions::of($signed + ['grant-can-be-given' => 'the document is one whole grant, under an id nobody used, over operations that can be lent']),
+                postconditions: Conditions::of(['lends-after-a-sign' => '`standing:granted` shows it, and it lends nothing until its watcher gives a sign of life']),
+                observableEvidence: 'the `digest` of what was signed, who gave it and when, as the book keeps them',
             ),
             new Operation(
                 name: 'standing:reinstate',
@@ -106,7 +111,10 @@ final class StandingOperations implements CommandProvider
                 requiresConfirmation: true,
                 scopes: [StandingBook::AUTHORITY],
                 surfaces: ['cli'],
-                effects: $personal,
+                effects: $personal('`standing:suspend` stops the grant again; a writer is stopped again only by its budget'),
+                preconditions: Conditions::of($signed + ['stop-named' => '`suspension` names the very stop that stands']),
+                postconditions: Conditions::of(['stands-again' => 'what was stopped stands again, and a grant lends only after a new sign of life of its watcher']),
+                observableEvidence: 'who lifted it and when, as the book keeps them; `standing:granted` shows where the grant stands',
             ),
             new Operation(
                 name: 'standing:revoke',
@@ -117,7 +125,10 @@ final class StandingOperations implements CommandProvider
                 requiresConfirmation: true,
                 scopes: [StandingBook::AUTHORITY],
                 surfaces: ['cli'],
-                effects: $personal,
+                effects: $personal('a person gives another with `standing:grant`, under a new id: this one never lends again'),
+                preconditions: Conditions::of($signed + ['grant-still-given' => 'the grant exists, and nobody withdrew or replaced it before']),
+                postconditions: Conditions::of(['lends-nothing-more' => 'every act it covered is refused to the seats it named']),
+                observableEvidence: 'who withdrew it and when, as the book keeps them; `standing:granted` shows it as revoked',
             ),
             // ANYONE THE HOUSE RECOGNIZES MAY STOP A GRANT — the seat that notices its own fault above all. It asks for
             // no scope because stopping gives nobody authority, and the house's policy lets it through for that reason
@@ -135,7 +146,10 @@ final class StandingOperations implements CommandProvider
                 ], 'required' => ['grant']],
                 mutating: true,
                 surfaces: ['cli', 'mcp'],
-                effects: new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser, subject: Subject::Configuration),
+                effects: new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser, subject: Subject::Configuration, rollbackContract: 'a person lifts it with `standing:reinstate`, naming the `suspension` this call answers with'),
+                preconditions: Conditions::of(['grant-still-given' => 'the grant exists, and nobody withdrew or replaced it before']),
+                postconditions: Conditions::of(['lends-nothing-more' => 'every act it covers is refused to the seats it names, until a person lifts the stop']),
+                observableEvidence: '`suspension` is the digest of the stop, as the book keeps it; `standing:granted` shows it',
             ),
             new Operation(
                 name: 'standing:granted',

@@ -78,6 +78,16 @@ final readonly class HttpExposureOperations implements CommandProvider
                     rollbackContract: 'http:unexpose',
                 ),
                 surfaces: ['cli', 'mcp'],
+                preconditions: Conditions::of([
+                    'operation-declared' => '`operation` names one this house declares: another name, a blank one or `*` is refused',
+                    'serves-http' => 'the operation declares the `http` surface',
+                    'somebody-judges-it' => 'an operation that asks for a scope, a permission or consent finds a policy registered that judges it over HTTP',
+                    'config-recognised' => 'config/http.php has a shape this can edit without guessing',
+                ]),
+                postconditions: Conditions::of([
+                    'operation-exposed' => 'config/http.php lists the operation once, and the rest of the file is as it was',
+                ]),
+                observableEvidence: 'the whole list under `exposed`, as config/http.php holds it from now on',
                 namedTarget: 'operation',
             ),
             new Operation(
@@ -96,6 +106,14 @@ final readonly class HttpExposureOperations implements CommandProvider
                     rollbackContract: 'http:expose',
                 ),
                 surfaces: ['cli', 'mcp'],
+                preconditions: Conditions::of([
+                    'operation-named' => '`operation` says which one to remove',
+                    'config-recognised' => 'config/http.php has a shape this can edit without guessing',
+                ]),
+                postconditions: Conditions::of([
+                    'operation-not-exposed' => 'config/http.php no longer lists the operation, and the rest of the file is as it was',
+                ]),
+                observableEvidence: 'the whole list under `exposed`, as config/http.php holds it from now on',
                 namedTarget: 'operation',
             ),
             new Operation(
@@ -114,6 +132,14 @@ final readonly class HttpExposureOperations implements CommandProvider
                     rollbackContract: 'http:openapi',
                 ),
                 surfaces: ['cli', 'mcp'],
+                preconditions: Conditions::of([
+                    'path-is-literal' => '`path` is one fixed GET path: parameters, a query or the root are refused',
+                    'config-recognised' => 'config/http.php has a shape this can edit without guessing',
+                ]),
+                postconditions: Conditions::of([
+                    'document-as-asked' => 'config/http.php holds the path asked for, or `false` when it was unmounted, and the rest of the file is as it was',
+                ]),
+                observableEvidence: '`openapi` answers the path mounted, or `false`, as config/http.php holds it from now on',
             ),
         ];
     }

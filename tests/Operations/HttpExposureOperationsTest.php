@@ -42,6 +42,8 @@ use Psr\Http\Message\ServerRequestInterface;
 
 final class HttpExposureOperationsTest extends TestCase
 {
+    use KeepsWhatItDeclares;
+
     private string $root;
 
     protected function setUp(): void
@@ -117,6 +119,65 @@ PHP);
         self::assertTrue($router->isComposable($expose));
         self::assertTrue($router->isComposable($unexpose));
         self::assertTrue($router->isComposable($openapi));
+    }
+
+    /** What the three declare about themselves is what they do (greenhouse decisions/0183). */
+    public function testEachKeepsWhatItDeclares(): void
+    {
+        $file = $this->root . '/config/http.php';
+        $before = (string) file_get_contents($file);
+        $call = function (string $name, array $input): array {
+            $handler = $this->op($name)->handler;
+            self::assertIsCallable($handler);
+
+            return $handler($input);
+        };
+        $unreadable = static function (string $name, array $input) use ($call, $file): array {
+            $bytes = (string) file_get_contents($file);
+            file_put_contents($file, '<?php return array_merge([], ["expose" => ["demo:scoped_read"]]);');
+            $answer = $call($name, $input);
+            file_put_contents($file, $bytes);
+
+            return $answer;
+        };
+        $holds = static function (string $operation, array $config) use ($file, $before): void {
+            self::assertSame($config + ['middleware' => ['ExampleMiddleware']], array_replace($config, require $file), $operation);
+            self::assertStringContainsString('// Preserve middleware entry verbatim.', (string) file_get_contents($file));
+            self::assertNotSame($before, file_get_contents($file));
+        };
+
+        $this->keepsWhatItDeclares($this->op('http:expose'), [
+            'operation-declared' => [static fn (): array => $call('http:expose', ['operation' => 'demo:nobody']), 'is not declared by this house'],
+            'serves-http' => [static fn (): array => $call('http:expose', ['operation' => 'demo:cli_only']), "does not declare the 'http' surface"],
+            'somebody-judges-it' => [static fn (): array => $call('http:expose', ['operation' => 'demo:scoped_read']), 'this house registers no'],
+            'config-recognised' => [static fn (): array => $unreadable('http:expose', ['operation' => 'demo:public_read']), 'not edited blind'],
+        ], [
+            'operation-exposed' => static function () use ($call, $holds, $file, $before): void {
+                self::assertSame($before, file_get_contents($file), 'nothing that was refused wrote it');
+                self::assertSame(['demo:public_read'], $call('http:expose', ['operation' => 'demo:public_read'])['exposed']);
+                $holds('http:expose', ['expose' => ['demo:public_read']]);
+            },
+        ]);
+        $this->keepsWhatItDeclares($this->op('http:openapi'), [
+            'path-is-literal' => [static fn (): array => $call('http:openapi', ['path' => '/docs/{id}']), 'must be a literal GET path'],
+            'config-recognised' => [static fn (): array => $unreadable('http:openapi', ['path' => '/docs.json']), 'not edited blind'],
+        ], [
+            'document-as-asked' => static function () use ($call, $holds): void {
+                self::assertSame('/docs.json', $call('http:openapi', ['path' => '/docs.json'])['openapi']);
+                $holds('http:openapi', ['openapi' => '/docs.json', 'expose' => ['demo:public_read']]);
+                self::assertFalse($call('http:openapi', ['enabled' => false])['openapi']);
+                $holds('http:openapi', ['openapi' => false, 'expose' => ['demo:public_read']]);
+            },
+        ]);
+        $this->keepsWhatItDeclares($this->op('http:unexpose'), [
+            'operation-named' => [static fn (): array => $call('http:unexpose', []), 'An operation name is required'],
+            'config-recognised' => [static fn (): array => $unreadable('http:unexpose', ['operation' => 'demo:scoped_read']), 'not edited blind'],
+        ], [
+            'operation-not-exposed' => static function () use ($call, $holds): void {
+                self::assertSame([], $call('http:unexpose', ['operation' => 'demo:public_read'])['exposed']);
+                $holds('http:unexpose', ['expose' => [], 'openapi' => false]);
+            },
+        ]);
     }
 
     public function testExposesAndUnexposesDeclaredHttpOperationPreservingCommentsAndMiddleware(): void
