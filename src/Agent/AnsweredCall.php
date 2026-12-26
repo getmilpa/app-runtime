@@ -94,7 +94,9 @@ final class AnsweredCall
         $why = json_decode(\is_string($question->payload['why'] ?? null) ? $question->payload['why'] : '', true);
         $operation = \is_array($why) ? ($why['operation'] ?? null) : null;
         $arguments = \is_array($why) ? ($why['arguments'] ?? null) : null;
-        if (!\is_string($operation) || $operation === '' || !\is_array($arguments) || SecretRedaction::marks($arguments)) {
+        // A genuine yes recorded under an earlier contract may still carry an inline credential.
+        if (!\is_string($operation) || $operation === '' || !\is_array($arguments)
+            || SecretRedaction::marks($arguments) || ChatProviderDeclaration::refuses($operation, $arguments)) {
             return null;
         }
 

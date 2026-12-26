@@ -45,6 +45,9 @@ final class IntakeObserver implements ChannelObserver, ReasoningObserver, Return
     /** @var list<array{role: string, content: string, class: value-of<WindowMessageClass>}>|null */
     private readonly ?array $window;
 
+    /** @var list<array{string, string}>|null */
+    private ?array $pending = null;
+
     /** @param list<array{role: string, content: string, class: string}>|null $window */
     public function __construct(
         private readonly SessionStore $sessions,
@@ -132,6 +135,22 @@ final class IntakeObserver implements ChannelObserver, ReasoningObserver, Return
         }
     }
 
+    /** The gateway reports reasoning before returning the tool calls that determine whether this reply can be kept. */
+    public function holdReasoning(): void
+    {
+        $this->pending = [];
+    }
+
+    /** Release the pending observation once per reply. A refused or interrupted reply contributes no text. */
+    public function releaseReasoning(bool $accepted): void
+    {
+        $pending = $this->pending ?? [];
+        $this->pending = null;
+        foreach ($pending as [$uri, $reasoning]) {
+            $this->observeReasoning($uri, $accepted ? $reasoning : SecretRedaction::REDACTED);
+        }
+    }
+
     /**
      * Records what the model call reasoned as its own fact on the same session, beside its input and its
      * cost. The gateway hands over the provider's `reasoning_content` verbatim and only when it exists;
@@ -140,6 +159,11 @@ final class IntakeObserver implements ChannelObserver, ReasoningObserver, Return
      */
     public function observeReasoning(string $uri, string $reasoning): void
     {
+        if ($this->pending !== null) {
+            $this->pending[] = [$uri, $reasoning];
+
+            return;
+        }
         try {
             $this->sessions->recordModelReasoning($this->session, SecretRedaction::inText($reasoning, $this->root));
         } catch (\Throwable) {

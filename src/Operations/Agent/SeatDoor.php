@@ -100,6 +100,7 @@ final readonly class SeatDoor
             root: $this->house->root(),
             waitsOnAPerson: $waits,
             rehearses: $rehearses,
+            chat: true,
             // The receipt of a work call carries what the layer that ran it saw of its state — asked of that layer, never
             // read out of a result (greenhouse decisions/0588).
             landed: $registry instanceof TrialAwareRegistry ? $registry->landedWork(...) : null,

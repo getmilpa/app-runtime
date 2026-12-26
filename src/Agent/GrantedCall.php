@@ -116,7 +116,7 @@ final class GrantedCall
         }
         if ($grant === null || ($grant->payload['tool'] ?? null) !== $tool
             || ($grant->payload['arguments_sha256'] ?? null) !== ConsentBridge::digest($arguments)
-            || SecretRedaction::marks($arguments)) {
+            || SecretRedaction::marks($arguments) || ChatProviderDeclaration::refuses($tool, $arguments)) {
             return null;
         }
         // WHAT A SCOPE MAY RESUME IS WHAT DOES NOT LAND BY ITSELF. A grant names a scope, not a call: whoever gave it

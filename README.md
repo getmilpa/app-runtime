@@ -158,6 +158,18 @@ force. Full and lazy discovery use this current offer, including previously disc
 Offering a mutation does not authorize it: scopes and argument-dependent effects are still judged
 when it is called. Catalogue inspection does not execute that judgment or open consent questions.
 
+To declare a credential in chat, supply its configuration key and the absolute path of a file
+outside the app. The approved operation reads the first line of that file at execution time.
+Keep the file private and unchanged until the call completes. Chat refuses an inline `value`
+before it can enter a permission question or a tool receipt. Remove a declaration with
+`forget=true` alone. The signed terminal command still accepts `--value` and `--file`.
+Prefer `--file` to keep the credential out of shell history. Never paste a credential into a prompt.
+This restriction covers the agent, its sub-agents and their full and lazy catalogues.
+The file path is visible in the conversation. Use a neutral name outside the app, where
+`source:read` cannot open it. If a reply mixes an inline declaration with other calls, the
+whole batch is refused before execution. A prior approval cannot replay an inline declaration.
+Existing journals are not rewritten. Standalone MCP and finite sequences keep their own contracts.
+
 A call refused specifically because recovery hid that read returns its refusal to the model
 through the existing removed-option feedback channel. The read is not executed or restored,
 and its failed attempt is recorded once: repeating identical arguments still reaches the

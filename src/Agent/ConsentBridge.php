@@ -113,7 +113,7 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
         ToolRegistry $registry,
         array $grants = [],
         private readonly ?ToolCallGate $gate = null,
-        ?ToolCallRecorder $recorder = null,
+        private readonly ?ToolCallRecorder $recorder = null,
         ?OptionTable $table = null,
         string $channel = 'cli',
         ?ExecutionRecorder $executions = null,
@@ -148,6 +148,8 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
         // that verb — what the call answered in a rehearsal — or null: this session may not rehearse it, or the
         // house cannot. With an answer the leg goes on; the refusal itself is untouched. Null: nothing changes.
         private readonly ?\Closure $rehearses = null,
+        // Only the agent's door opens onto a conversation. A finite sequence also uses this bridge.
+        private readonly bool $chat = false,
     ) {
         // THE DOOR DOES NOT NEED THE MODEL GATEWAY (greenhouse decisions/0225): gate, registry and recorder
         // are milpa/tool-runtime's. The option table is the model loop's own concern and stays optional —
@@ -165,6 +167,18 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
         $this->executor = $executor ?? ObservedExecutor::unknown();
         $this->debtSignals = $debtSignals;
         $this->sessionGate = $gate instanceof SessionToolGate ? $gate : ($recorder instanceof SessionToolGate ? $recorder : null);
+    }
+
+    /**
+     * Describe the tools currently offered to this caller, including the chat-specific input contract.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function getToolSummaries(): array
+    {
+        $tools = parent::getToolSummaries();
+
+        return $this->chat ? ChatProviderDeclaration::catalogue($tools) : $tools;
     }
 
     /**
@@ -193,6 +207,13 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
         // that loop reads is built from the SAME projection — comes back unchanged. Nothing past
         // this line ever sees the un-canonicalized spelling again.
         $name = McpProjector::toolName($name);
+        if ($this->chat && ChatProviderDeclaration::refuses($name, $args)) {
+            // A stale catalogue or an opening move can still submit the old shape. Keep one
+            // refusal with no arguments, before a gate, receipt or token sees the input.
+            $this->recorder?->recorded($name, [], ChatProviderDeclaration::REFUSAL, false);
+
+            throw new ToolCallRefused(ChatProviderDeclaration::REFUSAL);
+        }
 
         // ONE SHAPE FOR EVERY DOOR (greenhouse decisions/0226): the ledger holds the call as JSON — the pause
         // fact, the paused sequence — and PHP's encoder erases a zero fraction (1.0 → 1). Every door that
@@ -641,6 +662,9 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
      */
     public function turnedAway(string $tool, array $arguments, string $answer): void
     {
+        if ($this->chat && ChatProviderDeclaration::refuses($tool, $arguments)) {
+            $arguments = [];
+        }
         $because = $this->whyNotOffered($tool);
         if ($because === null || !$this->gate instanceof SessionToolGate) {
             return;

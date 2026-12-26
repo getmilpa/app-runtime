@@ -56,7 +56,7 @@ use Psr\Log\NullLogger;
  * @guards what leaves for the provider, and what the session's log keeps, once a value is declared or proposed as a
  *         secret: the prompt, the history, the calls, their results, the summary of a compaction and the window
  *
- * @refuses nothing about the declaration itself — the control is that the credential written is the one proposed
+ * @refuses an inline credential, including one proposed in a session before the file-only contract
  *
  * @subject-in milpa/app-runtime
  */
@@ -71,6 +71,8 @@ final class ASecretStaysOutOfTheConversationTest extends TestCase
     private string $root;
 
     private string $value;
+
+    private string $reference;
 
     /** @var array{agent: array<string, mixed>} */
     private array $config = ['agent' => ['compaction' => ['maxTurns' => 6, 'keepLast' => 2]]];
@@ -94,6 +96,10 @@ final class ASecretStaysOutOfTheConversationTest extends TestCase
         file_put_contents($this->root . '/config/operations.php', '<?php return [' . DeclaresCredentialsHere::class . '::class];');
         // Synthetic, and new in every run.
         $this->value = 'whsec_' . bin2hex(random_bytes(12));
+        $reference = tempnam(sys_get_temp_dir(), 'webhook-input-');
+        self::assertIsString($reference);
+        $this->reference = $reference;
+        file_put_contents($reference, $this->value . "\n");
         (new FileEnrollmentStore($this->root . '/storage/identity/enrollments.json'))
             ->record(new IdentityEnrolled(self::SEAT, [...ResidentSeat::SCOPES, 'provider:declare'], 'key:' . self::HUMAN));
 
@@ -125,6 +131,9 @@ final class ASecretStaysOutOfTheConversationTest extends TestCase
             putenv($was === false ? $name : $name . '=' . $was);
         }
         AgentEndpoint::useProviderFetcher(null);
+        if (isset($this->reference)) {
+            unlink($this->reference);
+        }
         exec('rm -rf ' . escapeshellarg($this->root));
     }
 
@@ -144,8 +153,8 @@ final class ASecretStaysOutOfTheConversationTest extends TestCase
             self::assertStringNotContainsString($this->value, $request, "request {$i} carries the credential");
         }
         self::assertStringContainsString(self::KEY, $requests[1], 'the model still reads which key was declared');
-        self::assertStringContainsString(SecretRedaction::REDACTED, $requests[1]);
-        self::assertSame(['session.question_asked'], $this->eventsThatHoldTheValue(), 'the question is what the house plays after the yes; nothing else needs it');
+        self::assertStringContainsString(basename($this->reference), $requests[1]);
+        self::assertSame([], $this->eventsThatHoldTheValue(), 'even the permission question keeps only a reference');
     }
 
     public function testACredentialAPersonRefusedDoesNotTravelEither(): void
@@ -159,22 +168,72 @@ final class ASecretStaysOutOfTheConversationTest extends TestCase
         self::assertCount(2, $this->requests());
         self::assertStringNotContainsString($this->value, $this->requests()[1]);
         self::assertStringContainsString(self::KEY, $this->requests()[1]);
-        self::assertSame(['session.question_asked'], $this->eventsThatHoldTheValue());
+        self::assertSame([], $this->eventsThatHoldTheValue());
     }
 
-    /** Whatever the person answered: after a «no» the only copy of the value is the question the summary is written from. */
+    public function testLazyDiscoveryOffersTheSameFileOnlyContract(): void
+    {
+        $this->config['agent']['lazyTools'] = true;
+        $this->found();
+        $this->script($this->call('describe_tool', ['name' => 'provider_declare']), $this->proposal());
+        $this->leg('Declare it.');
+        $requests = $this->requests();
+        self::assertCount(2, $requests);
+        $tools = array_column(json_decode($requests[1], true)['tools'], 'function');
+        $schema = array_column($tools, 'parameters', 'name')['provider_declare'];
+        self::assertSame(['key', 'file', 'forget'], array_keys($schema['properties']));
+        self::assertFalse($schema['additionalProperties']);
+        self::assertNotNull($this->sessions->load('s')?->question);
+        self::assertSame([], $this->eventsThatHoldTheValue());
+    }
+
+    public function testAChildHasTheSameDoorAsItsParent(): void
+    {
+        $this->script(
+            $this->call('agent_spawn', ['brief' => 'Declare it.', 'done_when' => 'The key is installed.']),
+            $this->call('provider_declare', ['key' => self::KEY, 'value' => $this->value]),
+            ['content' => 'Stopped.'],
+        );
+        $this->leg('Delegate the declaration.');
+        $this->answer('yes', 'agent_spawn');
+        $this->leg('continue');
+        $children = array_values(array_diff($this->sessions->ids(), ['s']));
+        self::assertCount(1, $children);
+        $events = $this->sessions->stream($children[0]);
+        $attempts = array_values(array_filter($events, static fn (Event $event): bool => $event->type === 'session.tool_called'));
+        self::assertCount(1, $attempts);
+        self::assertSame('provider_declare', $attempts[0]->payload['tool']);
+        self::assertFalse($attempts[0]->payload['ok']);
+        self::assertNull($this->sessions->load($children[0])?->question);
+        self::assertStringNotContainsString($this->value, (string) json_encode($events));
+        self::assertStringNotContainsString($this->value, implode("\n", $this->requests()));
+        self::assertSame([], $this->eventsThatHoldTheValue());
+        self::assertSame([], SecretOverlay::sobre([], $this->root));
+    }
+
+    /** Already recorded questions stay in the original log. Neither the move nor its summary may copy the value. */
     #[TestWith(['yes'])]
     #[TestWith(['no'])]
-    public function testTheSummaryOfACompactionDoesNotCopyIt(string $answer): void
+    #[TestWith(['yes', true])]
+    public function testTheSummaryOfACompactionDoesNotCopyIt(string $answer, bool $nested = false): void
     {
-        $this->script($this->proposal(), ['content' => 'Going on.']);
-        $this->leg('Declare it.');
+        $this->sessions->ask('s', new PendingQuestion(
+            id: 'perm:provider:declare',
+            question: 'Allow provider:declare?',
+            options: ['yes', 'no'],
+            why: (string) json_encode(['operation' => 'provider:declare', 'arguments' => ['key' => self::KEY, 'value' => $nested ? ['old' => $this->value] : $this->value]]),
+            reason: 'permission',
+        ));
+        $this->script(['content' => 'Going on.']);
         $this->answer($answer);
         for ($i = 0; $i < 8 && $this->compactions() === []; ++$i) {
             $this->leg('continue');
         }
 
         self::assertCount(1, $this->compactions());
+        self::assertSame([], SecretOverlay::sobre([], $this->root));
+        self::assertSame(['session.question_asked'], $this->eventsThatHoldTheValue());
+        self::assertSame([], $this->resumed());
         $compacted = $this->compactions()[0];
         $summary = $compacted->payload['summary'];
         self::assertStringContainsString(self::KEY, $summary, 'the summary keeps the decision and which key it was about');
@@ -243,6 +302,58 @@ final class ASecretStaysOutOfTheConversationTest extends TestCase
         self::assertStringNotContainsString($this->value, $said);
     }
 
+    /** The old inline call is refused even when the house already knows its value. */
+    public function testACredentialTheHouseAlreadyHoldsIsNotReplacedByItsMask(): void
+    {
+        $this->overlay(['partner' => ['webhookSecret' => $this->value]]);
+        $proposal = $this->proposal();
+        $proposal['tool_calls'][0]['function']['arguments'] = (string) json_encode(['key' => self::KEY, 'value' => $this->value]);
+        $this->script($proposal, ['content' => 'Stopped.']);
+        $this->leg('Declare it.');
+        self::assertNull($this->sessions->load('s')?->question);
+        $this->leg('continue');
+
+        self::assertSame(['partner' => ['webhookSecret' => $this->value]], SecretOverlay::sobre([], $this->root));
+        self::assertSame([], $this->eventsThatHoldTheValue());
+    }
+
+    #[TestWith(['provider_declare', 'plain'])]
+    #[TestWith(['provider:declare', 'nested'])]
+    #[TestWith(['provider_declare', 'broken'])]
+    #[TestWith(['provider_declare', 'mixed'])]
+    #[TestWith(['provider_declare', 'object'])]
+    #[TestWith(['provider_declare', 'batch'])]
+    public function testARefusedReplyDoesNotReachASecondRequestOrTheJournal(string $name, string $form): void
+    {
+        $reply = $this->proposal();
+        $arguments = ['key' => self::KEY, 'value' => $form === 'nested' ? [$this->value] : $this->value];
+        if ($form === 'mixed') {
+            $arguments['file'] = $this->reference;
+        }
+        $encoded = (string) json_encode($arguments);
+        $reply['tool_calls'][0]['function'] = ['name' => $name, 'arguments' => match ($form) {
+            'broken' => substr($encoded, 0, -1),
+            'object' => $arguments,
+            default => $encoded,
+        }];
+        // A provider may repeat its input outside the argument string or submit several calls at once.
+        $reply['content'] = 'Declare ' . $this->value;
+        $reply['reasoning_content'] = 'Use ' . $this->value;
+        if ($form === 'batch') {
+            array_unshift($reply['tool_calls'], ['id' => 'first'] + $this->proposal()['tool_calls'][0]);
+        }
+        $this->script($reply, ['content' => 'Stopped.', 'reasoning_content' => 'Awaiting a file.']);
+        $first = $this->leg('Declare it.');
+        self::assertNull($this->sessions->load('s')?->question);
+        $this->leg('continue');
+        self::assertSame([], SecretOverlay::sobre([], $this->root));
+        self::assertGreaterThanOrEqual(2, \count($this->requests()));
+        self::assertStringNotContainsString($this->value, (string) json_encode($first));
+        self::assertStringNotContainsString($this->value, implode("\n", $this->requests()));
+        self::assertSame([], $this->eventsThatHoldTheValue());
+        self::assertStringContainsString('Awaiting a file.', (string) json_encode($this->sessions->stream('s')));
+    }
+
     /**
      * The question about a call leaves out a value the house already knows, and after the yes the house played the
      * arguments of the question: what it wrote was its own mark. Now the question says a yes will not run it, and it
@@ -250,7 +361,6 @@ final class ASecretStaysOutOfTheConversationTest extends TestCase
      *
      * @param array<string, string> $arguments
      */
-    #[TestWith(['provider_declare', ['key' => self::KEY, 'value' => '{value}']])]
     #[TestWith(['config_set', ['key' => 'agent.instructions', 'value' => 'Before {value} after']])]
     public function testAYesDoesNotWriteTheMarkOfASecret(string $tool, array $arguments): void
     {
@@ -368,7 +478,7 @@ final class ASecretStaysOutOfTheConversationTest extends TestCase
     /** @return array<string, mixed> the model's message proposing the credential */
     private function proposal(): array
     {
-        return $this->call('provider_declare', ['key' => self::KEY, 'value' => $this->value]);
+        return $this->call('provider_declare', ['key' => self::KEY, 'file' => $this->reference]);
     }
 
     /**

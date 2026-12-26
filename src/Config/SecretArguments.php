@@ -36,7 +36,8 @@ final class SecretArguments
     public const array TAKEN = ['provider:declare' => ['value']];
 
     /**
-     * The credentials a call was handed, as text.
+     * The credentials a call was handed, as text. Earlier sessions could ask a person about a malformed
+     * declaration before validating its shape. Its nested values must stay out of a new request or summary too.
      *
      * @param string               $name      the operation, or the tool it is offered as
      * @param array<string, mixed> $arguments
@@ -46,8 +47,14 @@ final class SecretArguments
     public static function of(string $name, array $arguments): array
     {
         $given = array_intersect_key($arguments, array_flip(self::taken($name)));
+        $values = [];
+        array_walk_recursive($given, static function (mixed $value) use (&$values): void {
+            if (\is_scalar($value)) {
+                $values[] = (string) $value;
+            }
+        });
 
-        return array_values(array_map(strval(...), array_filter($given, is_scalar(...))));
+        return $values;
     }
 
     /**
@@ -66,8 +73,7 @@ final class SecretArguments
     }
 
     /**
-     * What a session was asked to declare, whatever the person answered: its questions keep the arguments of the call,
-     * because the house plays that call after a yes ({@see \Milpa\AppRuntime\Agent\AnsweredCall}).
+     * A question written before the file-only contract can still hold a credential, even after a refusal.
      *
      * @param iterable<Event> $stream
      *
