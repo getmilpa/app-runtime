@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.251.1](https://github.com/getmilpa/app-runtime/compare/v0.251.0...v0.251.1) (2026-12-26)
+
+
+### Performance Improvements
+
+* include app-owned config/operations.php providers in Operations::declaredForNames() ([#998](https://github.com/getmilpa/app-runtime/issues/998)) ([4aab688](https://github.com/getmilpa/app-runtime/commit/4aab688216f6034d537f5b5cb2bd7fb63aca920c))
+
 ## [0.251.0](https://github.com/getmilpa/app-runtime/compare/v0.250.3...v0.251.0) (2026-12-26)
 
 
