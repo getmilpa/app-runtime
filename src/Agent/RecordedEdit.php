@@ -245,7 +245,7 @@ final readonly class RecordedEdit
             throw new \RuntimeException('Recorded producer has no matching native effect witness.');
         }
         $observation = EffectObservation::fromArray($witness->payload['observation'] ?? null);
-        if (!$observation->known || $observation->diagnostics === []) {
+        if (!$observation->known || $observation->diagnostics === [] || $observation->producer === FileEffectObserver::FINDING_ONLY) {
             throw new \RuntimeException('Recorded producer has no attributable rejection diagnostic.');
         }
         $result = json_decode($raw, true);
