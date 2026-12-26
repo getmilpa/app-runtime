@@ -1296,6 +1296,10 @@ with their types and defaults, and whether it asks for a signature. It used to p
 `coa help`, `coa --help` and `coa list` still do. `coa list --json` gives that catalogue as one line of JSON:
 `{"ok": true, "read": […], "change": […], "also": […]}`. `--help --json` does the same for one command.
 
+`http:expose`, `http:unexpose` and `http:openapi` take `--dry-run`. It passes the same guards, asks the same boot
+witness about the file as it would be, and answers the exact lines of `config/http.php` it would change. It writes
+nothing and asks for no signature.
+
 `coa mcp` in a house without `milpa/mcp-server` now leaves with 1 instead of 0, and names the line that switches it on.
 
 ### After 0.220.2 — a token minted with no scopes holds none (breaking)
