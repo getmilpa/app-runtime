@@ -88,6 +88,9 @@ final class HouseExecutedWork
         'is kept and suspended' => 'because its admission is suspended while its capability is in works, and nobody has admitted it again',
     ];
 
+    /** How many of its acts a fact about a verb names; past this many, it says how many there were and the last. */
+    private const MAX_SEQS = 20;
+
     /**
      * Read the work of a session from its stream.
      *
@@ -97,7 +100,7 @@ final class HouseExecutedWork
      *                                                   verb of a capability built in the house. Asked with a null
      *                                                   principal, it only says whether it is such a verb
      *
-     * @return array{derived: bool, reasons: list<string>, work: ?array{executed: int, refused_by_the_domain: int, state: list<array{path: string, after: ?string}>, asked: 'unjudged'}, rehearsed: ?array{calls: int, of_verbs_that_change_state: int, applied: false}}
+     * @return array{derived: bool, reasons: list<string>, work: ?array{executed: int, refused_by_the_domain: int, state: list<array{path: string, after: ?string}>, asked: 'unjudged'}, rehearsed: ?array{calls: int, of_verbs_that_change_state: int, applied: false}, verbs: array<string, array{seq: int, ok: bool, admission: string, ran: ?int, missing: list<string>}>}
      */
     public static function of(array $stream, \Closure $admitted): array
     {
@@ -117,7 +120,17 @@ final class HouseExecutedWork
         $state = [];
         $last = null;
         $executed = $refused = $acts = 0;
-        $reasons = [];
+        $reasons = $outside = $verbs = [];
+        // What the closure says of a verb is said of that verb too: where its last act stands, and what it lacks.
+        $say = static function (string $operation, int $seq, string $admission, ?string $reason = null, bool $ok = true, ?int $ran = null) use (&$verbs, &$reasons): void {
+            $verb = (new OperationId($operation))->canonical;
+            $held = $verbs[$verb]['missing'] ?? [];
+            $verbs[$verb] = ['seq' => $seq, 'ok' => $ok, 'admission' => $held !== [] && $reason === null ? $verbs[$verb]['admission'] : $admission,
+                'ran' => $ran ?? $verbs[$verb]['ran'] ?? null, 'missing' => $reason === null ? $held : [...$held, $reason]];
+            if ($reason !== null) {
+                $reasons[] = $reason;
+            }
+        };
         foreach ($stream as $event) {
             $payload = $event->payload;
             if ($event->type === GrantedCall::GRANTED) {
@@ -200,21 +213,24 @@ final class HouseExecutedWork
             }
             $last = null;
             if ($payload['environment'] !== 'house') {
-                $reasons[] = "«{$operation}» ran in a {$payload['environment']}, not in the house (seq {$event->seq}): a rehearsal is not work";
+                $say($operation, $event->seq, 'only_in_a_trial', "«{$operation}» ran in a {$payload['environment']}, not in the house (seq {$event->seq}): a rehearsal is not work");
 
                 continue;
             }
             $principal = \is_array($payload['executed_by'] ?? null) && ($payload['executed_by']['verified'] ?? false) === true
                 && \is_string($payload['executed_by']['principal'] ?? null) ? $payload['executed_by']['principal'] : null;
             if ($admitted($operation, $principal) !== true) {
-                $reasons[] = "«{$operation}» ran in the house for «" . ($principal ?? 'nobody the house verified')
-                    . "» outside any admission (seq {$event->seq}): only work a person admitted closes";
+                // ONE VERB FOR ONE PRINCIPAL IS ONE FACT, with every seq it ran at (greenhouse evidence/1324): a person
+                // admits it once. Said once per act, the same admission filled a verdict and pushed the others out.
+                $outside[$operation . "\0" . $principal] ??= [$operation, $principal, []];
+                $outside[$operation . "\0" . $principal][2][] = $event->seq;
 
                 continue;
             }
             if (($payload['changed'] ?? null) !== true) {
                 continue;
             }
+            $say($operation, $event->seq, 'admitted', ran: $event->seq);
             $executed++;
             foreach (\is_array($payload['state'] ?? null) ? $payload['state'] : [] as $one) {
                 if (!\is_array($one) || !\is_string($one['path'] ?? null)) {
@@ -222,16 +238,21 @@ final class HouseExecutedWork
                 }
                 $before = \is_string($one['before'] ?? null) ? $one['before'] : null;
                 if (isset($state[$one['path']]) && $state[$one['path']]['after'] !== $before) {
-                    $reasons[] = "the state at «{$one['path']}» was changed by someone else between the acts at seq {$state[$one['path']]['seq']} and seq {$event->seq}";
+                    $say($operation, $event->seq, 'admitted', "the state at «{$one['path']}» was changed by someone else between the acts at seq {$state[$one['path']]['seq']} and seq {$event->seq}");
                 }
                 $state[$one['path']] = ['after' => \is_string($one['after'] ?? null) ? $one['after'] : null, 'seq' => $event->seq];
             }
         }
+        foreach ($outside as [$operation, $principal, $seqs]) {
+            $say($operation, $seqs[\count($seqs) - 1], 'not_admitted', "«{$operation}» ran in the house for «" . ($principal ?? 'nobody the house verified')
+                . '» outside any admission (' . (\count($seqs) > self::MAX_SEQS ? \count($seqs) . ' times, the last at seq ' . $seqs[\count($seqs) - 1] : 'seq ' . implode(', ', $seqs))
+                . '): only work a person admitted closes');
+        }
         foreach ($accepted as $seq => $tool) {
-            $reasons[] = "«{$tool}» was accepted and the house has no receipt of having run it (seq {$seq}): only what the house executed is work";
+            $say($tool, $seq, 'without_a_receipt', "«{$tool}» was accepted and the house has no receipt of having run it (seq {$seq}): only what the house executed is work");
         }
         foreach ($waiting as $seq => $refusal) {
-            $reasons[] = "a call of «{$refusal['tool']}» was refused {$refusal['says']} (seq {$seq})";
+            $say($refusal['tool'], $seq, 'waiting_on_a_person', "a call of «{$refusal['tool']}» was refused {$refusal['says']} (seq {$seq})", false);
         }
         if ($executed === 0 && $reasons === [] && $acts > 0 && $refused === $acts) {
             $reasons[] = "the work of this session changed nothing the house keeps: {$acts} act" . ($acts === 1 ? '' : 's') . ', all refused by the domain';
@@ -248,6 +269,8 @@ final class HouseExecutedWork
             // What was answered in a rehearsal and is NOT in the house — said beside the verdict, never a reason and
             // never evidence. `applied` is always false: a rehearsal runs in a copy that is discarded.
             'rehearsed' => $rehearsed > 0 ? ['calls' => $rehearsed, 'of_verbs_that_change_state' => $ofWrites, 'applied' => false] : null,
+            // Each verb of a built capability the session used: its last act, where it stands and what it lacks.
+            'verbs' => $verbs,
         ];
     }
 
