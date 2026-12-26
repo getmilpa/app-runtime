@@ -157,17 +157,35 @@ final class Operations
             }
         }
         yield null;
+        foreach (self::listed($root) as $class) {
+            yield self::provider($class, $container);
+        }
+    }
+
+    /**
+     * The providers `config/operations.php` lists and this process can load, in its order.
+     *
+     * @return list<class-string<CommandProvider>>
+     */
+    public static function listed(string $root): array
+    {
         $file = $root . '/config/operations.php';
         /** @var list<class-string<CommandProvider>> $providers */
         $providers = is_file($file) ? require $file : [];
-        foreach ($providers as $class) {
-            if (class_exists($class)) {
-                $type = new \ReflectionClass($class);
-                yield ($type->getConstructor()?->getNumberOfParameters() ?? 0) > 0
-                    ? $type->newInstance($container)
-                    : $type->newInstance();
-            }
-        }
+
+        return array_values(array_filter($providers, class_exists(...)));
+    }
+
+    /**
+     * One of those providers, built with the container when it asks for something.
+     *
+     * @param class-string<CommandProvider> $class
+     */
+    public static function provider(string $class, DIContainerInterface $container): CommandProvider
+    {
+        $type = new \ReflectionClass($class);
+
+        return ($type->getConstructor()?->getNumberOfParameters() ?? 0) > 0 ? $type->newInstance($container) : $type->newInstance();
     }
 
     /**

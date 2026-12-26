@@ -533,6 +533,35 @@ Most of these exist because a measurement said they were needed, not because the
 idea. The settlements live in the monorepo (`docs/library/settlement-q-*.md`) and the docblocks cite
 which one.
 
+## Choosing what `coa mcp` offers
+
+`php bin/coa mcp` offers every operation of the house. A client that only works on the app's own domain
+can be given that and nothing else:
+
+```bash
+php bin/coa mcp --profile=domain                 # what the app's own plugins and providers declare
+php bin/coa mcp --only=orders:list,stock:count   # exactly these
+```
+
+or, for every server this app starts, in `config/mcp.php`:
+
+```php
+return ['profile' => 'domain', 'only' => ['orders:list']];
+```
+
+- **`all` is the default**, and with neither flag nor file nothing changes.
+- **`domain` leaves out what the framework's own packages declare** (`milpa/*`): administering plugins,
+  sessions, capabilities. A plugin somebody else wrote is the app's, wherever it is installed from.
+- **`only` narrows the profile.** A name is accepted as any surface writes it: `orders:list`,
+  `orders.list` or `orders_list`.
+- **With any flag the file is not read**: whoever starts the server says the whole choice.
+- **What was left out is not listed and does not run**: a call to it is answered `Unknown tool`.
+- **A choice that cannot be read starts no server**: an unknown profile, flag or key, a blank list, or a
+  name nobody offers exits with 1 and says why on standard error.
+
+It narrows what a client sees; it authorizes nothing. Every call is still judged by its scopes, its
+permission and its consent.
+
 ## Standing grants: the house judges a seat's act
 
 Some acts repeat, and a person should not have to sign each one. Until now the only way to let a
