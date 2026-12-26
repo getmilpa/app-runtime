@@ -1275,6 +1275,36 @@ $response = $handler->handle($request);
 
 ## Upgrading
 
+### After 0.252.0 — `coa update` does not take down an entry that answers
+
+A house born before `milpa/framework` 0.60 builds its request in `public/index.php` with Nyholm's creator alone. That
+leaves two `Host` values on it, and `milpa/http` answers 404 to those from 0.7 on: after `coa update` every route was a
+404, in a house that boots.
+
+- **`coa update` refuses that change and writes nothing.** It boots a copy of the house as Composer would leave it, and
+  the runtime inside that copy says no. So it also reaches a house whose own runtime is older, from 0.202 on. A plain
+  `composer update` asks nobody.
+- **The way forward, in this order**, and `GET /` answers 200 after each step:
+
+  ```bash
+  php bin/coa update milpa/app-runtime
+  php bin/coa framework:apply --version=0.60.0 --sign
+  php bin/coa update
+  php bin/coa framework:apply --sign
+  ```
+
+  Without `--version`, the second step is refused while `milpa/http` is older than 0.8, which the newest entry needs.
+- **`framework:apply` leaves a file the house changed as it is.** `coa doctor` and `coa update` say so before the update
+  and give the line to write there. An entry with an adaptation of its own is never refused, only asked about.
+- **They also name `src/Plugins/OperationsHttpPlugin/OperationsHttpPlugin.php` when it is older than 0.64.0**: it builds
+  every operation of the house on each request, where the newer one builds what the app declares.
+
+A request that writes nothing no longer prepares the boot check of a write, nor a listener for an OpenAPI document that
+nobody installed. The first write prepares it, and one that failed to prepare is prepared again by the next.
+
+`work:snapshot` answers `closure`: whether the session would close now, and `objectives`, one row for each task, class
+and verb it recorded, with its last change, where that change is, what verified it and every reason still missing.
+
 ### After 0.251.2 — the terminal runs only what it heard
 
 `coa` used to read a flag with no `=` as «yes», drop the word after it, and leave out in silence a flag or a word it
