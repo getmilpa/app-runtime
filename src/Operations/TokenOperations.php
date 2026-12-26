@@ -94,6 +94,7 @@ final readonly class TokenOperations implements CommandProvider
                     // Whoever can mint a token can mint one with every scope. Its own description says so.
                     Authority::Privileged,
                     subject: Subject::Data,
+                    rollbackContract: '`token:revoke` with the `id` this call answers with; what somebody already did with the token stays done',
                 ),
                 description: 'Mint an opaque API token (a random secret, not a JWT) for an actor with the scopes you name; it is printed ONCE',
                 handler: fn (array $input): array => $this->create($input),
@@ -117,6 +118,14 @@ final readonly class TokenOperations implements CommandProvider
                 // El objetivo lo nombra el humano (ADR-0044), y lo puso una medición: Q-P20-J midió que
                 // una puerta que muta sin contrato se usa 8/8 veces sobre un objeto que nadie nombró.
                 namedTarget: 'actor',
+                preconditions: Conditions::of([
+                    'actor-named' => '`actor` says who will use it',
+                    'scopes-named' => '`scopes` names at least one: a token holds only what it is minted with',
+                ]),
+                postconditions: Conditions::of([
+                    'only-its-hash-kept' => 'the house keeps the hash of the token, and nothing shows the token again',
+                ]),
+                observableEvidence: 'the `id`, `actor` and `scopes` of the token; `token:list` shows them',
             ),
             new Operation(
                 name: 'token.revoke',
@@ -144,6 +153,13 @@ final readonly class TokenOperations implements CommandProvider
                 // El objetivo lo nombra el humano (ADR-0044), y lo puso una medición: Q-P20-J midió que
                 // una puerta que muta sin contrato se usa 8/8 veces sobre un objeto que nadie nombró.
                 namedTarget: 'id',
+                preconditions: Conditions::of([
+                    'token-known' => '`id` names a token of this house',
+                ]),
+                postconditions: Conditions::of([
+                    'token-stops-working' => 'whoever presents it from now on is not recognized',
+                ]),
+                observableEvidence: 'the `id` revoked; `token:list` no longer shows it',
             ),
         ];
     }

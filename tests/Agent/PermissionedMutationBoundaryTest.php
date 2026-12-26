@@ -176,7 +176,7 @@ final class PermissionedMutationBoundaryTest extends TestCase
     {
         $response = $this->serve($this->mutation('sync_push', null), []);
 
-        self::assertSame(500, $response->getStatusCode());
+        self::assertSame(403, $response->getStatusCode());
         self::assertSame([], $this->ran);
     }
 
@@ -305,7 +305,7 @@ final class PermissionedMutationBoundaryTest extends TestCase
     {
         $response = $this->serve($this->mutation('make', 'plugins:write'), ['plugins:write']);
 
-        self::assertSame(500, $response->getStatusCode());
+        self::assertSame(403, $response->getStatusCode());
         self::assertSame([], $this->ran);
     }
 }

@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Operations\Agent;
 
+use Milpa\AppRuntime\Operations\Conditions;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Externality;
@@ -192,7 +193,16 @@ final readonly class SkillOperationDescriptors
                     reversibility: Reversibility::Compensatable,
                     authority: Authority::WriteAsUser,
                     subject: Subject::None,
+                    rollbackContract: 'declare it again with `agent:role:declare` and its previous brief, or delete .milpa/agents/<name>.md',
                 ),
+                preconditions: Conditions::of([
+                    'name-is-a-name' => '`name` is lowercase letters, numbers and single hyphens, never a path',
+                    'brief-said' => '`prompt` says who the specialist is: a role with restrictions and no brief is refused',
+                ]),
+                postconditions: Conditions::of([
+                    'role-reads-back' => '`agent:role:list` shows the role',
+                ]),
+                observableEvidence: '`path` names the file written; `agent:role:list` shows what the role declares',
             ),
         ];
     }

@@ -22,6 +22,7 @@ use Milpa\AppRuntime\Web\ComponentWords;
 use Milpa\AppRuntime\Web\ScreenStore;
 use Milpa\AppRuntime\Web\ThemeOperations;
 use Milpa\AppRuntime\Web\ThemeStore;
+use Milpa\Console\Http\OperationRefusedException;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 
 /**
@@ -58,7 +59,7 @@ final class AuthoringWriteSetPolicy
             [$plugin] = $this->resolveScopedTestTarget($arguments, $context);
         }
         if ($name === 'edit' && isset($arguments['mode'])) {
-            throw new \RuntimeException('Scoped authoring currently requires a complete implementation in one call.');
+            throw new OperationRefusedException('Scoped authoring currently requires a complete implementation in one call.');
         }
         // implement's parts live beside the scaffold inside this same write set. Each part still
         // runs in a confined trial and requires an authorized promotion; only finish publishes PHP
@@ -69,7 +70,7 @@ final class AuthoringWriteSetPolicy
             $open = TrialWorkspace::open($this->root, $requestedWorkspace);
             $bound = $open === null ? null : TrialRouter::boundPlugin($open);
             if ($bound !== null && $bound !== $plugin) {
-                throw new \RuntimeException("Trial workspace «{$requestedWorkspace}» is bound to plugin «{$bound}» and cannot be reused for plugin «{$plugin}».");
+                throw new OperationRefusedException("Trial workspace «{$requestedWorkspace}» is bound to plugin «{$bound}» and cannot be reused for plugin «{$plugin}».");
             }
         }
         $paths = ['src/Plugins/' . $plugin, 'tests/Plugins/' . $plugin];
@@ -92,11 +93,11 @@ final class AuthoringWriteSetPolicy
         $path = $arguments['path'] ?? null;
         if ($path !== null && $path !== '') {
             if (!\is_string($path) || !preg_match('~^tests/Plugins/([A-Za-z_][A-Za-z0-9_]*)(?:/|$)~D', $path, $match)) {
-                throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
+                throw new OperationRefusedException('Scoped test requires a path under tests/Plugins/<Plugin>.');
             }
             $explicitPlugin = $arguments['plugin'] ?? null;
             if (\is_string($explicitPlugin) && trim($explicitPlugin) !== '' && trim($explicitPlugin) !== $match[1]) {
-                throw new \RuntimeException('Scoped test path and plugin disagree.');
+                throw new OperationRefusedException('Scoped test path and plugin disagree.');
             }
             CandidateTreeInspector::regularPath($this->root, $path);
 
@@ -108,7 +109,7 @@ final class AuthoringWriteSetPolicy
         if (\is_string($candidate) && trim($candidate) !== '') {
             $trimmed = trim($candidate);
             if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $trimmed) !== 1) {
-                throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
+                throw new OperationRefusedException('Scoped test requires a path under tests/Plugins/<Plugin>.');
             }
             $plugin = $trimmed;
         } elseif (\is_string($arguments['workspace'] ?? null) && preg_match(TrialRouter::WORKSPACE_PATTERN, $arguments['workspace']) === 1) {
@@ -123,7 +124,7 @@ final class AuthoringWriteSetPolicy
         }
 
         if ($plugin === null) {
-            throw new \RuntimeException('Scoped test requires a path under tests/Plugins/<Plugin>.');
+            throw new OperationRefusedException('Scoped test requires a path under tests/Plugins/<Plugin>.');
         }
 
         $resolved = 'tests/Plugins/' . $plugin;
@@ -141,7 +142,7 @@ final class AuthoringWriteSetPolicy
     {
         $id = $arguments['workspace'] ?? null;
         if (!\is_string($id) || !preg_match('/^[A-Za-z0-9_-]+$/D', $id)) {
-            throw new \RuntimeException('A workspace must name one trial directory.');
+            throw new OperationRefusedException('A workspace must name one trial directory.');
         }
         $workspace = TrialWorkspace::open($this->root, $id);
         if ($name === 'sandbox_promote' && $workspace !== null) {
@@ -153,7 +154,7 @@ final class AuthoringWriteSetPolicy
         // Both consult only a confined host receipt, never a link in the trial directory.
         $paths = TrialWorkspace::promotedPaths($this->root, $id);
         if ($paths === null) {
-            throw new \RuntimeException($name === 'sandbox_promote' ? "No trial '{$id}' to inspect." : 'No recorded promotion to undo.');
+            throw new OperationRefusedException($name === 'sandbox_promote' ? "No trial '{$id}' to inspect." : 'No recorded promotion to undo.');
         }
         $this->authorizePaths($context, $paths, $this->root . '/var/trials/' . $id . '/pre');
     }
@@ -217,7 +218,7 @@ final class AuthoringWriteSetPolicy
                 continue;
             }
             if (!preg_match('~^(?:src|tests)/Plugins/([A-Za-z_][A-Za-z0-9_]*)/~D', $path, $match)) {
-                throw new \RuntimeException("Export '{$path}' is outside a plugin write set.");
+                throw new OperationRefusedException("Export '{$path}' is outside a plugin write set.");
             }
             $this->requirePlugin($context, $match[1]);
         }
@@ -232,11 +233,11 @@ final class AuthoringWriteSetPolicy
     {
         $id = $arguments['workspace'] ?? null;
         if (!\is_string($id) || !preg_match('/^[A-Za-z0-9_-]+$/D', $id)) {
-            throw new \RuntimeException('A workspace must name one trial directory.');
+            throw new OperationRefusedException('A workspace must name one trial directory.');
         }
         $workspace = TrialWorkspace::open($this->root, $id);
         if ($workspace === null) {
-            throw new \RuntimeException("No trial '{$id}' to inspect.");
+            throw new OperationRefusedException("No trial '{$id}' to inspect.");
         }
 
         return $workspace;
@@ -246,7 +247,7 @@ final class AuthoringWriteSetPolicy
     public function requirePlugin(ToolContext $context, mixed $plugin): string
     {
         if (!\is_string($plugin) || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin)) {
-            throw new \RuntimeException('Scoped authoring requires one canonical plugin name.');
+            throw new OperationRefusedException('Scoped authoring requires one canonical plugin name.');
         }
         $permission = 'plugins.' . $plugin . ':write';
         // THE BUILDING PERMIT OF A SEAT IS WHAT THE LEDGER SAYS NOW (greenhouse decisions/0590, rule 10).

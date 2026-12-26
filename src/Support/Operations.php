@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Support;
 
 use Milpa\AppRuntime\Agent\PluginAuthoringPolicy;
 use Milpa\AppRuntime\Agent\RecordedEdit;
+use Milpa\AppRuntime\Standing\StandingLedger;
 use Milpa\Command\CommandProvider;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Command\Effect\Authority;
@@ -68,6 +69,31 @@ final class Operations
     }
 
     /**
+     * What this app declares, for a surface that serves only these names: the declared plugins alone when they are
+     * enough to answer, and {@see declared()} whenever they are not.
+     *
+     * An HTTP request that serves one verb of a plugin was building every provider of `config/operations.php` to
+     * look that verb up. What the house offers beside its plugins can only change the answer when a name is not
+     * written by a plugin (`*`, which asks for all of them, never is), when a plugin borrows its ceiling from the
+     * rest, or when a book of standing grants has to be judged, which takes the complete catalogue (greenhouse
+     * decisions/0615).
+     * In each of those the whole house is read, and no provider is built twice to find it out.
+     *
+     * A name is matched as it is written. Another spelling of it may be the name of an operation of the house, so
+     * it is looked for in the whole catalogue too. What this cannot see is an operation of the house that has the
+     * very name of a plugin's: read whole, the house's is the last one under that name; here, the plugin's is.
+     *
+     * @param list<class-string> $declared what `config/plugins.php` lists
+     * @param list<string>       $names    the operations the surface serves, or `*`
+     *
+     * @return list<Operation>
+     */
+    public static function declaredForNames(DIContainerInterface $container, array $declared, string $root, array $names): array
+    {
+        return $names === [] ? [] : self::collect($container, $root, $declared, null, $names);
+    }
+
+    /**
      * Both views consume the same provider list, in the same order, on every call.
      * The live view starts with the booted kernel's commands. Only the web view
      * instantiates declared plugins, and it knows no caller at route construction.
@@ -76,15 +102,25 @@ final class Operations
      * catalogue, including any borrowed ceilings (0650), to judge standing grants.
      *
      * @param list<class-string> $declared
+     * @param list<string>|null  $names    stop at the declared plugins when they write all of these ({@see declaredForNames()})
      *
      * @return list<Operation>
      */
-    private static function collect(DIContainerInterface $container, string $root, array $declared, ?Kernel $kernel): array
+    private static function collect(DIContainerInterface $container, string $root, array $declared, ?Kernel $kernel, ?array $names = null): array
     {
         PluginAuthoringPolicy::install($container, $root);
         $operations = $kernel?->commands() ?? [];
         $borrowers = [];
+        $whole = true;
         foreach (self::providers($container, $declared, $root) as $provider) {
+            if ($provider === null) {
+                $whole = $names === null || $borrowers !== [] || array_diff($names, array_column($operations, 'name')) !== []
+                    || StandingLedger::forRoot($root)->exists();
+                if (!$whole) {
+                    break;
+                }
+                continue;
+            }
             $own = $provider->operations();
             foreach ($own as $operation) {
                 $operations[] = $operation;
@@ -100,16 +136,18 @@ final class Operations
         return PluginAuthoringPolicy::catalogue(
             $container,
             array_map(RecordedEdit::operation(...), self::withBorrowedCeilings($operations, $borrowers)),
+            $whole,
         );
     }
 
     /**
      * Yield one provider at a time. A plugin must contribute its operations before the
      * next constructor runs, and the config list may change after an installation.
+     * A null marks where the declared plugins end: until it is passed, the house's own list has not been read.
      *
      * @param list<class-string> $declared
      *
-     * @return \Generator<int, CommandProvider>
+     * @return \Generator<int, CommandProvider|null>
      */
     private static function providers(DIContainerInterface $container, array $declared, string $root): \Generator
     {
@@ -118,17 +156,36 @@ final class Operations
                 yield new $class($container);
             }
         }
+        yield null;
+        foreach (self::listed($root) as $class) {
+            yield self::provider($class, $container);
+        }
+    }
+
+    /**
+     * The providers `config/operations.php` lists and this process can load, in its order.
+     *
+     * @return list<class-string<CommandProvider>>
+     */
+    public static function listed(string $root): array
+    {
         $file = $root . '/config/operations.php';
         /** @var list<class-string<CommandProvider>> $providers */
         $providers = is_file($file) ? require $file : [];
-        foreach ($providers as $class) {
-            if (class_exists($class)) {
-                $type = new \ReflectionClass($class);
-                yield ($type->getConstructor()?->getNumberOfParameters() ?? 0) > 0
-                    ? $type->newInstance($container)
-                    : $type->newInstance();
-            }
-        }
+
+        return array_values(array_filter($providers, class_exists(...)));
+    }
+
+    /**
+     * One of those providers, built with the container when it asks for something.
+     *
+     * @param class-string<CommandProvider> $class
+     */
+    public static function provider(string $class, DIContainerInterface $container): CommandProvider
+    {
+        $type = new \ReflectionClass($class);
+
+        return ($type->getConstructor()?->getNumberOfParameters() ?? 0) > 0 ? $type->newInstance($container) : $type->newInstance();
     }
 
     /**

@@ -210,6 +210,7 @@ final readonly class SeatDescriptors
                 // Deciding what a seat may do is an institutional act, in either direction.
                 Authority::Privileged,
                 subject: Subject::Configuration,
+                rollbackContract: '`identity:admit` with the `contract` that `identity:seats` shows for that scope now',
             ),
             description: 'Take back ONE admission from a seat — one scope of one capability built in this house. It only removes authority; the seat\'s scopes and its other admissions stay, and the ledger keeps who withdrew, when, and what (greenhouse decisions/0590, rule 12)',
             handler: fn (array $input, ?InvocationContext $context = null, ?ToolContext $authority = null): array => $this->admissions->withdraw($input, $authority),

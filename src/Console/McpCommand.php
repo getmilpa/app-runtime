@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Console;
 
 use Milpa\AppRuntime\Auth\PresentedToken;
 use Milpa\AppRuntime\Support\AppKernel;
+use Milpa\AppRuntime\Support\AppOperations;
 use Milpa\AppRuntime\Support\Capabilities;
 use Milpa\AppRuntime\Support\KernelDefinition;
 use Milpa\AppRuntime\Support\Operations;
@@ -37,6 +38,9 @@ use Milpa\ToolRuntime\ToolRegistry;
  */
 final class McpCommand
 {
+    /** @var array<string, true>|null the only tools this server lists and runs, or null when it offers every one */
+    private ?array $offered = null;
+
     /**
      * Hold the house, the door of a call and the three streams of the protocol.
      *
@@ -62,6 +66,9 @@ final class McpCommand
      * The MCP surface is opt-in: `milpa/mcp-server` does not ship with the app, and an app without it is the honest
      * default, not an error.
      *
+     * Which operations it offers can be chosen ({@see McpSelection}). A choice that cannot be read is refused here,
+     * before any child is started.
+     *
      * @param list<string> $argv
      */
     public function run(array $argv): int
@@ -71,8 +78,13 @@ final class McpCommand
 
             return 0;
         }
+        try {
+            $selection = McpSelection::of(\array_slice($argv, 2), $this->house->root);
+        } catch (\InvalidArgumentException $unreadable) {
+            return $this->nothingServed($unreadable);
+        }
         if (!\in_array('--child', $argv, true)) {
-            $child = [PhpBinary::path(), $this->house->script(), 'mcp', '--child'];
+            $child = [PhpBinary::path(), $this->house->script(), 'mcp', '--child', ...$selection->flags];
             $this->say($this->name . 'MCP stdio server ready (close stdin to stop)');
 
             return (new KernelSupervisor(static fn (): array => $child, $this->house->root, $this->in, $this->out, $this->errors))->relay();
@@ -81,7 +93,7 @@ final class McpCommand
         // A kernel that refuses to boot must not say so on the standard output, where the protocol is. It goes to the
         // standard error, where the supervisor reads the last line to tell the client why.
         try {
-            return $this->child();
+            return $this->child($selection);
         } catch (\Throwable $e) {
             $this->say('✗ ' . $e->getMessage());
 
@@ -90,7 +102,7 @@ final class McpCommand
     }
 
     /** Boot the SAME kernel as `coa` and serve until the client closes or the house changes. */
-    private function child(): int
+    private function child(McpSelection $selection): int
     {
         $definition = KernelDefinition::before($this->house->root);
         $kernel = $this->house->kernel();
@@ -101,7 +113,13 @@ final class McpCommand
             return 1;
         }
         // Everything the app declares, not only what the plugins booted.
-        $operations = Operations::all($kernel, $this->house->root);
+        $all = Operations::all($kernel, $this->house->root);
+        $registered = array_column($registry->getToolSummaries(), 'name');
+        try {
+            [$operations, $apart] = $selection->among($all, fn (): array => AppOperations::names($kernel, $this->house->root), $registered);
+        } catch (\InvalidArgumentException $unoffered) {
+            return $this->nothingServed($unoffered);
+        }
         $dispatcher = AppKernel::dispatcherOf($kernel);
         (new McpProjector($dispatcher))->projectAll($operations, $registry, $kernel->container());
         $byTool = [];
@@ -112,6 +130,12 @@ final class McpCommand
         if (PresentedToken::declaresNoScopes($identity)) {
             // The client reads the judge's sentence call by call; whoever launched the server reads why, once, here.
             $this->say(PresentedToken::refusal($identity, $this->name . 'the token in ' . PresentedToken::ENV . ' verifies: every call that asks for a scope is refused.'));
+        }
+        if ($selection->narrows()) {
+            $offered = array_diff(array_column($registry->getToolSummaries(), 'name'), array_diff($registered, $apart));
+            $this->offered = array_fill_keys($offered, true);
+            $everything = array_filter($all, static fn (Operation $operation): bool => $operation->supportsSurface('mcp'));
+            $this->say($this->name . $selection->sentence(\count($offered), \count($everything) + \count($registered)));
         }
         $definition->takeInIncluded();
 
@@ -173,8 +197,25 @@ final class McpCommand
             return \array_key_exists('id', $request) ? ['jsonrpc' => '2.0', 'id' => $request['id'], 'result' => new \stdClass()] : null;
         }
 
-        return ($method === 'tools/call' ? ($this->door)($request, $byTool) : null)
+        $tool = $method === 'tools/call' ? $request['params']['name'] ?? null : null;
+        if ($this->offered !== null && \is_string($tool) && !isset($this->offered[$tool])) {
+            return \array_key_exists('id', $request) ? ['jsonrpc' => '2.0', 'id' => $request['id'], 'error' => ['code' => -32602, 'message' => 'Unknown tool: ' . $tool]] : null;
+        }
+        $answer = ($method === 'tools/call' ? ($this->door)($request, $byTool) : null)
             ?? $service->handle($request, self::caller((string) ($request['id'] ?? uniqid('mcp-', true)), $identity));
+        if ($this->offered !== null && $method === 'tools/list' && isset($answer['result']['tools'])) {
+            $answer['result']['tools'] = array_values(array_filter($answer['result']['tools'], fn (array $listed): bool => isset($this->offered[$listed['name']])));
+        }
+
+        return $answer;
+    }
+
+    /** A choice of operations nobody can obey: said where a person reads, and no server. */
+    private function nothingServed(\InvalidArgumentException $why): int
+    {
+        $this->say('✗ ' . $why->getMessage() . ' Nothing was served.');
+
+        return 1;
     }
 
     /**

@@ -153,6 +153,32 @@ final class TrialOperations implements CommandProvider
         ];
     }
 
+    /** What each act on a trial asks for, what it leaves true, and where that is seen. */
+    private const CONTRACTS = [
+        'sandbox:promote' => [
+            'before' => [
+                'trial-open' => '`workspace` names a trial that is open',
+                'person-agreed' => 'a person said yes to these very bytes: with a signature here, or in the session that asked',
+                'house-has-not-moved' => 'no file the trial touched changed in the house since the copy was taken',
+            ],
+            'after' => ['changes-landed' => 'the house holds, in each path of the trial, the bytes of the trial'],
+            'seen' => '`promoted` names every path that landed; what each one held before is kept for `sandbox:undo`',
+        ],
+        'sandbox:discard' => [
+            'before' => ['trial-open' => '`workspace` names a trial that is open'],
+            'after' => ['trial-gone' => '`sandbox:list` no longer shows it, and the house is as it was'],
+            'seen' => '`discarded` names it, and `sandbox:list` does not',
+        ],
+        'sandbox:undo' => [
+            'before' => [
+                'promotion-kept' => '`workspace` names a trial that was promoted, and what it replaced is still kept',
+                'house-has-not-moved' => 'every path it promoted still holds the bytes it promoted',
+            ],
+            'after' => ['house-as-it-was' => 'each path holds what it held before the promotion'],
+            'seen' => '`undone` names every path put back',
+        ],
+    ];
+
     /**
      * Discard destroys only the trial's own data. Promotion and undo write executable
      * files and retain the manual way back (greenhouse decisions/0227).
@@ -160,6 +186,7 @@ final class TrialOperations implements CommandProvider
     private static function workspaceChange(string $name, string $description, string $which, string $action, \Closure $handler): Operation
     {
         $discard = $name === 'sandbox:discard';
+        $contract = self::CONTRACTS[$name];
 
         return new Operation(
             name: $name,
@@ -181,6 +208,9 @@ final class TrialOperations implements CommandProvider
                 authority: Authority::WriteAsUser,
                 subject: $discard ? Subject::Data : Subject::Executable,
             ),
+            preconditions: Conditions::of($contract['before']),
+            postconditions: Conditions::of($contract['after']),
+            observableEvidence: $contract['seen'],
         );
     }
 
@@ -211,7 +241,22 @@ final class TrialOperations implements CommandProvider
                 reversibility: Reversibility::Compensatable,
                 authority: Authority::Privileged,
                 subject: Subject::Configuration,
+                // One admission is given back with the very arguments of its withdrawal; an admission of everything is
+                // not withdrawn with its own, because `sandbox:withdraw` takes one operation at a time.
+                rollbackContract: $admit ? '`sandbox:withdraw`, one operation at a time; what the house applied meanwhile stays applied' : 'sandbox:admit',
             ),
+            preconditions: Conditions::of($admit ? [
+                'operation-admissible' => 'the operation is one the house knows how to apply on its own',
+                'signed-by-a-person' => 'the call carries the signature of who decides, over exactly these arguments',
+                'not-admitted-yet' => 'it is not admitted already',
+            ] : [
+                'signed-by-a-person' => 'the call carries the signature of who decides, over exactly these arguments',
+                'admitted-now' => 'the operation is admitted in this house',
+            ]),
+            postconditions: Conditions::of($admit
+                ? ['on-the-list' => '`sandbox:admitted` shows it, with who admitted it and when']
+                : ['off-the-list-and-remembered' => '`sandbox:admitted` shows it as withdrawn, with who withdrew it']),
+            observableEvidence: '`admitted` is the whole list after the call, and `sandbox:admitted` reads it back',
         );
     }
 

@@ -137,7 +137,7 @@ final readonly class ConsoleHelp
             $also[] = ['update', 'update [--dry-run]', 'Update `milpa/*` packages and verify the app still boots'];
         }
         if (Capabilities::installed('mcp-server')) {
-            $also[] = ['mcp', 'mcp', 'Serve this app\'s operations over MCP stdio'];
+            $also[] = ['mcp', 'mcp [--profile=domain] [--only=<a,b>]', 'Serve this app\'s operations over MCP stdio: all of them, or the ones chosen'];
         }
         $also[] = ['shell', 'shell', 'Every operation, on one screen'];
         if (Capabilities::installed('admin')) {

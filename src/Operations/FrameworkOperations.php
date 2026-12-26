@@ -172,6 +172,15 @@ final readonly class FrameworkOperations implements CommandProvider
                 // the flag left false, this act would have been served as a GET. A test pins both.
                 mutating: true,
                 scopes: ['framework:apply'],
+                preconditions: Conditions::of([
+                    'birth-record-kept' => 'this house carries the record of the files it was born with: without it nothing can be judged safe to take',
+                    'something-safe-to-take' => 'the release changed or added at least one file that this house did not touch',
+                    'git-is-the-way-back' => 'git holds every file to be written over, with no change waiting to be committed',
+                ]),
+                postconditions: Conditions::of([
+                    'house-boots-with-it' => 'the house as it would be boots before a file lands: a release it cannot boot with writes nothing',
+                ]),
+                observableEvidence: 'every path written under `applied` and every one left under `left`, with why; .milpa/framework.json keeps the hash of what was taken',
                 surfaces: ['cli', 'tui', 'mcp', 'http'],
             ),
         ];

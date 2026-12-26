@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Standing;
 
 use Milpa\AppRuntime\Standing\StandingLedger;
+use Milpa\AppRuntime\Tests\Operations\KeepsWhatItDeclares;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -38,6 +39,8 @@ use PHPUnit\Framework\TestCase;
  */
 final class AStandingGrantShrinksOnItsOwnAndGrowsOnlyByAPersonTest extends TestCase
 {
+    use KeepsWhatItDeclares;
+
     private LabHouse $house;
 
     private string $evidence;
@@ -296,6 +299,63 @@ final class AStandingGrantShrinksOnItsOwnAndGrowsOnlyByAPersonTest extends TestC
         } finally {
             $fresh->destroy();
         }
+    }
+
+    /** What the four signed or spoken acts declare about themselves is what they do (greenhouse decisions/0183). */
+    public function testEachActKeepsWhatItDeclares(): void
+    {
+        $house = $this->house;
+        $person = static fn (string $name, array $input): array => $house->signed(LabHouse::PERSON, $name, $input);
+        $grant = ['grant' => 'release-line'];
+        $none = ['grant' => 'nobody'];
+
+        $this->keepsWhatItDeclares($house->operation('standing:suspend'), [
+            'grant-still-given' => [static fn (): array => $house->as(LabHouse::SEAT, 'standing:suspend', $none), 'has no standing grant «nobody»'],
+        ], [
+            'lends-nothing-more' => function () use ($house, $grant): void {
+                self::assertSame(['ok' => true], $this->merge(), 'control: it lent');
+                $stopped = $house->as(LabHouse::SEAT, 'standing:suspend', $grant);
+                self::assertSame($this->suspension(), $stopped['suspension']);
+                self::assertStringContainsString('is suspended', $this->merge()['refused']);
+            },
+        ]);
+        $this->keepsWhatItDeclares($house->operation('standing:reinstate'), [
+            'signed-by-a-person' => [static fn (): array => $house->as(LabHouse::PERSON, 'standing:reinstate', $grant + ['suspension' => 'x']), 'signature'],
+            'stop-named' => [static fn (): array => $person('standing:reinstate', $grant + ['suspension' => 'sha256:another']), 'lifts the one it names and no other'],
+        ], [
+            // The way back of a stop, with the digest the stop answered.
+            'stands-again' => function () use ($house, $person, $grant): void {
+                self::assertTrue($person('standing:reinstate', $grant + ['suspension' => $this->suspension()])['ok']);
+                self::assertStringContainsString('no sign of life', $this->merge()['refused']);
+                $house->as(LabHouse::SEAT, 'lab:watch');
+                self::assertSame(['ok' => true], $this->merge());
+            },
+        ]);
+        $this->keepsWhatItDeclares($house->operation('standing:revoke'), [
+            'signed-by-a-person' => [static fn (): array => $house->as(LabHouse::PERSON, 'standing:revoke', $grant), 'signature'],
+            'grant-still-given' => [static fn (): array => $person('standing:revoke', $none), 'has no standing grant «nobody»'],
+        ], [
+            'lends-nothing-more' => function () use ($person, $grant): void {
+                self::assertTrue($person('standing:revoke', $grant)['ok']);
+                self::assertStringContainsString('is revoked', $this->merge()['refused']);
+                self::assertStringContainsString('already revoked', $person('standing:revoke', $grant)['error']);
+            },
+        ]);
+        $this->keepsWhatItDeclares($house->operation('standing:grant'), [
+            'signed-by-a-person' => [static fn (): array => $house->as(LabHouse::PERSON, 'standing:grant', ['grant' => $house->document(['id' => 'another'])]), 'signature'],
+            'grant-can-be-given' => [static fn (): array => $person('standing:grant', ['grant' => $house->document()]), 'already exists in this house'],
+        ], [
+            // The way back of a withdrawal: another grant, under another id — and `standing:revoke` is the way back of it.
+            'lends-after-a-sign' => function () use ($house, $person): void {
+                $given = $person('standing:grant', ['grant' => $house->document(['id' => 'another'])]);
+                self::assertSame($house->book()->record('another')?->grant->digest(), $given['digest']);
+                self::assertStringContainsString('no sign of life', $this->merge()['refused']);
+                $house->as(LabHouse::SEAT, 'lab:watch');
+                self::assertSame(['ok' => true], $this->merge());
+                self::assertTrue($person('standing:revoke', ['grant' => 'another'])['ok']);
+                self::assertStringContainsString('is revoked', $this->merge()['refused']);
+            },
+        ]);
     }
 
     public function testAPersonWithdrawsAGrantForGood(): void

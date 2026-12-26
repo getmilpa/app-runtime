@@ -201,6 +201,15 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
                 subject: Subject::Configuration,
                 rollbackContract: 'declare a new credential from the provider; the previous one cannot be read back',
             ),
+            preconditions: Conditions::of([
+                'key-is-a-path' => '`key` is a dotted path of the configuration, as the code reads it',
+                'secrets-file-ignored-by-git' => 'in a git repository, the file it is written to is ignored: otherwise it answers the line to add',
+                'one-credential-given' => '`value` or `file` gives the credential, and not both, unless `forget` takes it away',
+            ]),
+            postconditions: Conditions::of([
+                'credential-never-repeated' => 'the answer names the key and never the credential',
+            ]),
+            observableEvidence: '`holds` lists the keys declared now, and no value',
         );
     }
 
@@ -229,6 +238,15 @@ final class ConfigOperations implements CommandProvider, CatalogueBorrower
             mutating: true,
             scopes: ['config:write'],
             effects: $ceilingOfSet,
+            preconditions: Conditions::of([
+                'key-named' => '`key` says which one',
+                'key-kept-in-this-file' => 'the key is not one that config/http.php owns',
+                'value-fits-the-key' => 'the value is of the type this runtime declares for the key, when it declares it',
+            ]),
+            postconditions: Conditions::of([
+                'value-written-alone' => 'the file holds the value, and every other key in it is as it was',
+            ]),
+            observableEvidence: '`written_to` names the file that holds the value; `config` reads it',
         );
     }
 

@@ -19,6 +19,7 @@ use Milpa\AppRuntime\Standing\NotAbsorbed;
 use Milpa\AppRuntime\Standing\StandingLedger;
 use Milpa\Command\Consent\OperationId;
 use Milpa\Command\Operation;
+use Milpa\Console\Http\OperationRefusedException;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 use Milpa\ToolRuntime\PolicyGate;
 
@@ -119,7 +120,7 @@ final class StandingExecutionGate
         if ($noted !== null) {
             $denied = $standing->overspent($authority);
             if ($denied !== null) {
-                throw new \RuntimeException($denied);
+                throw new OperationRefusedException($denied, 409, 'standing_stopped');
             }
         }
         $result = $run();
@@ -188,7 +189,8 @@ final class StandingExecutionGate
         try {
             $absorbed = $standing->absorbing($context, $operation, $input, $this->operationNamed, $this->answeredTwice);
         } catch (\RuntimeException $unwritten) {
-            throw new NotAbsorbed($unwritten->getMessage(), previous: $unwritten);
+            // The caller may be on the other side of a network: the book is named by its place in the house.
+            throw new NotAbsorbed(str_replace(rtrim($this->root, '/') . '/', '', $unwritten->getMessage()), previous: $unwritten);
         }
         if ($absorbed?->passes() !== true) {
             if ($absorbed !== null) {
