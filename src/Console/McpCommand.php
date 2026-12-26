@@ -63,8 +63,9 @@ final class McpCommand
     /**
      * Serve until the client closes.
      *
-     * The MCP surface is opt-in: `milpa/mcp-server` does not ship with the app, and an app without it is the honest
-     * default, not an error.
+     * The MCP surface is opt-in: `milpa/mcp-server` does not ship with the app, and an app without it is whole. Asking
+     * for its server is what fails: whoever started this reads the exit, and 0 would say that it served and finished.
+     * The line it offers is the governed door — `composer require` lands the package and wires nothing (0241).
      *
      * Which operations it offers can be chosen ({@see McpSelection}). A choice that cannot be read is refused here,
      * before any child is started.
@@ -74,9 +75,9 @@ final class McpCommand
     public function run(array $argv): int
     {
         if (!Capabilities::installed('mcp') || !class_exists(JsonRpcService::class)) {
-            $this->say('MCP surface not enabled. Run: php bin/coa capabilities:enable milpa/mcp-server  (or: composer require milpa/mcp-server)');
+            $this->say('MCP surface not enabled. Run: ' . Capabilities::enableCommand() . 'milpa/mcp-server --sign');
 
-            return 0;
+            return 1;
         }
         try {
             $selection = McpSelection::of(\array_slice($argv, 2), $this->house->root);

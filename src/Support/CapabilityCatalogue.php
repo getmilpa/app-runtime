@@ -50,9 +50,9 @@ final class CapabilityCatalogue
             'ports' => Capabilities::ports($vendor),
             'source' => $date !== null
                 ? "cached {$trust} registry index derived {$date}, offline floor beneath"
-                : 'offline floor — no derived index; run `capabilities:refresh` to build one',
+                : 'offline floor — no derived index; run `capabilities:refresh --sign` to build one',
             'complete' => $date !== null,
-            ...($date === null ? ['grow' => Capabilities::cli() . 'capabilities:refresh'] : []),
+            ...($date === null ? ['grow' => Capabilities::cli() . 'capabilities:refresh --sign'] : []),
         ] + $facts;
     }
 

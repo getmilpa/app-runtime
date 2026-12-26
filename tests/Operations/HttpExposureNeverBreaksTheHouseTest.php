@@ -134,6 +134,103 @@ final class HttpExposureNeverBreaksTheHouseTest extends TestCase
         self::assertArrayNotHasKey('mounted_less_without_their_secret', $result);
     }
 
+    /** @return iterable<string, array{string, array<string, mixed>, array<string, mixed>}> */
+    public static function changesToPreview(): iterable
+    {
+        yield 'mount' => ['http:openapi', [], ['would_mount' => '/openapi.json']];
+        yield 'mount elsewhere' => ['http:openapi', ['path' => '/docs.json'], ['would_mount' => '/docs.json']];
+        yield 'unexpose' => ['http:unexpose', ['operation' => 'ledger:status'], ['would_expose' => []]];
+        yield 'expose' => ['http:expose', ['operation' => 'ledger:late'], ['would_expose' => ['ledger:status', 'ledger:late']]];
+    }
+
+    /**
+     * The lines a preview names are the lines the same call then writes, and until then not a byte moves.
+     *
+     * @param array<string, mixed> $input
+     * @param array<string, mixed> $holds
+     */
+    #[DataProvider('changesToPreview')]
+    public function testADryRunNamesTheExactChangeAndWritesNothing(string $operation, array $input, array $holds): void
+    {
+        $before = $this->bytes();
+        $modified = filemtime($this->root . '/config/http.php');
+
+        $preview = $this->call($operation, $input + ['dry_run' => true]);
+
+        self::assertTrue($preview['ok'], json_encode($preview) ?: '');
+        self::assertTrue($preview['dry_run']);
+        self::assertTrue($preview['would_boot'], 'a copy of the house booted with it');
+        self::assertSame($holds, array_intersect_key($preview, $holds));
+        self::assertArrayNotHasKey('exposed', $preview, 'nothing is exposed yet, and the answer does not say so');
+        self::assertSame($before, $this->bytes());
+        clearstatcache();
+        self::assertSame($modified, filemtime($this->root . '/config/http.php'));
+
+        self::assertTrue($this->call($operation, $input + ['dry_run' => false])['ok']);
+        ['line' => $line, 'removes' => $removes, 'adds' => $adds] = $preview['would_write']['config/http.php'];
+        $lines = explode("\n", $before);
+        self::assertSame($removes, array_splice($lines, $line - 1, \count($removes), $adds));
+        self::assertSame($this->bytes(), implode("\n", $lines));
+        self::assertNotSame($before, $this->bytes());
+    }
+
+    /** @param array<string, mixed> $input */
+    #[DataProvider('changesThatBreakTheBoot')]
+    public function testADryRunOfAChangeThatWouldBreakTheBootIsRefusedLikeTheChange(string $operation, array $input, string $why): void
+    {
+        touch($this->root . '/config/needs-status');
+        $this->registerALateSource();
+        $before = $this->bytes();
+
+        $preview = $this->call($operation, $input + ['dry_run' => true]);
+
+        self::assertFalse($preview['ok'], json_encode($preview) ?: '');
+        self::assertStringContainsString($why, $preview['reason']);
+        self::assertSame($preview, $this->call($operation, $input));
+        self::assertSame($before, $this->bytes());
+    }
+
+    public function testAWitnessRegisteredByTheHostIsAskedAboutAPreviewAndIsGivenNothingToWrite(): void
+    {
+        $container = new DIContainer();
+        $container->registerService(BootWitnessInterface::class, $witness = new class () implements BootWitnessInterface {
+            /** @var list<string> */
+            public array $asked = [];
+
+            public function writeIfItBoots(array $writes, callable $commit, bool $recovery = false, array $deletes = []): array
+            {
+                $this->asked = array_keys($writes);
+                $commit();
+
+                return ['refused' => null, 'said' => ['judged_by' => 'host']];
+            }
+        });
+        $before = $this->bytes();
+
+        $preview = $this->call('http:unexpose', ['operation' => 'ledger:status', 'dry_run' => true], $container);
+
+        self::assertSame([true, 'host', ['config/http.php']], [$preview['ok'], $preview['judged_by'], $witness->asked]);
+        self::assertSame($before, $this->bytes());
+    }
+
+    /** @param array<string, mixed> $input */
+    #[DataProvider('changesOnABrokenHouse')]
+    public function testADryRunOnABrokenHouseSaysWhatTheChangeWouldAndWritesNothing(string $operation, array $input, bool $written): void
+    {
+        $this->http("['ledger:status']", "'/openapi.json'");
+        TinyHouse::plugin($this->root, 'Broken');
+        file_put_contents($this->root . '/src/Plugins/Broken/Broken.php', TinyHouse::pluginSource('Broken', broken: true));
+        TinyHouse::register($this->root, 'OperationsHttp', 'Broken');
+        $before = $this->bytes();
+
+        $preview = $this->call($operation, $input + ['dry_run' => true]);
+
+        self::assertSame($written, $preview['ok'], json_encode($preview) ?: '');
+        self::assertSame($written, isset($preview['would_write'], $preview['still_broken']));
+        self::assertArrayNotHasKey('would_boot', $preview);
+        self::assertSame($before, $this->bytes());
+    }
+
     public function testAWitnessRegisteredByTheHostDecidesInsteadOfTheDefault(): void
     {
         $witness = new class () implements BootWitnessInterface {

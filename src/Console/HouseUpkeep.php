@@ -42,16 +42,15 @@ final readonly class HouseUpkeep
      */
     public function update(array $typed): int
     {
-        [$accepted, $misspelled] = UnconfinedAcceptance::in($typed);
-        if ($misspelled !== null) {
-            return ConsoleOutput::refused(['✗ ' . $misspelled]);
+        $heard = self::heard('update', $typed);
+        if (\is_string($heard)) {
+            return ConsoleOutput::refused(['✗ ' . $heard]);
         }
-        $packages = array_values(array_filter($typed, static fn (string $argument): bool => !str_starts_with($argument, '-')));
 
         // THE UPDATE BOOTS A STAGE BEFORE IT LANDS (greenhouse decisions/0527): no kernel is needed for that either.
-        $staged = new StagedComposerRunner($this->root, new HouseBootWitness($this->root, $this->probe, unconfinedAccepted: $accepted));
+        $staged = new StagedComposerRunner($this->root, new HouseBootWitness($this->root, $this->probe, unconfinedAccepted: $heard['accepted']));
 
-        return self::report(Update::apply($this->root, \in_array('--dry-run', $typed, true), $packages, $staged) + $staged->said());
+        return self::report(Update::apply($this->root, $heard['dry'], $heard['packages'], $staged) + $staged->said());
     }
 
     /**
@@ -61,38 +60,68 @@ final readonly class HouseUpkeep
      */
     public function repair(array $typed): int
     {
-        [$accepted, $misspelled] = UnconfinedAcceptance::in($typed);
-        if ($misspelled !== null) {
-            return ConsoleOutput::refused(['✗ ' . $misspelled]);
+        $heard = self::heard('repair', $typed);
+        if (\is_string($heard)) {
+            return ConsoleOutput::refused(['✗ ' . $heard]);
         }
-        $package = self::package($typed);
+        // By its flag, or by position, as the rest of this CLI takes what is required.
+        $package = $heard['named'] !== '' ? $heard['named'] : $heard['packages'][0] ?? '';
         if ($package === '') {
             return ConsoleOutput::refused(['usage: php bin/coa repair <package>   — the one `coa doctor` names in its `action`']);
         }
 
         // As recovery (decisions/0527): what a repair installs is what a house that may not boot is missing.
-        $staged = new StagedComposerRunner($this->root, new HouseBootWitness($this->root, $this->probe, unconfinedAccepted: $accepted), recovery: true);
+        $staged = new StagedComposerRunner($this->root, new HouseBootWitness($this->root, $this->probe, unconfinedAccepted: $heard['accepted']), recovery: true);
 
-        return self::fields(Repair::apply($this->root, $package, \in_array('--dry-run', $typed, true), null, $staged) + $staged->said());
+        return self::fields(Repair::apply($this->root, $package, $heard['dry'], null, $staged) + $staged->said());
     }
 
     /**
-     * The package to repair: by its flag, or by position, as the rest of this CLI takes what is required.
+     * What was typed after `update` or `repair`, or why it is not heard and nothing runs.
+     *
+     * A FLAG NOBODY DECLARED WAS DROPPED, SO `coa update --dryrun` UPDATED: whoever asked to see the change got the
+     * change. These two take no schema through {@see RunnerInput}, so the rule is said here too, over the flags their
+     * own help lists ({@see ConsoleCommands}). A word names a package, `vendor/name`: `dry-run` with no dashes is a
+     * rehearsal somebody asked for, and `lock` is a word of Composer's own that this command never offered.
      *
      * @param list<string> $typed
+     *
+     * @return array{packages: list<string>, named: string, dry: bool, accepted: ?string}|string
      */
-    private static function package(array $typed): string
+    private static function heard(string $command, array $typed): array|string
     {
-        $package = '';
-        foreach ($typed as $argument) {
-            if (str_starts_with($argument, '--package=')) {
-                $package = substr($argument, \strlen('--package='));
-            } elseif ($package === '' && !str_starts_with($argument, '-')) {
-                $package = $argument;
+        [$accepted, $misspelled] = UnconfinedAcceptance::in($typed);
+        if ($misspelled !== null) {
+            return $misspelled;
+        }
+        $flags = array_column(ConsoleCommands::all()[$command]['flags'], 'name');
+        $packages = [];
+        $named = '';
+        $dry = false;
+        for ($i = 0, $count = \count($typed); $i < $count; ++$i) {
+            [$name, $value] = explode('=', $typed[$i], 2) + [1 => null];
+            if (!str_starts_with($typed[$i], '-')) {
+                if (!str_contains($typed[$i], '/')) {
+                    return '«' . RunnerInput::shown($typed[$i]) . '» names no package: one is written vendor/name. Nothing ran.';
+                }
+                $packages[] = $typed[$i];
+            } elseif (!\in_array($name, $flags, true)) {
+                return "«{$command}» has no flag {$name}. Nothing ran. Its flags: " . implode(', ', $flags) . '.';
+            } elseif ($name === '--dry-run') {
+                if ($value !== null) {
+                    return '--dry-run takes no value: it is there or it is not. Nothing ran.';
+                }
+                $dry = true;
+            } elseif ($name === '--package') {
+                $value ??= str_starts_with($typed[$i + 1] ?? '-', '-') ? null : $typed[++$i];
+                if ($value === null) {
+                    return '--package needs a value and got none. Nothing ran. Write --package=<package>.';
+                }
+                $named = $value;
             }
         }
 
-        return $package;
+        return ['packages' => $packages, 'named' => $named, 'dry' => $dry, 'accepted' => $accepted];
     }
 
     /**

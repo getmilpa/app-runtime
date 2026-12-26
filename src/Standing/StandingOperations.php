@@ -653,6 +653,49 @@ final class StandingOperations implements CommandProvider
     }
 
     /**
+     * What was typed after `standing:suspend`, with everything that is not the grant heard as the reason.
+     *
+     * The terminal refuses a flag it does not know, a flag with no value and a word with no place
+     * ({@see \Milpa\AppRuntime\Console\RunnerInput::terminal()}), and for any other operation that is right. For a
+     * stop it would be a refusal for its reason, which D15 took away: `--reason it went wrong`, with no quotes, has to
+     * stop. So the grant is what `--grant` names, or else the first word that is not the reason's; `--sign` and `--json`
+     * are the console's; and the rest, as typed, is the reason. Every other call passes as it was typed.
+     *
+     * @param list<string> $typed the words after the command
+     *
+     * @return list<string>
+     */
+    public static function stopAsTyped(string $operation, array $typed): array
+    {
+        if (\Milpa\Console\McpProjector::toolName($operation) !== 'standing_suspend') {
+            return $typed;
+        }
+        $grant = $first = null;
+        $console = $reason = [];
+        foreach ($typed as $i => $word) {
+            $after = $typed[$i - 1] ?? null;
+            if ($word === '--sign' || $word === '--json') {
+                $console[] = $word;
+            } elseif (str_starts_with($word, '--grant=') || $after === '--grant') {
+                $grant = $after === '--grant' ? $word : substr($word, 8);
+            } elseif ($word !== '--grant' && $word !== '--reason') {
+                $first ??= $after !== '--reason' && !str_starts_with($word, '-') ? $i : null;
+                $reason[$i] = str_starts_with($word, '--reason=') ? substr($word, 9) : $word;
+            }
+        }
+        if ($grant === null && $first !== null) {
+            $grant = $reason[$first];
+            unset($reason[$first]);
+        }
+
+        return [
+            ...($grant === null ? [] : ['--grant=' . $grant]),
+            ...($reason === [] ? [] : ['--reason=' . implode(' ', $reason)]),
+            ...$console,
+        ];
+    }
+
+    /**
      * @param array<string, mixed> $input
      *
      * @return array<string, mixed>

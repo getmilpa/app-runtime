@@ -63,10 +63,10 @@ final readonly class HttpExposureOperations implements CommandProvider
     public function operations(): array
     {
         return [
-            new Operation(
+            new DryRunOperation(
                 name: 'http:expose',
                 description: 'Expose one declared HTTP-capable operation in config/http.php so OperationsHttpPlugin serves it and openapi:export includes it. Refuses wildcards, unknown or non-HTTP operations, and guarded operations without an OperationHttpPolicy.',
-                handler: fn (array $input): array => $this->expose($input),
+                handler: fn (array $input): array => self::perform($input, $this->expose(...)),
                 inputSchema: self::operationSchema(),
                 mutating: true,
                 scopes: [self::SCOPE],
@@ -91,10 +91,10 @@ final readonly class HttpExposureOperations implements CommandProvider
                 observableEvidence: 'the whole list under `exposed`, as config/http.php holds it from now on',
                 namedTarget: 'operation',
             ),
-            new Operation(
+            new DryRunOperation(
                 name: 'http:unexpose',
                 description: 'Remove an operation from the expose list in config/http.php so it is no longer served over HTTP.',
-                handler: fn (array $input): array => $this->unexpose($input),
+                handler: fn (array $input): array => self::perform($input, $this->unexpose(...)),
                 inputSchema: self::operationSchema(),
                 mutating: true,
                 scopes: [self::SCOPE],
@@ -117,10 +117,10 @@ final readonly class HttpExposureOperations implements CommandProvider
                 observableEvidence: 'the whole list under `exposed`, as config/http.php holds it from now on',
                 namedTarget: 'operation',
             ),
-            new Operation(
+            new DryRunOperation(
                 name: 'http:openapi',
                 description: 'Mount or unmount the live OpenAPI 3.1 HTTP specification endpoint (default GET /openapi.json) in config/http.php so OperationsHttpPlugin serves it. Requires milpa/openapi when enabling; off by default.',
-                handler: fn (array $input): array => $this->configureOpenApi($input),
+                handler: fn (array $input): array => self::perform($input, $this->configureOpenApi(...)),
                 inputSchema: self::openApiSchema(),
                 mutating: true,
                 scopes: [self::SCOPE],
@@ -145,6 +145,36 @@ final readonly class HttpExposureOperations implements CommandProvider
         ];
     }
 
+    /**
+     * Make the change, or with `dry_run` only say it. A `dry_run` that is neither yes nor no is refused: read as «no», it
+     * would make the change that somebody asked only to see.
+     *
+     * @param array<string, mixed>                                       $input
+     * @param \Closure(array<string, mixed>, bool): array<string, mixed> $change
+     *
+     * @return array<string, mixed>
+     */
+    private static function perform(array $input, \Closure $change): array
+    {
+        $preview = \array_key_exists('dry_run', $input) ? $input['dry_run'] : false;
+        if (!\is_bool($preview)) {
+            return ['ok' => false, 'error' => 'dry_run must be true or false'];
+        }
+        $answer = $change($input, $preview);
+
+        return $preview && $answer['ok'] === true ? ['ok' => true, 'dry_run' => true] + $answer : $answer;
+    }
+
+    /** @return array<string, mixed> */
+    private static function dryRunField(): array
+    {
+        return [
+            'type' => 'boolean',
+            'default' => false,
+            'description' => 'Say which lines of config/http.php would change and whether the house would boot with them, and write nothing',
+        ];
+    }
+
     /** @return array<string, mixed> */
     private static function openApiSchema(): array
     {
@@ -163,6 +193,7 @@ final readonly class HttpExposureOperations implements CommandProvider
                     'minLength' => 2,
                     'description' => 'Literal GET path where the OpenAPI 3.1 JSON document is served (default: /openapi.json).',
                 ],
+                'dry_run' => self::dryRunField(),
             ],
         ];
     }
@@ -180,6 +211,7 @@ final readonly class HttpExposureOperations implements CommandProvider
                     'minLength' => 1,
                     'description' => 'Exact name of a declared HTTP-capable operation (e.g. "<domain>:<action>"). Wildcards ("*") are refused.',
                 ],
+                'dry_run' => self::dryRunField(),
             ],
         ];
     }
@@ -189,7 +221,7 @@ final readonly class HttpExposureOperations implements CommandProvider
      *
      * @return array<string, mixed>
      */
-    private function expose(array $input): array
+    private function expose(array $input, bool $preview): array
     {
         $name = \is_string($input['operation'] ?? null) ? trim($input['operation']) : '';
         if ($name === '') {
@@ -249,7 +281,7 @@ final readonly class HttpExposureOperations implements CommandProvider
 
         $updated = [...$current, $name];
 
-        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $name, exposed: true, openApiMounted: $loaded['openapi'] !== false);
+        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $name, exposed: true, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
     }
 
     /**
@@ -257,7 +289,7 @@ final readonly class HttpExposureOperations implements CommandProvider
      *
      * @return array<string, mixed>
      */
-    private function unexpose(array $input): array
+    private function unexpose(array $input, bool $preview): array
     {
         $name = \is_string($input['operation'] ?? null) ? trim($input['operation']) : '';
         if ($name === '') {
@@ -286,7 +318,7 @@ final readonly class HttpExposureOperations implements CommandProvider
             static fn (string $entry): bool => $entry !== $name,
         ));
 
-        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $name, exposed: false, openApiMounted: $loaded['openapi'] !== false);
+        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $name, exposed: false, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
     }
 
     /**
@@ -294,7 +326,7 @@ final readonly class HttpExposureOperations implements CommandProvider
      *
      * @return array<string, mixed>
      */
-    private function configureOpenApi(array $input): array
+    private function configureOpenApi(array $input, bool $preview): array
     {
         $enabled = \array_key_exists('enabled', $input) ? $input['enabled'] : true;
         if (!\is_bool($enabled)) {
@@ -353,9 +385,12 @@ final readonly class HttpExposureOperations implements CommandProvider
             ];
         }
 
-        $writeResult = $this->writeConfigFile($root, $loaded['file'], $rewritten, recovery: !$enabled);
+        $writeResult = $this->writeConfigFile($root, $loaded['file'], $rewritten, recovery: !$enabled, previewOf: $preview ? $loaded['source'] : null);
         if (!$writeResult['ok']) {
             return $writeResult;
+        }
+        if ($preview) {
+            return ['ok' => true, 'would_mount' => $target, ...$writeResult['said']];
         }
 
         return [
@@ -495,6 +530,7 @@ final readonly class HttpExposureOperations implements CommandProvider
         string $operation,
         bool $exposed,
         bool $openApiMounted,
+        bool $preview,
     ): array {
         $rewritten = self::rewriteExposeList($source, $updated);
         if ($rewritten === null) {
@@ -505,9 +541,12 @@ final readonly class HttpExposureOperations implements CommandProvider
             ];
         }
 
-        $writeResult = $this->writeConfigFile($root, $file, $rewritten, recovery: !$exposed, addByHand: $operation);
+        $writeResult = $this->writeConfigFile($root, $file, $rewritten, recovery: !$exposed, addByHand: $operation, previewOf: $preview ? $source : null);
         if (!$writeResult['ok']) {
             return $writeResult;
+        }
+        if ($preview) {
+            return ['ok' => true, 'operation' => $operation, 'would_expose' => $updated, ...$writeResult['said']];
         }
 
         $hint = $exposed
@@ -531,9 +570,11 @@ final readonly class HttpExposureOperations implements CommandProvider
      * otherwise {@see HouseBootWitness} does. `$recovery` is for closing the HTTP surface: a house that is
      * already broken may still do that, but it may not open more of it.
      *
+     * With `$previewOf`, the text the file holds now, the same witness is asked and nothing is written ({@see HttpConfigPreview}).
+     *
      * @return array{ok: true, said: array<string, mixed>}|array{ok: false, error: string, add_by_hand?: string}
      */
-    private function writeConfigFile(string $root, string $file, string $rewritten, bool $recovery, ?string $addByHand = null): array
+    private function writeConfigFile(string $root, string $file, string $rewritten, bool $recovery, ?string $addByHand = null, ?string $previewOf = null): array
     {
         $written = false;
         $write = static function () use ($file, $rewritten, &$written): void {
@@ -549,7 +590,9 @@ final readonly class HttpExposureOperations implements CommandProvider
         if (!$witness instanceof BootWitnessInterface) {
             $witness = new HouseBootWitness($root);
         }
-        $boot = $witness->writeIfItBoots([self::CONFIG_PATH => $rewritten], $write, $recovery);
+        $boot = $previewOf === null
+            ? $witness->writeIfItBoots([self::CONFIG_PATH => $rewritten], $write, $recovery)
+            : HttpConfigPreview::ask($witness, [self::CONFIG_PATH => $rewritten], $recovery);
         if ($recovery) {
             // The witness compares the routes before and after. Here the change itself removes some,
             // so the difference says nothing about a secret.
@@ -558,6 +601,10 @@ final readonly class HttpExposureOperations implements CommandProvider
 
         if ($boot['refused'] !== null) {
             return ['ok' => false, 'error' => $boot['refused']] + $boot['said'];
+        }
+        if ($previewOf !== null) {
+            return ['ok' => true, 'said' => ['would_write' => [self::CONFIG_PATH => HttpConfigPreview::difference($previewOf, $rewritten)]] + $boot['said']
+                + ['hint' => 'Nothing was written. The same call without `dry_run`, signed, writes it.']];
         }
         if (!$written) {
             $error = ['ok' => false, 'error' => 'Could not write config/http.php.'];

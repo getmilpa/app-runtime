@@ -266,6 +266,55 @@ PHP);
         self::assertSame(['demo:scoped_read'], $allowed['exposed']);
     }
 
+    /** A preview changes nothing, so nobody signs for it; the same call without it asks as it always did. */
+    public function testOnlyTheDryRunIsAskedForNoSignature(): void
+    {
+        foreach (['http:expose' => ['operation' => 'demo:public_read'], 'http:unexpose' => ['operation' => 'demo:public_read'], 'http:openapi' => []] as $name => $input) {
+            $op = $this->op($name);
+            self::assertSame(['type' => 'boolean', 'default' => false], array_diff_key($op->inputSchema['properties']['dry_run'], ['description' => 0]));
+
+            self::assertFalse(Consent::demanded($op, $input + ['dry_run' => true]), $name);
+            self::assertSame(Mutation::None, $op->ceilingForCall($input + ['dry_run' => true])->mutation);
+            foreach ([$input, $input + ['dry_run' => false], $input + ['dry_run' => 'true'], $input + ['dry_run' => 1]] as $forReal) {
+                self::assertTrue(Consent::demanded($op, $forReal), $name . ' ' . json_encode($forReal));
+            }
+        }
+    }
+
+    public function testADryRunPassesTheSameGuardsAndOneThatIsNotAYesOrANoIsRefused(): void
+    {
+        $file = $this->root . '/config/http.php';
+        $before = (string) file_get_contents($file);
+        foreach ([
+            ['http:expose', ['operation' => '*'], 'Wildcard'],
+            ['http:expose', ['operation' => 'nonexistent:op'], 'not declared'],
+            ['http:expose', ['operation' => 'demo:cli_only'], "does not declare the 'http' surface"],
+            ['http:expose', ['operation' => 'demo:scoped_read'], 'this house registers no'],
+            ['http:unexpose', [], 'An operation name is required'],
+            ['http:openapi', ['path' => '/docs/{id}'], 'must be a literal GET path'],
+        ] as [$name, $input, $why]) {
+            $refused = ($this->op($name)->handler)($input + ['dry_run' => true]);
+            self::assertFalse($refused['ok']);
+            self::assertStringContainsString($why, (string) $refused['error']);
+            self::assertSame($refused, ($this->op($name)->handler)($input));
+        }
+        foreach (['true', 1, null, []] as $said) {
+            foreach (['http:expose' => ['operation' => 'demo:public_read'], 'http:unexpose' => ['operation' => 'demo:public_read'], 'http:openapi' => []] as $name => $input) {
+                self::assertSame(['ok' => false, 'error' => 'dry_run must be true or false'], ($this->op($name)->handler)($input + ['dry_run' => $said]));
+            }
+        }
+        self::assertSame($before, file_get_contents($file));
+
+        $absent = ($this->op('http:unexpose')->handler)(['operation' => 'demo:public_read', 'dry_run' => true]);
+        self::assertSame([true, true, true], [$absent['ok'], $absent['already_absent'], $absent['dry_run']]);
+        self::assertArrayNotHasKey('would_write', $absent);
+
+        file_put_contents($file, '<?php return array_merge([], ["expose" => []]);');
+        $blind = ($this->op('http:expose')->handler)(['operation' => 'demo:public_read', 'dry_run' => true]);
+        self::assertFalse($blind['ok']);
+        self::assertStringContainsString('not edited blind', $blind['error']);
+    }
+
     public function testRefusesBlindEditWhenConfigHttpHasUnrecognisedShape(): void
     {
         $custom = "<?php\n\$list = [];\nreturn ['expose' => \$list, 'middleware' => []];\n";

@@ -52,9 +52,9 @@ final readonly class TerminalCall
         }
 
         $receipts = $this->house->receipts();
-        [$tokens, $surplus] = RunnerInput::terminal($operation, $typed);
-        if ($surplus !== null) {
-            return ConsoleOutput::refused($renderer->presentError($surplus));
+        [$tokens, $unheard] = RunnerInput::terminal($operation, StandingOperations::stopAsTyped($operation->name, $typed));
+        if ($unheard !== null) {
+            return ConsoleOutput::refused($renderer->presentError($unheard));
         }
         $container = $this->house->container();
         // The bearer of a token is asked the same one question as whoever signs ({@see ConsoleSigner::authority()}).

@@ -18,7 +18,7 @@ use Milpa\Command\CommandProvider;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Operation;
 
-/** Two public reads that a house on disk can declare in `config/operations.php`. */
+/** Three public reads that a house on disk can declare in `config/operations.php`. */
 final class LedgerHttpOperations implements CommandProvider
 {
     public function operations(): array
@@ -29,6 +29,6 @@ final class LedgerHttpOperations implements CommandProvider
             handler: static fn (): array => ['ok' => true],
             effects: EffectProfile::readOnly(),
             surfaces: ['cli', 'http'],
-        ), ['ledger:status', 'ledger:close']);
+        ), ['ledger:status', 'ledger:close', 'ledger:late']);
     }
 }

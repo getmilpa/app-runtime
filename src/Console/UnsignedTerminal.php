@@ -226,11 +226,15 @@ final class UnsignedTerminal
             if (self::keptForAPerson($flag) || self::keptForAPerson((string) $name)) {
                 throw new \ValueError('a line the house offers never carries a flag the console keeps for a person');
             }
-            if ($value === false || $value === null) {
+            // A «no» to a field the operation declares is said: left out, that field takes its default, which may be «yes».
+            $declared = isset($op->inputSchema['properties'][$name]);
+            if ($value === null || ($value === false && !$declared)) {
                 continue;
             }
             $text = match (true) {
-                $value === true => null,
+                $value === false => 'false',
+                // Bare only where the terminal reads a bare flag as «yes» ({@see RunnerInput::terminal()}).
+                $value === true => $declared && !RunnerInput::isSwitch($op, (string) $name) ? 'true' : null,
                 \is_scalar($value) => (string) $value,
                 default => (string) json_encode($value, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE),
             };

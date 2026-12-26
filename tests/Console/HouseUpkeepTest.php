@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Console;
 
 use Milpa\AppRuntime\Agent\TrialRunner;
+use Milpa\AppRuntime\Console\ConsoleCommands;
 use Milpa\AppRuntime\Console\HouseUpkeep;
 use Milpa\AppRuntime\Support\BootProbe;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -44,7 +45,7 @@ final class HouseUpkeepTest extends TestCase
      */
     private function withComposer(string $does, \Closure $act): array
     {
-        mkdir($this->root . '/var/fakebin');
+        is_dir($this->root . '/var/fakebin') || mkdir($this->root . '/var/fakebin');
         file_put_contents($this->root . '/var/fakebin/composer', "#!/bin/sh\necho \"\$*\" >> " . escapeshellarg($this->root . '/var/asked') . "\n" . $does . "\n");
         chmod($this->root . '/var/fakebin/composer', 0o755);
         $path = (string) getenv('PATH');
@@ -132,6 +133,22 @@ final class HouseUpkeepTest extends TestCase
 
         self::assertSame([1, ''], [$exit, $asked]);
         self::assertStringContainsString($says, $said);
+        self::assertStringNotContainsString('0123456789abcdef', $said);
+    }
+
+    /** What the help of the command lists is what the command hears: neither can grow a flag the other does not know. */
+    public function testEveryFlagTheHelpListsIsHeard(): void
+    {
+        foreach (['update', 'repair'] as $command) {
+            foreach (ConsoleCommands::all()[$command]['flags'] as $flag) {
+                $typed = isset($flag['value']) ? $flag['name'] . '=milpa/one' : $flag['name'];
+                [, $said] = $this->withComposer('true', fn (): int => $command === 'update'
+                    ? $this->upkeep()->update([$typed, '--dry-run'])
+                    : $this->upkeep()->repair([$typed, '--dry-run', 'milpa/one']));
+
+                self::assertStringNotContainsString('Nothing ran', $said, $command . ' ' . $typed);
+            }
+        }
     }
 
     /** @return iterable<string, array{string, list<string>, string}> */
@@ -142,5 +159,26 @@ final class HouseUpkeepTest extends TestCase
         yield 'repair what' => ['repair', ['--dry-run'], 'usage: php bin/coa repair <package>'];
         yield 'repair by position' => ['repair', ['milpa/one', 'milpa/two'], '«milpa/one» is not a repair'];
         yield 'repair by flag' => ['repair', ['milpa/one', '--package=milpa/two'], '«milpa/two» is not a repair'];
+        yield 'repair by flag, the value after it' => ['repair', ['--dry-run', '--package', 'milpa/two'], '«milpa/two» is not a repair'];
+
+        // Each of these updated for real: the flag was dropped, and so was the rehearsal that was asked for.
+        $flags = 'Nothing ran. Its flags: --dry-run, --accept-unconfined.';
+        foreach (['--dryrun', '--dry_run', '--dry', '-n', '--DRY-RUN', '--dryrun=1', '--json', '--sign', '--'] as $slip) {
+            yield 'update ' . $slip => ['update', [$slip], '✗ «update» has no flag ' . explode('=', $slip)[0] . '. ' . $flags];
+        }
+        yield 'update, a package and a slip' => ['update', ['milpa/shelf', '--dryrun'], '✗ «update» has no flag --dryrun. ' . $flags];
+        yield 'update, a slip beside the right one' => ['update', ['--dry-run', '--with-all'], '✗ «update» has no flag --with-all. ' . $flags];
+        foreach (['--dry-run=false', '--dry-run=true', '--dry-run=0', '--dry-run='] as $valued) {
+            yield 'update ' . $valued => ['update', [$valued], '✗ --dry-run takes no value: it is there or it is not. Nothing ran.'];
+        }
+        yield 'update, a rehearsal with no dashes' => ['update', ['dry-run'], '✗ «dry-run» names no package: one is written vendor/name. Nothing ran.'];
+        yield 'update, somebody who asked for help' => ['update', ['milpa/shelf', 'help'], '✗ «help» names no package'];
+        yield 'update, a word of Composer\'s own' => ['update', ['lock'], '✗ «lock» names no package'];
+        yield 'update, a switch given a word' => ['update', ['--dry-run', 'false'], '✗ «false» names no package'];
+        yield 'update, a long word is not repeated whole' => ['update', ['sk-live-0123456789abcdef'], '✗ «sk-live-01234567…» names no package'];
+        yield 'repair, a slip' => ['repair', ['milpa/one', '--dryrun'], '✗ «repair» has no flag --dryrun. Nothing ran. Its flags: --package, --dry-run, --accept-unconfined.'];
+        yield 'repair, a rehearsal with no dashes' => ['repair', ['milpa/one', 'dry-run'], '✗ «dry-run» names no package'];
+        yield 'repair, a package nobody gave' => ['repair', ['--package', '--dry-run'], '✗ --package needs a value and got none. Nothing ran. Write --package=<package>.'];
+        yield 'update has no such flag' => ['update', ['--package=milpa/one'], '✗ «update» has no flag --package. ' . $flags];
     }
 }
