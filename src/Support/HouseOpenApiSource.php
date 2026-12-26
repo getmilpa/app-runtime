@@ -28,7 +28,13 @@ use Milpa\Runtime\Kernel;
  */
 final readonly class HouseOpenApiSource implements OpenApiSourceInterface
 {
-    public function __construct(private Kernel $kernel, private string $title, private string $version)
+    /**
+     * Take the kernel, or a promise of it. A house that mounts its document needs this object while
+     * the kernel is still booting. Only the catalogue needs the kernel, and it is read per request.
+     *
+     * @param Kernel|\Closure(): Kernel $kernel
+     */
+    public function __construct(private Kernel|\Closure $kernel, private string $title, private string $version)
     {
     }
 
@@ -45,13 +51,14 @@ final readonly class HouseOpenApiSource implements OpenApiSourceInterface
      */
     public function operations(): array
     {
-        $root = $this->kernel->root();
+        $kernel = $this->kernel instanceof Kernel ? $this->kernel : ($this->kernel)();
+        $root = $kernel->root();
         $names = self::exposure($root);
         if ($names === []) {
             return [];
         }
 
-        $catalogue = array_column(Operations::all($this->kernel, $root), null, 'name');
+        $catalogue = array_column(Operations::all($kernel, $root), null, 'name');
         $selected = [];
         foreach (\in_array('*', $names, true) ? array_keys($catalogue) : $names as $name) {
             if (isset($catalogue[$name]) && $catalogue[$name]->supportsSurface('http')) {

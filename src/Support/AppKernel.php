@@ -124,6 +124,9 @@ final class AppKernel
         $container = $boot['container'];
         $resolvedLogger = $logger ?? self::logger($container);
         $dispatcher = new EventDispatcher($resolvedLogger);
+        if ($withPlugins) {
+            CapabilityDefaults::beforeRoutes($dispatcher, $container, $root, $config);
+        }
 
         $kernel = Kernel::boot([
             'root' => $root,
