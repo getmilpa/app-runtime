@@ -150,7 +150,7 @@ final class WaveAAppKernelAndWiringTest extends TestCase
         $web = array_column(Operations::declared($container, [], $this->tempDir), 'name');
 
         self::assertSame([...$before, ...$web], $live);
-        self::assertSame(['recipe:apply', 'recipe:plan', 'recipe:list'], array_slice($web, -3));
+        self::assertSame(['recipe:apply', 'recipe:plan', 'recipe:list', 'recipe:try'], array_slice($web, -4));
         self::assertContains('foundation:found', $web);
         self::assertNotContains('recipe:apply', $before);
     }

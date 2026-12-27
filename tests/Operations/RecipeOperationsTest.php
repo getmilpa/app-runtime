@@ -45,7 +45,7 @@ final class RecipeOperationsTest extends TestCase
         $ops = $this->provider()->operations();
         // ALL THREE DOORS, NAMED — and still counted, so a fourth one cannot arrive unnoticed: this file
         // pins what a reader of `coa list` depends on.
-        self::assertSame(['recipe:apply', 'recipe:plan', 'recipe:list'], array_map(static fn (Operation $o): string => $o->name, $ops));
+        self::assertSame(['recipe:apply', 'recipe:plan', 'recipe:list', 'recipe:try'], array_map(static fn (Operation $o): string => $o->name, $ops));
 
         foreach ($ops as $op) {
             if ($op->name === $name) {

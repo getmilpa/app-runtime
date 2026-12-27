@@ -176,7 +176,8 @@ final class RecipeOperations implements CommandProvider
                 effects: new EffectProfile(
                     Mutation::Ephemeral,
                     Externality::None,
-                    Reversibility::Compensatable,
+                    // No operation undoes it: a person deletes the preview directory the answer names.
+                    Reversibility::ManualRecovery,
                     Authority::None,
                     subject: Subject::Data,
                 ),
@@ -192,7 +193,9 @@ final class RecipeOperations implements CommandProvider
                     ],
                     'required' => ['recipe'],
                 ],
-                mutating: false,
+                // It writes a preview nobody keeps: ephemeral, so no surface asks for a signature
+                // (`Consent::demanded()` reads the ceiling), and still a write, so it is not listed as a read.
+                mutating: true,
                 namedTarget: 'recipe',
                 scopes: ['recipe:plan'],
                 surfaces: ['cli', 'tui', 'mcp'],
