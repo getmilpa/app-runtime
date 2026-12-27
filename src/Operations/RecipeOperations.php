@@ -316,7 +316,7 @@ final class RecipeOperations implements CommandProvider
         }
 
         if (!self::validDeclaration($decoded)) {
-            return ['ok' => false, 'error' => "recipes/{$name}.json has an invalid foundation, capability list or work step"];
+            return ['ok' => false, 'error' => "recipes/{$name}.json has an invalid foundation, kind (starter or scaffold), capability list or work step"];
         }
 
         return Recipe::fromArray($name, $decoded, hash('sha256', $bytes));
@@ -327,7 +327,8 @@ final class RecipeOperations implements CommandProvider
     {
         $foundation = $declaration['foundation'] ?? null;
 
-        return ($foundation === null || (\is_string($foundation['domain'] ?? null) && \is_string($foundation['objective'] ?? null)))
+        return (!\array_key_exists('kind', $declaration) || \in_array($declaration['kind'], [Recipe::KIND_STARTER, Recipe::KIND_SCAFFOLD], true))
+            && ($foundation === null || (\is_string($foundation['domain'] ?? null) && \is_string($foundation['objective'] ?? null)))
             && self::validList($declaration['requires']['capabilities'] ?? [], 'is_string')
             && self::validList($declaration['work'] ?? [], self::validStep(...));
     }
@@ -383,6 +384,8 @@ final class RecipeOperations implements CommandProvider
             $recipes[] = [
                 'name' => $loaded->name,
                 'valid' => true,
+                'kind' => $loaded->kind,
+                'delivery' => $loaded->delivery(),
                 'domain' => $loaded->foundation['domain'] ?? null,
                 'objective' => $loaded->foundation['objective'] ?? null,
                 'capabilities' => $loaded->capabilities,
@@ -439,6 +442,8 @@ final class RecipeOperations implements CommandProvider
             'disposable' => true,
             'workspace' => $workspace,
             'recipe' => $loaded->name,
+            'kind' => $loaded->kind,
+            'delivery' => $loaded->delivery(),
             'recipeDigest' => $loaded->sourceHash,
             'planDigest' => $plan->report['plan_digest'],
             'domain' => $loaded->foundation['domain'] ?? null,
@@ -466,6 +471,8 @@ final class RecipeOperations implements CommandProvider
             'previewDir' => $relativeDir,
             'previewFile' => $relativeDir . '/preview.json',
             'recipe' => $loaded->name,
+            'kind' => $loaded->kind,
+            'delivery' => $loaded->delivery(),
             'planDigest' => $plan->report['plan_digest'],
             'ready' => $plan->report['ready'],
             'missingCapabilities' => $plan->missing,

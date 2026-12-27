@@ -160,6 +160,51 @@ final class SignedRecipePlanTest extends TestCase
         self::assertStringNotContainsString('redaction-fixture', json_encode($done, \JSON_THROW_ON_ERROR));
     }
 
+    /** What a recipe leaves is said before it is signed, by each door, and again when it is done. */
+    public function testEveryDoorSaysWhatTheRecipeDelivers(): void
+    {
+        $scaffold = 'Skeleton scaffold — creates structure and unfilled operation stubs (run implement before calling them).';
+        foreach (['starter' => 'Working starter — ready to use immediately after recipe:apply.', 'scaffold' => $scaffold] as $kind => $delivery) {
+            $this->write(['kind' => $kind, 'work' => [['op' => 'make:entity', 'args' => ['name' => 'Item']]]]);
+            $plan = $this->plan();
+            $trial = $this->terminal(true, 'recipe:try', '--recipe=demo');
+            $preview = json_decode((string) file_get_contents($this->root . '/' . $trial['previewFile']), true, flags: \JSON_THROW_ON_ERROR);
+            $done = $this->signed($plan['plan_digest']);
+            foreach ([$plan, $this->terminal(true, 'recipe:list')['recipes'][0], $trial, $preview, $done] as $said) {
+                self::assertSame([$kind, $delivery], [$said['kind'], $said['delivery']]);
+            }
+            self::assertSame($kind === 'scaffold' ? $scaffold : null, $done['note'] ?? null);
+        }
+
+        $this->write(['kind' => 'starter', 'work' => [['op' => 'make:operation', 'args' => ['name' => 'Item']]]]);
+        self::assertSame('scaffold', $this->plan()['kind'], 'nobody declares away an operation that is not written');
+
+        $this->write(['kind' => 'starter', 'work' => [['op' => 'make:entity', 'args' => ['name' => 'Stop']]]]);
+        $stopped = $this->signed($this->plan()['plan_digest'], false);
+        self::assertSame('starter', $stopped['kind']);
+        self::assertArrayNotHasKey('delivery', $stopped, 'a run that stopped delivered nothing that is ready to use');
+    }
+
+    public function testWhatTheRunRegisteredIsNotLeftToThePersonWhoSigned(): void
+    {
+        $notice = static fn (string $plugin): string => "New plugin — register it so the kernel boots it: run `plugins.register` with name={$plugin} (it lists {$plugin}::class in config/plugins.php).";
+        $make = ['op' => 'make', 'args' => ['what' => 'crud', 'name' => 'Item', 'says' => $notice('Shop') . ' Its boot() is yours.']];
+        foreach ([
+            [['name' => 'Shop'], 'Its boot() is yours.'],
+            [['name' => 'App\\Plugins\\Shop\\Shop'], 'Its boot() is yours.'],
+            [['name' => 'Desk'], $notice('Shop') . ' Its boot() is yours.'],
+        ] as [$register, $left]) {
+            $this->write(['work' => [$make, ['op' => 'plugins.register', 'args' => $register]]]);
+            self::assertSame([['operation' => 'make', 'guidance' => $left]], $this->signed($this->plan()['plan_digest'])['remaining']);
+        }
+
+        $this->write(['work' => [['op' => 'make', 'args' => ['what' => 'crud', 'name' => 'Item', 'says' => $notice('Refused')]], ['op' => 'plugins.register', 'args' => ['name' => 'Refused']]]]);
+        self::assertSame([['operation' => 'make', 'guidance' => $notice('Refused')]], $this->signed($this->plan()['plan_digest'], false)['remaining']);
+
+        $this->write(['work' => [['op' => 'make', 'args' => ['what' => 'crud', 'name' => 'Item', 'says' => $notice('Shop')]], ['op' => 'plugins.register', 'args' => ['name' => 'Shop']]]]);
+        self::assertSame([], $this->signed($this->plan()['plan_digest'])['remaining']);
+    }
+
     public function testThePresenceOfAPlanAlwaysDisablesReceiptContinuationAndUnsignedUse(): void
     {
         $input = ['recipe' => 'demo', 'session' => 'held'];
@@ -237,6 +282,9 @@ final class SignedRecipePlanTest extends TestCase
             ['work' => [null]],
             ['work' => [['op' => 'make', 'args' => 'invalid']]],
             ['work' => [['not_op' => 'make']]],
+            ['kind' => 'working'],
+            ['kind' => null],
+            ['kind' => ['starter']],
         ] as $invalid) {
             $this->write($invalid);
             $before = $this->snapshot();
@@ -592,8 +640,9 @@ final class TestRecipeSteps implements CommandProvider
             $root = $this->container->get(AppRoot::class)->path;
             file_put_contents($root . '/step', $input['what'] . ':' . $input['name']);
 
-            return ['ok' => true, 'guidance' => 'Next redaction-fixture', 'secret' => 'redaction-fixture'];
+            return ['ok' => true, 'guidance' => $input['says'] ?? 'Next redaction-fixture', 'secret' => 'redaction-fixture'];
         }, mutating: true, scopes: ['make'], effects: new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::ManualRecovery, Authority::WriteAsUser, subject: Subject::Executable)),
+            new Operation('plugins.register', 'List a plugin', static fn (array $input): array => ['ok' => $input['name'] !== 'Refused'], effects: EffectProfile::readOnly()),
             new Operation('lab.dotted', 'Named with a dot, typed with a colon', static fn (): array => ['ok' => true], effects: EffectProfile::readOnly()),
             new Operation('lab.web', 'Offered over HTTP alone', static fn (): array => ['ok' => true], surfaces: ['http'], effects: EffectProfile::readOnly()),
             new Operation('lab.wide', 'Reaches further than the recipe that calls it', static fn (): array => ['ok' => true], mutating: true),
