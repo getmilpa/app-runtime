@@ -39,9 +39,13 @@ endpoint and design-asset mount; runtime URLs retain their existing root mounts.
 child returns `ok: false` with its path and preserves the previous screen; no served-evidence receipt
 is issued. Invalid trees already in the store return HTTP 422 instead of rendering a partial screen.
 `screen:types` reads the current component and renderer registries. It reports canonical contract
-names with an HTML renderer and explains unavailable registrations. The declaration's `type` field
+names with an HTML renderer and explains unavailable registrations. With the live wire not mounted,
+`operational` is `false` and `reason` and `remedy` say why and what to declare. The declaration's `type` field
 references that operation with `x-milpa-source`; validation reads the registry when called, including
 plugins that boot after `LivePlugin`.
+
+A word of the house is the `type` of a screen, or a part of another word. Named as a child inside a
+literal `props.children` it is refused with its path, because nothing would compile it there.
 
 A word of the house says what a screen looks like; its `route`, `columns`, `rows` and `source` are
 still the screen's, and a screen declared with a word keeps them. `columns` or `rows` that the word
@@ -1315,6 +1319,26 @@ $response = $handler->handle($request);
 
 ## Upgrading
 
+### After 0.254.1 — an answer says what it could not do
+
+- **`screen:types` says whether the live wire is mounted**, in `operational`. With no `live.secret` it answered
+  `{"types":[],"unavailable":[]}`, the same as a house with no components. Now `operational` is `false`, `reason` says
+  why and `remedy` names the key to declare. It never carries a value of the configuration.
+- **`screen:declare` refuses a word of the house as a child of a literal tree**, with the `path` of that child, and
+  stores nothing. It used to answer `ok: true` for a screen whose page was a 422. Declare the screen with the word as
+  its `type`, or compose it inside another word with `component:define`.
+- **A change of theme can be taken back.** `ui:theme:set` and `ui:theme:reset` keep one copy of the theme that was there,
+  in `config/theme.previous.json`, and `coa ui:theme:reset --previous --sign` puts it back. Run twice, it alternates.
+  With no copy it is refused and the theme stays. Both answers carry the call that undoes them, in `undo`. A theme set
+  several times in one trial leaves the copy of the theme the trial started from.
+- **A `config/theme.json` that cannot be read is said and not written over.** `ui:theme:get` and `ui:theme:set` answer
+  `stored_theme_unreadable`. `ui:theme:set` used to start from Milpa's defaults and lose what the file held. Mend it, or
+  run `ui:theme:reset`, which keeps its bytes in the copy.
+- **A stale worker also asks whether the next one would serve.** A middleware of `config/http.php` that is not there
+  stops `public/worker.php` as it starts, and the kernel boots without reading that list: the worker left and each
+  replacement died. Now it stays and answers 503 with the reason until the file is mended. It asks in the same new
+  process that boots the house, because its own still finds a class whose file is gone.
+
 ### After 0.252.0 — `coa update` does not take down an entry that answers
 
 A house born before `milpa/framework` 0.60 builds its request in `public/index.php` with Nyholm's creator alone. That
@@ -1383,7 +1407,8 @@ did not know: `coa serve --port 8770` listened on port 1, and `coa routes:list -
 - **`coa update` and `coa repair` refuse a flag they do not have, and a word that names no package.** `coa update
   --dryrun` used to update. Their flags are the ones `--help` lists; `--sign` and `--json` are not among them.
 - **`ui:theme:get`, `ui:theme:reset`, `screen:types`, `screen:readings` and `screen:list` take nothing, and say so.**
-  `coa ui:theme:reset --dry-run --sign` used to delete the theme.
+  `coa ui:theme:reset --dry-run --sign` used to delete the theme. After 0.254.1 the reset
+  takes `--previous`, and only that.
 - **`coa sandbox:undo` and `coa plugins:disable-unsafe` on a house that does not boot** follow the same rule.
 - **`coa standing:suspend` does not**: a stop is never sent back for how it was worded. Whatever is not its grant is
   its reason.

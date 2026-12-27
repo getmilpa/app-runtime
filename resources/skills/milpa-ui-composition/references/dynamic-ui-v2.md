@@ -43,6 +43,8 @@ Define a reusable word in `config/components.json` before declaring screens that
 - Call `screen:declare` with `name`, `type` (primitive or promoted house word), `props`, optional
   `route` (for example `"/catalog"` or `"/"`), and optional `source` (`entity` + `columns` for
   entities declaring public visibility).
+- A house word is the `type` of the screen, or a part of another word. As a child inside `props.children` of a literal
+  tree it is refused, with its `path`, and nothing is stored.
 - Promote the trial (`sandbox:promote`) and verify live HTTP output with `screen:observe` or
   `route:observe`.
 
@@ -59,6 +61,8 @@ Define a reusable word in `config/components.json` before declaring screens that
   - `chrome`: `navStyle` (`sidebar|topbar|minimal`), `reducedMotion` (`true|false`)
 - Unknown keys and raw CSS are refused. Promote the trial returned by `ui:theme:set` so
   `config/theme.json` takes effect on live pages.
+- The theme that was there is kept. `ui:theme:reset` with `previous: true` puts it back, and run again it returns to the
+  newer one. Without `previous` the reset goes to Milpa's defaults. The answer of `ui:theme:set` gives that call in `undo`.
 
 ## 5. Report real framework friction (`proposal:raise`)
 
