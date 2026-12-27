@@ -132,6 +132,10 @@ final readonly class ModelTurn
         // not per step: a value that moved would move the beginning of every request.
         $notOffered = ConsentBridge::namesNotOffered($calls->notOfferedToThisCaller());
         $system .= $notOffered === '' ? '' : "\n\n" . $notOffered;
+        // AND WHAT THIS HOUSE CANNOT DO YET, with what mends it, in one line (greenhouse decisions/0674): a model that
+        // never heard of it could not propose to mend it.
+        $cannotWork = $calls->cannotWorkHere()->sentence();
+        $system .= $cannotWork === '' ? '' : "\n\n" . $cannotWork;
         // AND A CALL TO ONE OF THEM IS KEPT IN THE SESSION'S LOG: the loop answers it by itself and never asks the door,
         // so the door asks the loop to tell it.
         $calls->hearOfWhatIsTurnedAway($orchestrator);

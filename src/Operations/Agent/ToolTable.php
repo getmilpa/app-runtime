@@ -18,6 +18,8 @@ use Milpa\AppRuntime\Agent\AdmissionAwareRegistry;
 use Milpa\AppRuntime\Agent\AgentTable;
 use Milpa\AppRuntime\Agent\ChatProviderDeclaration;
 use Milpa\AppRuntime\Agent\LastingCalls;
+use Milpa\AppRuntime\Readiness\HouseReadiness;
+use Milpa\AppRuntime\Readiness\ReadinessChecks;
 use Milpa\AppRuntime\Support\AppKernel;
 use Milpa\AppRuntime\Support\Operations;
 use Milpa\Command\Effect\Authority;
@@ -197,17 +199,31 @@ final readonly class ToolTable
     }
 
     /**
+     * What of these operations can work in this house now.
+     *
+     * @param list<Operation> $operations
+     */
+    public function readiness(array $operations): HouseReadiness
+    {
+        return ReadinessChecks::in($this->house->container)->of($operations, $this->house->root());
+    }
+
+    /**
      * The registry's own summaries, with only the effect declarations the channel that produced each tool carried.
      *
      * The registry stores an omitted boolean and a declared `false` alike. A projected operation preserves its
      * declaration, so its tool publishes both values; a tool registered another way publishes `true`, which cannot be a
      * default, and names what is missing in `cannotSay` — never a reassuring answer nobody gave.
      *
-     * @param list<Operation> $declarations the exact operations {@see self::assemble()} selected
+     * With a reading of the house, each tool also says whether it can work here now and what it lacks (greenhouse
+     * decisions/0674). A tool whose operation is not known cannot say that either.
+     *
+     * @param list<Operation>     $declarations the exact operations {@see self::assemble()} selected
+     * @param HouseReadiness|null $readiness    by the name of the operation ({@see self::readiness()})
      *
      * @return list<array<string, mixed>>
      */
-    public static function summaries(ToolRegistry $registry, array $declarations): array
+    public static function summaries(ToolRegistry $registry, array $declarations, ?HouseReadiness $readiness = null): array
     {
         /** @var array<string, Operation|null> $byTool */
         $byTool = [];
@@ -235,6 +251,10 @@ final readonly class ToolTable
                 $tool['effects'] = $operation->effects->toArray();
             } else {
                 $cannotSay[] = 'effects';
+            }
+            if ($readiness !== null) {
+                $of = $operation === null ? null : $readiness->of($operation->name);
+                $of === null ? $cannotSay[] = 'availability' : $tool += $of->row();
             }
             $tools[] = $cannotSay === [] ? $tool : [...$tool, 'cannotSay' => $cannotSay];
         }

@@ -1099,7 +1099,8 @@ What leaves it without service is said with `✗` in both, and there are two cau
 the names of their classes. Only what is certain is said, so an entry the house adapted is never one of them. A request to
 the real entry is still the proof that a house serves.
 
-Advice never ends in 1: capabilities installed and unwired, open proposals, or what the house has and does not use.
+Advice never ends in 1: capabilities installed and unwired, open proposals, what the house has and does not use, or a
+command that [cannot work here yet](#what-cannot-work-here-yet).
 
 `--json`, with or without `--ci`, prints one document on one line, and the exit is still the one asked for:
 
@@ -1112,12 +1113,60 @@ Advice never ends in 1: capabilities installed and unwired, open proposals, or w
 | `warnings`, `notes` | the lines a terminal marks with `!` and with `·` |
 | `adoption` | what the house has, and whether it uses it |
 | `rollback_debt` | the promised rollbacks nobody here offers. `null` when they could not be read, which is not «none» |
+| `readiness` | the commands of the house by state, `operativa`, `inoperante` and `desconocida`, with what each one lacks. `null` when they could not be read |
 
 `adoption` has one row, `selective_http_operations`: whether the plugin that serves the operations builds only the ones
 `config/http.php` exposes. Its `status` is `adopted`, `available_not_adopted`, `forced_wildcard` (the house exposes `*`,
 which builds the whole catalogue), `custom` or `unavailable`.
 
 A call that was refused (an unknown flag, a word, an app with no `config/plugins.php`) prints `ok`, `ci_ok` and `error`.
+
+## What cannot work here yet
+
+An operation can be installed, declared and listed, and still have no way to work in this house: `screen:declare` needs
+the live wire, and the wire needs `live.secret`. An operation says what it needs by name, in its `preconditions`. The
+capability that knows registers how to tell, in its `boot()` and before any early return:
+
+```php
+ReadinessChecks::in($container)->register('mail.queue_open', static fn (): ?array => $queue->open()
+    ? null
+    : ['reason' => 'the queue is paused', 'remedy' => 'run `queue:resume`']);
+```
+
+| State | When |
+|---|---|
+| `operativa` | every condition that has a check holds. A condition with no check is one the operation judges on each call, such as an argument or a grant, and does not count here |
+| `inoperante` | at least one is known to be missing |
+| `desconocida` | none is known to be missing, and a check broke: it threw, or answered something that is no answer |
+
+A check looks at this process and this disk, never at a network. It runs each time a catalogue is shown and each time a
+leg of the agent starts. Its reason and its remedy leave on one line, with the secrets of the house redacted and its path
+as `.`; what a broken check threw is not repeated, only its class. A remedy names a key or a step, never a value.
+
+**A list shows everything, and a turn offers what can work.**
+
+| Where | What it says |
+|---|---|
+| `coa list` | marks the command and says once, at the end, what is missing and the remedy. `--json` has `availability` and, when something is missing, `missing` in each row |
+| `tools/list` of `coa mcp` | `_meta["milpa/availability"]` and `_meta["milpa/missing"]`. An inoperative tool also says why at the end of its `description` |
+| `agent:catalogue` | `availability` and `missing` in each tool. A tool nobody declared as an operation has `availability` in its `cannotSay` |
+| `coa doctor` | how many are in each state, and each cause with its commands and its remedy. It never changes the exit |
+| a turn of the agent | an inoperative operation is not among the tools, and one line of the prompt names it with its remedy. One whose state is `desconocida` is offered, and its own door decides |
+
+The state is read once, when the leg starts, and does not move while it runs. A call to an operation that was left out
+runs nothing and is kept in `session.tool_called`, turned away for `precondition`.
+
+The log of a session tells the steps of a capability apart, so that a failure of the house is not read as one of whoever
+worked in it:
+
+| Step | Where it is kept |
+|---|---|
+| installed | `composer.lock` and `config/plugins.php` |
+| operative | `session.readiness_fixed`: the tools by state, what each one lacks, and a digest of the three lists |
+| offered | the `tools` of `session.model_called` |
+| attempted, delivered | `session.tool_called` |
+| seen | nobody records it: without a browser it is not known |
+| achieved | `session.closure_derived` |
 
 ## Optional application services
 
@@ -1334,7 +1383,7 @@ $response = $handler->handle($request);
 
 ## Upgrading
 
-### After 0.254.2 — one compiler for every door of a screen
+### After 0.254.2 — one compiler for every door of a screen, and what cannot work is said
 
 - **A word of the house can be a child of a literal tree.** It was refused by `screen:declare`; now it is compiled where
   it is, with its own `columns`, `rows` or `source` in its `props`. `component:define` names in `usedBy` the screens that
@@ -1350,6 +1399,10 @@ $response = $handler->handle($request);
 - **`Milpa\AppRuntime\Web\ScreenDrafts` takes a `ScreenCompiler`** where it took `$validate` and `$compile`, and
   `DeclaredScreensPageProvider` takes one where it took `ComponentWords`. A house gets both from its container; only code
   that builds them by hand changes: `new ScreenDrafts($store, $directory, new ScreenCompiler(), $build)`.
+- **What cannot work in this house is said, and is not offered in a turn.** With no `live.secret`, `screen:declare`,
+  `screen:observe` and `component:define` are `inoperante`: the agent no longer gets their contracts, and one line of its
+  prompt says what is missing and how to mend it. `coa list`, `coa mcp`, `agent:catalogue` and `coa doctor` go on listing
+  them, with that state. See [What cannot work here yet](#what-cannot-work-here-yet).
 
 ### After 0.254.1 — an answer says what it could not do
 

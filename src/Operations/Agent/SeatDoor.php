@@ -76,6 +76,7 @@ final readonly class SeatDoor
         ?\Closure $rehearses,
     ): ConsentBridge {
         $scope = $this->host->scope();
+        $readiness = (new LegReadiness($this->host, $this->house))->asTheLegStarts();
 
         return new ConsentBridge(
             $registry,
@@ -104,6 +105,7 @@ final readonly class SeatDoor
             // The receipt of a work call carries what the layer that ran it saw of its state — asked of that layer, never
             // read out of a result (greenhouse decisions/0588).
             landed: $registry instanceof TrialAwareRegistry ? $registry->landedWork(...) : null,
+            readiness: $readiness,
         );
     }
 

@@ -60,7 +60,8 @@ final class AgentCatalogueTest extends TestCase
         self::assertArrayNotHasKey('mutating', $tool);
         self::assertArrayNotHasKey('requiresConfirmation', $tool);
         self::assertArrayNotHasKey('effects', $tool);
-        self::assertSame(['mutating', 'requiresConfirmation', 'effects'], $tool['cannotSay']);
+        self::assertArrayNotHasKey('availability', $tool);
+        self::assertSame(['mutating', 'requiresConfirmation', 'effects', 'availability'], $tool['cannotSay']);
     }
 
     /** @return array<string, array<string, mixed>> */

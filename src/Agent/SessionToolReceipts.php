@@ -144,7 +144,7 @@ final class SessionToolReceipts
      * layer, and it is no mutation. The house's secrets are taken out of what is kept, as from any call.
      *
      * @param array<string, mixed> $arguments
-     * @param string               $because   why it was not on the offer: `scope`, `withdrawn` or `unknown`
+     * @param string               $because   why it was not on the offer: `scope`, `withdrawn`, `precondition` or `unknown`
      */
     public function notOffered(string $tool, array $arguments, string $because, string $reason): void
     {

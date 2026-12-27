@@ -114,6 +114,9 @@ final class ScreenOperations implements CommandProvider
      */
     public function operations(): array
     {
+        // Only a host with a live registry has one to mount. The rest of these answer without it (greenhouse decisions/0674).
+        $needs = $this->registry === null ? [] : Unmounted::condition();
+
         return [
             ...($this->registry === null ? [] : [new Operation(
                 name: 'screen:types',
@@ -178,6 +181,7 @@ final class ScreenOperations implements CommandProvider
                     // The inverse was already IN the sentence, wrapped where no machine could use it.
                     rollbackContract: 'screen:forget',
                 ),
+                preconditions: $needs,
             ),
             new Operation(
                 name: 'screen:observe',
@@ -189,6 +193,7 @@ final class ScreenOperations implements CommandProvider
                     'properties' => ['name' => ['type' => 'string', 'description' => 'the declared screen to observe']],
                 ],
                 effects: EffectProfile::readOnly(),
+                preconditions: $needs,
             ),
             new Operation(
                 name: 'screen:list',

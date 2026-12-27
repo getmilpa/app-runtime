@@ -75,6 +75,7 @@ final class ComponentWordOperations implements CommandProvider
                     subject: Subject::Configuration,
                     rollbackContract: 'component:forget',
                 ),
+                preconditions: Unmounted::condition(),
             ),
             new Operation(
                 name: 'component:forget',

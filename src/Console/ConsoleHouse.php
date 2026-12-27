@@ -17,6 +17,8 @@ namespace Milpa\AppRuntime\Console;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\SessionSequenceReceipts;
 use Milpa\AppRuntime\Auth\PresentedToken;
+use Milpa\AppRuntime\Readiness\HouseReadiness;
+use Milpa\AppRuntime\Readiness\ReadinessChecks;
 use Milpa\Auth\AuthContext;
 use Milpa\Command\Operation;
 use Milpa\Console\SequenceReceipts;
@@ -63,6 +65,14 @@ final readonly class ConsoleHouse
     public function operations(): array
     {
         return ($this->operations)();
+    }
+
+    /** What of that can work here now, by the command it is typed as (greenhouse decisions/0674). */
+    public function readiness(): HouseReadiness
+    {
+        $operations = $this->operations();
+
+        return ReadinessChecks::in($this->container())->of($operations, $this->root)->named(CommandName::of(...));
     }
 
     /** Who a token presented in the environment names, or null when none is presented. */

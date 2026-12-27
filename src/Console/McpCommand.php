@@ -15,6 +15,8 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Console;
 
 use Milpa\AppRuntime\Auth\PresentedToken;
+use Milpa\AppRuntime\Readiness\ReadinessChecks;
+use Milpa\AppRuntime\Readiness\ReadinessState;
 use Milpa\AppRuntime\Support\AppKernel;
 use Milpa\AppRuntime\Support\AppOperations;
 use Milpa\AppRuntime\Support\Capabilities;
@@ -204,11 +206,45 @@ final class McpCommand
         }
         $answer = ($method === 'tools/call' ? ($this->door)($request, $byTool) : null)
             ?? $service->handle($request, self::caller((string) ($request['id'] ?? uniqid('mcp-', true)), $identity));
-        if ($this->offered !== null && $method === 'tools/list' && isset($answer['result']['tools'])) {
-            $answer['result']['tools'] = array_values(array_filter($answer['result']['tools'], fn (array $listed): bool => isset($this->offered[$listed['name']])));
+        if ($method === 'tools/list' && isset($answer['result']['tools'])) {
+            $answer['result']['tools'] = $this->listed($answer['result']['tools'], array_values($byTool));
         }
 
         return $answer;
+    }
+
+    /**
+     * The tools a client is listed: the ones chosen, each with whether it can work in this house now (greenhouse
+     * decisions/0674).
+     *
+     * It travels in `_meta`, the place MCP leaves for what it does not define. And because most clients hand their model
+     * the description and nothing else, one that is known not to work says why there too.
+     *
+     * @param list<array<string, mixed>> $tools
+     * @param list<Operation>            $operations
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function listed(array $tools, array $operations): array
+    {
+        $readiness = ReadinessChecks::in($this->house->container())->of($operations, $this->house->root)->named(McpProjector::toolName(...));
+        $listed = [];
+        foreach ($tools as $tool) {
+            $name = (string) $tool['name'];
+            if ($this->offered !== null && !isset($this->offered[$name])) {
+                continue;
+            }
+            $of = $readiness->of($name);
+            if ($of !== null) {
+                $tool['_meta'] = ['milpa/availability' => $of->state->value] + ($of->missing === [] ? [] : ['milpa/missing' => $of->missing]);
+            }
+            if ($of?->state === ReadinessState::Inoperative) {
+                $tool['description'] .= \sprintf(' [%s: %s]', $of->state->value, implode('; ', array_column($of->missing, 'reason')));
+            }
+            $listed[] = $tool;
+        }
+
+        return $listed;
     }
 
     /** A choice of operations nobody can obey: said where a person reads, and no server. */

@@ -75,7 +75,7 @@ final readonly class CatalogueView
             ];
         }
 
-        $tools = ToolTable::summaries($registry, $declarations);
+        $tools = ToolTable::summaries($registry, $declarations, $this->table->readiness($declarations));
         usort($tools, static fn (array $a, array $b): int => strcmp((string) $a['name'], (string) $b['name']));
 
         return ['ok' => true, ...$shown, 'total' => \count($tools), 'tools' => $tools, ...$more];
