@@ -7,7 +7,7 @@ namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\Agent\EffectObservation;
 use Milpa\AppRuntime\Agent\{AcceptanceEvidence, AcceptanceEvidenceJoin, TrialWorkspace, FileEffectObserver};
-use Milpa\AppRuntime\Web\{ScreenBuild, ScreenDrafts, ScreenStore};
+use Milpa\AppRuntime\Web\{ComponentWords, ScreenBuild, ScreenCompiler, ScreenDrafts, ScreenStore};
 use Milpa\EventStore\Event;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -52,8 +52,7 @@ final class AcceptanceEvidenceTest extends TestCase
                 'artifacts' => [], 'evidence' => FileEffectObserver::testEvidence('test', $this->scope, FileEffectObserver::trialSnapshot($test), $out)]]];
         $this->call('test', $this->scope, ['workspace' => $this->trial, 'ran_in_trial' => true, 'applied' => false, 'changed' => [], 'output' => $out]);
         $this->rows[4]['payload']['effectObservationSeq'] = 4;
-        $this->drafts = new ScreenDrafts(new ScreenStore($this->root . '/var/screens.json'), $this->root . '/var/screen-drafts', static function (): void {
-        }, (new ScreenBuild($this->root))->fingerprint(...));
+        $this->drafts = new ScreenDrafts(new ScreenStore($this->root . '/var/screens.json'), $this->root . '/var/screen-drafts', new ScreenCompiler(), (new ScreenBuild($this->root))->fingerprint(...));
         $draft = $this->drafts->draft('focus', 'focus-counter', ['goal' => 6]);
         $this->call('screen_draft', ['name' => 'focus', 'type' => 'focus-counter', 'props' => ['goal' => 6]], ['ok' => true, 'result' => $draft]);
         $this->call('screen_review', ['revision' => $draft['id']], ['ok' => true, 'result' => $this->drafts->review($draft['id'])]);
@@ -261,13 +260,13 @@ final class AcceptanceEvidenceTest extends TestCase
     #[DataProvider('whatAWordIsAskedFor')]
     public function testAScreenDraftedWithAWordIsEvidenceOfWhatWasAskedFor(array $asked, string $state): void
     {
+        file_put_contents($this->root . '/var/words.json', json_encode(['pill' => ['name' => 'pill', 'summary' => 'A short state.', 'inputs' => ['label' => ['type' => 'string']],
+            'composition' => ['type' => 'badge', 'props' => ['label' => '$label']], 'version' => 3]]));
         $this->drafts = new ScreenDrafts(
             new ScreenStore($this->root . '/var/screens.json'),
             $this->root . '/var/screen-drafts',
-            static function (): void {
-            },
+            new ScreenCompiler(words: new ComponentWords($this->root . '/var/words.json', $this->root . '/var/words.lock')),
             (new ScreenBuild($this->root))->fingerprint(...),
-            static fn (string $name, string $type, array $props): array => ['type' => 'badge', 'props' => $props, 'word' => ['name' => $type, 'version' => 3, 'inputs' => $props]],
         );
         $draft = $this->drafts->draft('state', 'pill', ['label' => 'Ready']);
         $this->call('screen_draft', ['name' => 'state', 'type' => 'pill', 'props' => ['label' => 'Ready']], ['ok' => true, 'result' => $draft]);

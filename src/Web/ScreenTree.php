@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Web;
 
+use Milpa\Live\Expressions\BoundedPredicate;
+
 /** The tree grammar shared by declaration and rendering; no malformed child is silently discarded. */
 final class ScreenTree
 {
@@ -22,24 +24,16 @@ final class ScreenTree
     /**
      * Validate every node before the store receives a write. An empty type list leaves type lookup to the host.
      *
-     * A word of the house is compiled where a screen is declared as one, and where another word composes it. In any other
-     * place nothing compiles it, and the page of that screen would answer 422 (greenhouse decisions/0675).
-     *
      * @param array<string, mixed> $props
      * @param list<string>         $types
-     * @param list<string>         $words the types that are words of the house, refused below the root
      */
-    public static function validate(string $type, array $props, array $types, string $path = '', array $words = []): void
+    public static function validate(string $type, array $props, array $types, string $path = ''): void
     {
-        if ($path !== '' && \in_array($type, $words, true)) {
-            throw new InvalidScreenTree($path . 'type', "«{$type}» is a word of this house, and today a word is the root of a screen: "
-                . "declare the screen with type «{$type}», or compose it inside another word with component:define");
-        }
         if ($types !== [] && ! \in_array($type, $types, true)) {
             throw new InvalidScreenTree($path . 'type', 'unknown component type: ' . $type);
         }
         foreach (self::children($type, $props, $path) as $index => $child) {
-            self::validate($child['type'], $child['props'] ?? [], $types, $path . 'props.children.' . $index . '.', $words);
+            self::validate($child['type'], $child['props'] ?? [], $types, $path . 'props.children.' . $index . '.');
         }
     }
 
@@ -48,7 +42,7 @@ final class ScreenTree
      *
      * @param array<string, mixed> $props
      *
-     * @return list<array{type: string, props?: array<string, mixed>, visibleWhen?: array<string, mixed>}>
+     * @return list<array{type: string, props?: array<string, mixed>, visibleWhen?: mixed, word?: mixed}>
      */
     public static function children(string $type, array $props, string $path = ''): array
     {
@@ -76,5 +70,42 @@ final class ScreenTree
         }
 
         return $children;
+    }
+
+    /**
+     * Whether a part could be seen by some reader, whatever scopes they hold, with this data. It errs on the side of yes:
+     * scopes that no reader would hold together are not told apart (greenhouse decisions/0675).
+     *
+     * @param array<array-key, mixed> $visibleWhen
+     * @param array<string, mixed>    $data
+     */
+    public static function someReaderSees(array $visibleWhen, array $data): bool
+    {
+        BoundedPredicate::validate($visibleWhen);
+
+        return self::couldBe(true, $visibleWhen, $data);
+    }
+
+    /**
+     * @param array<array-key, mixed> $predicate a valid one
+     * @param array<string, mixed>    $data
+     */
+    private static function couldBe(bool $answer, array $predicate, array $data): bool
+    {
+        $operator = (string) array_key_first($predicate);
+        $argument = $predicate[$operator];
+        if ($operator === 'hasScope') {
+            return true;
+        }
+        if ($operator === 'not') {
+            return self::couldBe(!$answer, array_is_list($argument) ? $argument[0] : $argument, $data);
+        }
+        if ($operator !== 'and' && $operator !== 'or') {
+            return BoundedPredicate::evaluate($predicate, $data) === $answer;
+        }
+        $could = array_map(static fn (array $one): bool => self::couldBe($answer, $one, $data), $argument);
+
+        // «and» is true when all are, and false when one is; «or» is the other way around.
+        return ($operator === 'and') === $answer ? !\in_array(false, $could, true) : \in_array(true, $could, true);
     }
 }

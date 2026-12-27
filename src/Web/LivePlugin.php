@@ -298,7 +298,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
             ScreenStore::fromConfig($live, $this->root()),
             // Resolved per request, not at boot: the plugin that owns a bound entity may boot after this one.
             fn (string $id): ?object => $this->container->has($id) ? $this->serviceObject($id) : null,
-            ComponentWords::forRoot($this->root()),
+            new ScreenCompiler(static fn (): ScreenComponents => $screens, $words, $this->readings(...)),
         );
         // The runtime always serves the screens the agent declared at runtime (decisions/0158). When the app
         // owns no provider, that IS the provider (registered, so `screen:declare`'d screens are served with
@@ -553,7 +553,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
                 ComponentWords::forRoot($this->root()),
                 // The readings the house lends (decisions/0484), resolved when asked: a plugin registers
                 // its readings in boot(), possibly after this one.
-                fn (): ?HouseReadings => $this->container->has(HouseReadings::class) && ($readings = $this->container->get(HouseReadings::class)) instanceof HouseReadings ? $readings : null,
+                $this->readings(...),
                 $this->servedRoutes(...),
                 $this->publicRowsOf(...),
                 $this->statusOfScreenInTheHouse(...),
@@ -613,6 +613,14 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /** The readings this house lends, or null while no plugin has lent any (greenhouse decisions/0484). */
+    private function readings(): ?HouseReadings
+    {
+        $readings = $this->container->has(HouseReadings::class) ? $this->container->get(HouseReadings::class) : null;
+
+        return $readings instanceof HouseReadings ? $readings : null;
     }
 
     private function themeStore(): ThemeStore

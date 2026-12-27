@@ -42,6 +42,8 @@ final class ScreenOperations implements CommandProvider
     /** A command that takes nothing says so: left undeclared, a flag it does not have was dropped in silence. */
     private const NO_INPUT = ['type' => 'object', 'properties' => [], 'required' => [], 'additionalProperties' => false];
 
+    private readonly ScreenCompiler $compiler;
+
     /**
      * @param list<string> $types the component types a screen may be declared as (data-table, state-machine,
      *                            …); an unknown type is refused so a screen never registers against a class
@@ -70,7 +72,7 @@ final class ScreenOperations implements CommandProvider
          */
         private readonly ?\Closure $serve = null,
         /** The words this house added to its visual language (decisions/0465); null: no words. */
-        private readonly ?ComponentWords $words = null,
+        ?ComponentWords $words = null,
         /**
          * The readings this house lends to its screens (greenhouse decisions/0484), resolved when asked —
          * the plugin that registers one may boot after this runtime. Null: the house lends none.
@@ -102,6 +104,7 @@ final class ScreenOperations implements CommandProvider
          */
         private readonly ?\Closure $observe = null,
     ) {
+        $this->compiler = new ScreenCompiler($registry, $words, $readings, types: $types);
     }
 
     /**
@@ -135,7 +138,7 @@ final class ScreenOperations implements CommandProvider
             )]),
             new Operation(
                 name: 'screen:declare',
-                description: 'Declare a live screen by name and component type (default data-table) with its props. It is served at /live/page?component=<name> with no code deploy, and also at the literal GET route it names (route: /<path>) — the way to serve a page a visitor reads without writing its HTML. A data-table may pass columns/rows at the top level. A type whose contract has rows (data-table, content) may bind to a public entity with source instead of rows. Any type passes its props under "props".',
+                description: 'Declare a live screen by name and component type (default data-table) with its props. It is served at /live/page?component=<name> with no code deploy, and also at the literal GET route it names (route: /<path>) — the way to serve a page a visitor reads without writing its HTML. A data-table may pass columns/rows at the top level. A type whose contract has rows (data-table, content) may bind to a public entity with source instead of rows. Any type passes its props under "props". A container composes parts in props.children: [{type, props}], and a part may be a word of the house, with its inputs — and its own columns, rows or source — as props.',
                 handler: fn (array $input): array => $this->declare($input),
                 inputSchema: [
                     'type' => 'object',
@@ -316,9 +319,8 @@ final class ScreenOperations implements CommandProvider
     }
 
     /**
-     * Refuse an unknown component type before it reaches the store, so a screen never registers against a
-     * class that does not exist (the safety net at registration would just 404 it silently). An empty type
-     * list means «any» — validation is deferred to registration.
+     * Compile what the caller wrote ({@see ScreenCompiler}, the one every door of a screen asks) and store it where it asks
+     * to be mounted. What cannot be compiled is refused here by its path, and the store is not written.
      *
      * @param array<string, mixed> $input
      *
@@ -333,196 +335,24 @@ final class ScreenOperations implements CommandProvider
             return ['ok' => false, 'error' => 'live screen registry is not mounted'
                 . ($because !== null ? ': ' . $because : '')];
         }
-        $types = $registry?->types() ?? $this->types;
         $type = trim((string) ($input['type'] ?? ScreenStore::DEFAULT_TYPE)) ?: ScreenStore::DEFAULT_TYPE;
-        if (($registry !== null || $types !== []) && ! \in_array($type, $types, true)) {
-            return ['ok' => false, 'error' => 'unknown component type', 'type' => $type, 'known' => $types];
-        }
-
-        if ($registry?->conflicts(trim((string) ($input['name'] ?? '')), $type)) {
-            return ['ok' => false, 'error' => 'screen name conflicts with a registered component', 'path' => 'name'];
-        }
-        $props = $input['props'] ?? [];
-        if (! \is_array($props) || ($props !== [] && array_is_list($props))) {
-            return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'props', 'reason' => 'props must be an object'];
-        }
-
-        // A WORD OF THIS HOUSE (greenhouse decisions/0465) is compiled here to the tree it stands for,
-        // and from this line on the screen is that tree — validated, stored and served by the path every
-        // screen takes. The screen remembers which word and which version produced it.
-        $word = $this->words?->word($type);
-        if ($word !== null && ! \in_array($type, $registry?->primitives() ?? [], true)) {
-            $useSource = \array_key_exists('source', $input) ? $input['source'] : null;
-            try {
-                // A word bound to a reading is compiled below, with stand-ins for what the reading fills.
-                $compiled = ReadingSource::is($useSource) ? null : $this->words->compile($type, $props);
-            } catch (InvalidScreenTree $error) {
-                return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()];
-            }
-            // A WORD BINDS WHERE ITS ROOT CAN (greenhouse evidence/1002). A word that composes a
-            // readable list without fixing its data is bound when it is USED, by the same rule as any
-            // type: the contract it compiles to must declare `rows` — checked below. One that already
-            // carries its own source is not bound twice.
-            if ($compiled !== null && $useSource !== null && \array_key_exists('source', $compiled['props'])) {
-                return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'source', 'reason' => "«{$type}» already binds its own source"];
-            }
-            // A READING FILLS A WORD'S INPUTS (greenhouse decisions/0484): the word is compiled NOW with a stand-in
-            // of each filled input's type — so the tree it stands for is validated here like any other — and
-            // again on every request with what the reading read. Nothing is read to declare it.
-            if (ReadingSource::is($useSource)) {
-                $wordName = $type;
-                try {
-                    $binding = ReadingSource::validate($useSource, $this->houseReadings());
-                } catch (InvalidScreenTree $error) {
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()];
-                }
-                $inputs = $this->words->word($wordName)['inputs'] ?? [];
-                $given = $props;
-                foreach ($this->houseReadings()?->get($binding['reading'])?->fills() ?? [] as $fill) {
-                    if (! \array_key_exists($fill, $inputs)) {
-                        return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'source.reading', 'reason' => "«{$binding['reading']}» fills «{$fill}», which «{$wordName}» has no input for; its inputs are: " . implode(', ', array_keys($inputs))];
-                    }
-                    if (\array_key_exists($fill, $props)) {
-                        return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'props.' . $fill, 'reason' => "«{$fill}» is read from «{$binding['reading']}»; declare either the value or its source"];
-                    }
-                    $given[$fill] = self::standIn((string) ($inputs[$fill]['type'] ?? 'string'));
-                }
-                try {
-                    $compiled = $this->words->compile($wordName, $given);
-                } catch (InvalidScreenTree $error) {
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()];
-                }
-                $binding['word'] = ['name' => $wordName, 'version' => $compiled['word']['version'], 'inputs' => $props];
-                $boundByReading = $binding;
-            }
-            // A WORD SAYS WHAT A SCREEN LOOKS LIKE; THE REST IS THE SCREEN'S. Where it is mounted and the data it
-            // is given stay what the caller declared: dropped here, `ok: true` answered for a route that was a 404.
-            $said = array_filter(
-                array_intersect_key($input, array_flip(['route', 'columns', 'rows', 'source'])),
-                static fn (mixed $value): bool => $value !== null,
-            );
-            foreach (['columns', 'rows'] as $given) {
-                if (\array_key_exists($given, $said) && \array_key_exists($given, $compiled['props'])) {
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $given, 'reason' => "«{$type}» already gives its own {$given}"];
-                }
-            }
-            $type = $compiled['type'];
-            $props = $compiled['props'];
-            $input = ['name' => $input['name'] ?? '', 'type' => $type, 'props' => $props, 'word' => $compiled['word'],
-                ...$said, ...(isset($boundByReading) ? ['source' => $boundByReading] : [])];
-        }
-
+        // Where a screen is mounted and the data it is given are the screen's, whatever its type. A key said as null is
+        // a key not said.
+        $data = array_filter(array_intersect_key($input, array_flip(ScreenCompilation::DATA)), static fn (mixed $value): bool => $value !== null);
         try {
-            ScreenTree::validate($type, $props, $types, words: array_values(array_diff(
-                array_keys($this->words?->all() ?? []),
-                $registry?->primitives() ?? $this->types,
-            )));
+            $compiled = $this->compiler->compile(trim((string) ($input['name'] ?? '')), $type, $input['props'] ?? [], $data);
         } catch (InvalidScreenTree $error) {
-            return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()];
-        }
+            $types = $registry?->types() ?? $this->types;
 
-        // A BOUND screen (greenhouse decisions/0462) is refused here, by name, rather than stored and
-        // answered 422 later: the rows come from the source and not from the caller, and the entity must
-        // already declare what of it is public.
-        //
-        // 🚨 A BINDING IS AN OBJECT. `autocomplete` already names its data source with a string
-        // `props.source`, and reading every `source` as a binding refused every autocomplete declaration
-        // from 0.180.0 on (greenhouse decisions/0464). A string stays the component's own prop.
-        $source = \array_key_exists('source', $input) ? $input['source'] : ($props['source'] ?? null);
-        if (isset($boundByReading)) {
-            // Bound above, through its word.
-        } elseif (ReadingSource::is($source)) {
-            // A READING THE HOUSE LENDS (greenhouse decisions/0484) fills what it declares, by the rule every
-            // binding follows: the type's contract declares each prop it fills, and the caller writes none.
-            try {
-                $binding = ReadingSource::validate($source, $this->houseReadings());
-            } catch (InvalidScreenTree $error) {
-                return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()];
-            }
-            $schema = $this->propsSchemaOf($registry, $type);
-            foreach ($this->houseReadings()?->get($binding['reading'])?->fills() ?? [] as $fill) {
-                if (! \array_key_exists($fill, $schema)) {
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'source.reading', 'reason' => "«{$binding['reading']}» fills «{$fill}», which «{$type}» does not declare"];
-                }
-                if (\array_key_exists($fill, $input) || \array_key_exists($fill, $props)) {
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $fill, 'reason' => "«{$fill}» is read from «{$binding['reading']}»; declare either the value or its source"];
-                }
-            }
-            $input['source'] = $binding;
-            unset($input['props']['source']);
-            $boundByReading = $binding;
-        } elseif (\is_array($source) || (\array_key_exists('source', $input) && $source !== null)) {
-            // WHO MAY BIND IS THE CONTRACT'S, NOT THE NAME'S (decisions/0464): a type binds when its contract
-            // declares the `rows` prop a binding fills. Without a registry the contract cannot be read, and
-            // only the default table is assumed.
-            $schema = $this->propsSchemaOf($registry, $type);
-            // A COUNT fills the contract's `value` (greenhouse decisions/0478), by the same rule: the type
-            // declares the prop the binding fills, and the caller does not write it too.
-            if (\is_array($source) && \array_key_exists('count', $source)) {
-                if (! \array_key_exists('value', $schema)) {
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'source', 'reason' => "«{$type}» declares no value prop, so it cannot show a count"];
-                }
-                if (\array_key_exists('value', $input) || \array_key_exists('value', $props)) {
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'value', 'reason' => 'a counted screen reads its value from its source; declare either value or a count source'];
-                }
-                try {
-                    $input['source'] = PublicSource::validate($source);
-                } catch (InvalidScreenTree $error) {
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()];
-                }
-                unset($input['props']['source']);
-            } else {
-                if (! \array_key_exists('rows', $schema)) {
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'source', 'reason' => "«{$type}» declares no rows prop, so it cannot bind to an entity"];
-                }
-                if (\array_key_exists('rows', $input) || \array_key_exists('rows', $props)) {
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'rows', 'reason' => 'a bound screen reads its rows from its source; declare either rows or source'];
-                }
-                try {
-                    $binding = PublicSource::validate($source);
-                } catch (InvalidScreenTree $error) {
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()];
-                }
-                // A contract that shows columns shows the ones the binding reads, unless the caller labelled them.
-                if (isset($binding['columns']) && \array_key_exists('columns', $schema) && ! \array_key_exists('columns', $input) && ! \array_key_exists('columns', $props)) {
-                    $input['columns'] = array_map(
-                        static fn (string $key): array => ['key' => $key, 'label' => ucfirst(str_replace('_', ' ', $key))],
-                        $binding['columns'],
-                    );
-                }
-                $input['source'] = $binding;
-                unset($input['props']['source']);
-            }
+            return match (true) {
+                $error->path === 'name' => ['ok' => false, 'error' => $error->getMessage(), 'path' => 'name'],
+                $error->path === 'type' && !\in_array($type, $types, true) => ['ok' => false, 'error' => 'unknown component type', 'type' => $type, 'known' => $types],
+                default => ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()],
+            };
         }
-
-        // THE CONTRACT HOLDS AT DECLARATION (greenhouse decisions/0479). Measured: 11 of 94 declarations were
-        // accepted with a prop the component does not have (dropped in silence) or without one it requires
-        // (a card that says «2» without saying of what). A missing required prop is refused. An undeclared one
-        // is accepted and NAMED: contracts are not complete — autocomplete's renderer read `staticItems`, which
-        // its contract does not declare — so refusing it would break what works. What the house fills — the
-        // name, a binding's rows or value, the table's top-level columns/rows — is not asked of the caller,
-        // and children/source are structure, not props.
-        $ignored = [];
-        if ($registry !== null) {
-            $filled = array_values(array_filter(['columns', 'rows'], static fn (string $k): bool => \array_key_exists($k, $input)));
-            if (isset($boundByReading)) {
-                // A word's stand-ins already fill its tree; a primitive's filled props are the reading's.
-                if (! isset($boundByReading['word'])) {
-                    array_push($filled, ...($this->houseReadings()?->get($boundByReading['reading'])?->fills() ?? []));
-                }
-            } elseif (\is_array($input['source'] ?? null)) {
-                $filled[] = ($input['source']['count'] ?? null) === true ? 'value' : 'rows';
-            }
-            $schemas = [];
-            foreach ($registry->primitives() as $primitive) {
-                $schemas[$primitive] = $this->propsSchemaOf($registry, $primitive);
-            }
-            try {
-                $ignored = ContractJudge::judge(['type' => $type, 'props' => \is_array($input['props'] ?? null) ? $input['props'] : []], $schemas, $filled);
-            } catch (InvalidScreenTree $error) {
-                return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()];
-            }
-        }
+        $definition = $compiled['definition'];
+        $source = \is_array($definition['props']['source'] ?? null) ? $definition['props']['source'] : [];
+        $ignored = $compiled['ignored'];
 
         // A SCREEN IS MOUNTED WHERE NOTHING ELSE ANSWERS (greenhouse decisions/0567 §3). The store keeps one route
         // for one screen; what the rest of the house serves is asked of its route table, and the refusal names
@@ -548,11 +378,11 @@ final class ScreenOperations implements CommandProvider
             }
         }
 
-        $result = $this->store->declare($input);
+        $result = $this->store->declare(['name' => $input['name'] ?? '', 'route' => $input['route'] ?? null] + $definition);
         if ($ignored !== [] && ($result['ok'] ?? false) === true) {
             $result['ignoredProps'] = array_map(static fn (string $at): string => (string) preg_replace('/^props\./', '', $at), $ignored);
             $result['note'] = 'not declared by their component, so ignored unless its renderer reads them: ' . implode(', ', $ignored)
-                . '; «' . $type . '» declares: ' . implode(', ', array_keys($this->propsSchemaOf($registry, $type)));
+                . '; «' . $definition['type'] . '» declares: ' . implode(', ', $compiled['declares']);
         }
 
         // THE OPERATION DECLARES WHAT IT DEMONSTRATED (greenhouse decisions/0187). A served screen is
@@ -582,10 +412,10 @@ final class ScreenOperations implements CommandProvider
                 // A LENT READING SAYS ITS AUDIENCE (greenhouse decisions/0484 §4). The check is anonymous on purpose,
                 // so a screen bound to a members-only reading answers it 401 — which is the reading working, not
                 // the page breaking. Say so, instead of sending the reader to find out why.
-                $audience = isset($boundByReading) ? $this->houseReadings()?->get($boundByReading['reading'])?->audience()->describe() : null;
+                $audience = ReadingSource::is($source) ? $this->houseReadings()?->get($source['reading'])?->audience()->describe() : null;
                 if (\in_array($status, [401, 403], true) && $audience !== null && $audience !== 'public') {
                     $result['audience'] = $audience;
-                    $result['note'] = "declared; its reading «{$boundByReading['reading']}» is shown only to {$audience}, so the anonymous check "
+                    $result['note'] = "declared; its reading «{$source['reading']}» is shown only to {$audience}, so the anonymous check "
                         . "answered HTTP {$status} and no served evidence was recorded — open {$result['servedAt']} signed in";
                 }
 
@@ -595,7 +425,7 @@ final class ScreenOperations implements CommandProvider
             // AN EMPTY PAGE SAYS IT IS EMPTY, AND WHERE ROWS COME FROM (greenhouse decisions/0574 §8). Measured
             // (evidence/1107): a resident got `ok` and `served` for a page that read «Nothing to read yet», and
             // spent 21 model calls looking for a way to leave rows the house did not have.
-            $bound = \is_array($input['source'] ?? null) && isset($input['source']['entity']) ? $input['source'] : null;
+            $bound = isset($source['entity']) ? $source : null;
             $public = $bound !== null && $this->publicRows !== null ? ($this->publicRows)($bound) : null;
             if ($public !== null) {
                 $result['rows'] = ['public' => $public];
@@ -621,35 +451,6 @@ final class ScreenOperations implements CommandProvider
     private function houseReadings(): ?HouseReadings
     {
         return $this->readings === null ? null : ($this->readings)();
-    }
-
-    /**
-     * A value of a word input's type that stands in for what a reading fills, so the word compiles at
-     * declaration without reading anything (greenhouse decisions/0484).
-     */
-    private static function standIn(string $type): mixed
-    {
-        return match ($type) {
-            'integer' => 0,
-            'number' => 0,
-            'boolean' => false,
-            default => '',
-        };
-    }
-
-    /**
-     * The props a type's contract declares, read from the live registry — or, with no registry, the
-     * default table's `rows`/`columns`, the one shape a standalone caller can rely on.
-     *
-     * @return array<string, mixed>
-     */
-    private function propsSchemaOf(?ScreenComponents $registry, string $type): array
-    {
-        if ($registry === null) {
-            return $type === ScreenStore::DEFAULT_TYPE ? ['rows' => [], 'columns' => []] : [];
-        }
-
-        return $registry->has($type) ? $registry->get($type)::contract()->propsSchema : [];
     }
 
     /**

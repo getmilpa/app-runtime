@@ -39,8 +39,8 @@ final class DeclaredScreensPageProvider implements LivePageProvider
          * @var \Closure(string): ?object|null
          */
         private readonly ?\Closure $service = null,
-        /** The house's words — what a reading bound to a word's inputs is compiled through (decisions/0484). */
-        private readonly ?ComponentWords $words = null,
+        /** Compiles for each reader the words a screen was declared with (greenhouse decisions/0675). */
+        private readonly ScreenCompiler $compiler = new ScreenCompiler(),
     ) {
     }
 
@@ -51,13 +51,19 @@ final class DeclaredScreensPageProvider implements LivePageProvider
      */
     public function propsFor(string $component, ServerRequestInterface $request): ?array
     {
-        $screen = $this->store->screen($component);
-        if ($screen === null) {
+        $principal = LivePrincipal::fromRequest($request);
+        $definition = $this->definitionFor(
+            $component,
+            $principal !== null ? array_values($principal->scopes) : [],
+            // THE HOUSE'S READING IS JUDGED BY WHO ASKS (greenhouse decisions/0484): a denied request raises ReadingDenied
+            // before anything is read, and carries no value.
+            fn (array $binding): array => ReadingSource::fill($binding, $this->readings(), $principal),
+        );
+        if ($definition === null) {
             return null;
         }
 
-        $props = $this->recompileWordProps($component, $screen['props'], $request);
-        $props = $this->resolveProps($props, $request);
+        $props = $this->resolveProps($definition['props'], $request);
         if (\is_array($props['children'] ?? null) && array_is_list($props['children'])) {
             $props['children'] = $this->resolveChildren($props['children'], $request);
         }
@@ -66,53 +72,26 @@ final class DeclaredScreensPageProvider implements LivePageProvider
     }
 
     /**
-     * Recompiles a screen declared from an ordinary house word against the current request principal's
-     * scopes so child `visibleWhen: {"hasScope": ...}` predicates are evaluated per request rather than
-     * dropped at declare time.
+     * The definition of a declared screen for a reader who holds these scopes, or null when nobody declared it. With no
+     * `$read` nothing is read, and a stand-in takes the place of what a reading would fill.
      *
-     * @param array<string, mixed> $props
+     * @param list<string>                                                   $scopes
+     * @param (\Closure(array<array-key, mixed>): array<string, mixed>)|null $read
      *
-     * @return array<string, mixed>
+     * @return array{type: string, props: array<string, mixed>, word?: array{name: string, version: int, inputs?: array<string, mixed>}}|null
      */
-    private function recompileWordProps(string $component, array $props, ServerRequestInterface $request): array
+    public function definitionFor(string $component, array $scopes, ?\Closure $read = null): ?array
     {
-        if ($this->words === null || ReadingSource::is($props['source'] ?? null)) {
-            return $props;
-        }
-        $word = $this->store->wordBinding($component);
-        if ($word === null || !\is_array($word['inputs'] ?? null)) {
-            return $props;
-        }
+        $definition = $this->store->definition($component);
 
-        $current = $this->words->word($word['name']);
-        if ($current === null || (int) $current['version'] !== $word['version']) {
-            throw new InvalidScreenTree('type', "the word «{$word['name']}» this screen was declared with has changed or is gone; declare the screen again");
-        }
-
-        $principal = LivePrincipal::fromRequest($request);
-        $scopes = $principal !== null ? array_values($principal->scopes) : [];
-        $compiled = $this->words->compile($word['name'], $word['inputs'], $scopes);
-
-        return self::mergeOuterScreenProps($compiled['props'], $props);
+        return $definition === null ? null : $this->compiler->forReader($definition, $scopes, $read);
     }
 
-    /**
-     * What the word gives now, and what the screen was declared with besides it: its name and its data.
-     *
-     * @param array<string, mixed> $recompiled
-     * @param array<string, mixed> $stored
-     *
-     * @return array<string, mixed>
-     */
-    private static function mergeOuterScreenProps(array $recompiled, array $stored): array
+    private function readings(): ?HouseReadings
     {
-        foreach (['source', 'columns', 'rows', 'name'] as $preserved) {
-            if (\array_key_exists($preserved, $stored) && !\array_key_exists($preserved, $recompiled)) {
-                $recompiled[$preserved] = $stored[$preserved];
-            }
-        }
+        $readings = $this->service === null ? null : ($this->service)(HouseReadings::class);
 
-        return $recompiled;
+        return $readings instanceof HouseReadings ? $readings : null;
     }
 
     /**
@@ -137,36 +116,9 @@ final class DeclaredScreensPageProvider implements LivePageProvider
         $source = $props['source'];
         unset($props['source']);
         $service = $this->service ?? static fn (string $id): ?object => null;
-        // A READING THE HOUSE LENDS (greenhouse decisions/0484): its audience is judged against this request's
-        // principal BEFORE anything is read — a denied request raises ReadingDenied and carries no value.
+        // A reading that fills a component; the one that fills a word was read when the word was compiled.
         if (ReadingSource::is($source)) {
-            $word = \is_array($source['word'] ?? null) ? $source['word'] : null;
-            unset($source['word']);
-            $readings = $service(HouseReadings::class);
-            $principal = LivePrincipal::fromRequest($request);
-            $values = ReadingSource::fill(
-                $source,
-                $readings instanceof HouseReadings ? $readings : null,
-                $principal,
-            );
-            if ($word === null) {
-                return [...$props, ...$values];
-            }
-
-            // Bound through a WORD: the word is compiled again with what was read, and it must still be the
-            // word this screen was declared with — a word re-taught since is refused, never half-applied.
-            $name = (string) ($word['name'] ?? '');
-            $current = $this->words?->word($name);
-            if ($current === null || (int) $current['version'] !== (int) ($word['version'] ?? 0)) {
-                throw new InvalidScreenTree('type', "the word «{$name}» this screen was declared with has changed or is gone; declare the screen again");
-            }
-            $compiled = $this->words->compile(
-                $name,
-                [...(\is_array($word['inputs'] ?? null) ? $word['inputs'] : []), ...$values],
-                $principal !== null ? array_values($principal->scopes) : [],
-            );
-
-            return [...$props, ...$compiled['props']];
+            return [...$props, ...ReadingSource::fill($source, $this->readings(), LivePrincipal::fromRequest($request))];
         }
         // A COUNT fills the value (greenhouse decisions/0478): how many public rows there are, read now.
         if (($source['count'] ?? null) === true) {

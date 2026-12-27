@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Web;
 
-use Milpa\AppRuntime\Web\{ScreenDrafts,ScreenStore,ScreenBuild,ScreenDraftOperations,ScreenPreviewRegistry,PreviewEnvironment,ScreenDraftFeature,ScreenComponents,ScreenReviewRenderer};
+use Milpa\AppRuntime\Web\{ScreenCompiler,ScreenDrafts,ScreenStore,ScreenBuild,ScreenDraftOperations,ScreenPreviewRegistry,PreviewEnvironment,ScreenDraftFeature,ScreenComponents,ScreenReviewRenderer};
 use Milpa\AppRuntime\Web\Controllers\{ScreenReviewController,ScreenPreviewController};
 use Milpa\Auth\{Actor,ActorType,AuthContext};
 use Milpa\Auth\Http\AuthenticateMiddleware;
@@ -33,8 +33,7 @@ final class ScreenDraftsTest extends TestCase
         $this->root = sys_get_temp_dir() . '/milpa-drafts-' . bin2hex(random_bytes(6));
         mkdir($this->root);
         $this->active = new ScreenStore($this->root . '/screens.json');
-        $this->drafts = new ScreenDrafts($this->active, $this->root . '/drafts', static function (): void {
-        }, fn () => $this->build);
+        $this->drafts = new ScreenDrafts($this->active, $this->root . '/drafts', new ScreenCompiler(), fn () => $this->build);
     }
     protected function tearDown(): void
     {
@@ -91,11 +90,10 @@ final class ScreenDraftsTest extends TestCase
     {
         $this->active->declare(['name' => 'tasks', 'type' => 'data-table', 'props' => ['rows' => []]]);
         $before = $this->active->screen('tasks');
-        $drafts = new ScreenDrafts($this->active, $this->root . '/drafts', static function (string $name, string $type): void {
-            if ($type !== 'draft-counter') {
-                throw new \DomainException('preview_not_configured');
-            }
-        }, fn () => $this->build);
+        $previews = new ScreenPreviewRegistry();
+        $previews->register('draft-counter', $this->factory(...));
+        $drafts = new ScreenDrafts($this->active, $this->root . '/drafts', new ScreenCompiler(previews: $previews), fn () => $this->build);
+        $this->refuses('preview_not_configured', fn () => $drafts->draft('tasks', 'data-table', []));
         $d = $drafts->draft('tasks', 'draft-counter', []);
         $drafts->promote($d['id']);
         $drafts->rollback($d['id']);
