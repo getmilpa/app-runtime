@@ -33,6 +33,12 @@ use Milpa\DevTools\Doctor\DoctorReport;
  * It only RENDERS: the diagnosis is produced by {@see AppDoctor} as a value, so that one computation serves a terminal,
  * a TUI and an agent and none of them parses what another one printed. It is no operation because an operation runs with
  * the kernel up, and the tool that explains why a house does not boot cannot need it to boot.
+ *
+ * TWO QUESTIONS, TWO EXITS. Alone it answers whether the house boots, and `coa update` reads that exit. With `--ci` it
+ * also answers whether the house serves ({@see HttpTemplates::serviceIssues()}): a house can boot and answer 404 on every
+ * route. Advice fails neither. With `--json` both answers are in one document, and the exit is still the one asked for.
+ *
+ * @phpstan-import-type ServiceIssue from HttpTemplates
  */
 final readonly class HouseDoctor
 {
@@ -46,40 +52,184 @@ final readonly class HouseDoctor
     {
     }
 
-    /** Print the diagnosis and give back the exit `coa update` reads as its boot check. */
-    public function report(): int
+    /**
+     * Print the diagnosis and give back its exit: the one `coa update` reads as its boot check, or the one of `--ci`.
+     *
+     * @param list<string> $typed what was written after `doctor`
+     */
+    public function report(array $typed = []): int
     {
+        $json = \in_array('--json', $typed, true);
         $declared = $this->house->root . '/config/plugins.php';
-        if (!is_file($declared)) {
-            return ConsoleOutput::refused(['✗ no config/plugins.php — this app declares no plugins']);
+        $slip = self::slip($typed) ?? (is_file($declared) ? null : 'no config/plugins.php — this app declares no plugins');
+        if ($slip !== null) {
+            return ConsoleOutput::refused([$json ? self::encoded(['ok' => false, 'ci_ok' => false, 'error' => $slip]) : '✗ ' . $slip]);
         }
 
+        $ci = \in_array('--ci', $typed, true);
+
+        return $json ? $this->document($declared, $ci) : $this->told($declared, $ci);
+    }
+
+    /**
+     * Why what was typed is not heard and nothing is diagnosed, or null: a flag that was dropped would pass for one that was obeyed.
+     *
+     * @param list<string> $typed
+     */
+    private static function slip(array $typed): ?string
+    {
+        $flags = array_column(ConsoleCommands::all()['doctor']['flags'], 'name');
+        foreach ($typed as $word) {
+            $name = explode('=', $word, 2)[0];
+            $why = match (true) {
+                \in_array($word, $flags, true) => null,
+                \in_array($name, $flags, true) => "{$name} takes no value: it is there or it is not. Nothing ran.",
+                str_starts_with($word, '-') => "«doctor» has no flag {$name}. Nothing ran. Its flags: " . implode(', ', $flags) . '.',
+                default => '«doctor» takes no words and got «' . RunnerInput::shown($word) . '». Nothing ran. Its flags: ' . implode(', ', $flags) . '.',
+            };
+            if ($why !== null) {
+                return $why;
+            }
+        }
+
+        return null;
+    }
+
+    /** The diagnosis for a person, each part as soon as it is known: the last ones start processes, and one may not come back. */
+    private function told(string $declared, bool $ci): int
+    {
         /** @var list<string> $classes */
         $classes = require $declared;
         $report = (new AppDoctor())->diagnose($classes, $this->house->root);
         ConsoleOutput::line('coa doctor · ' . \count($classes) . ' plugin(s) declared');
         ConsoleOutput::line('');
 
-        $app = @include $this->house->root . '/config/app.php';
-        $app = \is_array($app) ? $app : [];
-        $this->declarations($app, $classes);
+        $app = $this->app();
+        self::paragraph($this->declarations($app, $classes));
         foreach ($report->unreadable as $unreadable) {
             ConsoleOutput::line('  ✗ ' . $unreadable);
         }
-        $this->warnings($report);
+        $issues = $this->serviceIssues($report);
+        $warnings = $this->warnings($report, $issues);
+        self::paragraph([...$warnings, ...$this->hints($warnings)]);
         self::graph($report);
-        $this->custody($app);
+        array_map(ConsoleOutput::line(...), $this->custody($app));
 
         // A GRAPH THAT CLOSES IS NOT A HOUSE THAT BOOTS (greenhouse evidence/1067): a 0.200.3 house moved to 0.201.0
         // died in a plugin's boot() while this said the graph closed, exit 0 — and `coa update` reads this exit as its
         // boot check, so it printed `boots: 1`. The same fresh process the recovery path asks.
         $why = $report->ok() ? $this->probe->whyNot($this->house->root) : null;
+        if ($issues !== []) {
+            ConsoleOutput::line('');
+            ConsoleOutput::line('  what leaves this house without service:');
+            foreach ($issues as $issue) {
+                ConsoleOutput::line("  ✗ {$issue['message']}. {$issue['action']}");
+            }
+            if (!$ci) {
+                ConsoleOutput::line('  run with --ci to fail on service unavailability');
+            }
+        }
         if ($why !== null) {
             return ConsoleOutput::refused(['✗ this house does not boot: ' . $why]);
         }
         $this->promises();
 
-        return $report->ok() ? 0 : 1;
+        return $report->ok() && !($ci && $issues !== []) ? 0 : 1;
+    }
+
+    /**
+     * The same diagnosis for a machine: one JSON document on one line, whatever the exit.
+     *
+     * `boots` is null when the graph already said no and nobody was asked, and `rollback_debt` when the promises could not
+     * be read: neither is a `false` or a zero. What the files of the house print while they are read is not the document.
+     */
+    private function document(string $declared, bool $ci): int
+    {
+        ob_start();
+        try {
+            /** @var list<string> $classes */
+            $classes = require $declared;
+            $report = (new AppDoctor())->diagnose($classes, $this->house->root);
+            $app = $this->app();
+            $issues = $this->serviceIssues($report);
+            $said = [...$this->declarations($app, $classes), ...$this->warnings($report, $issues), ...$this->custody($app)];
+            $why = $report->ok() ? $this->probe->whyNot($this->house->root) : null;
+            $boots = $report->ok() ? $why === null : null;
+            $debt = $boots === true ? $this->debt() : null;
+            if ($debt instanceof \Throwable) {
+                $said[] = '  ! no se pudieron leer las promesas de reversa: ' . $debt->getMessage();
+            }
+            $marked = static fn (string $mark): array => array_values(array_map(
+                static fn (string $line): string => substr($line, \strlen($mark)),
+                array_filter($said, static fn (string $line): bool => str_starts_with($line, $mark)),
+            ));
+            $document = self::encoded([
+                'ok' => $boots === true,
+                'ci_ok' => $boots === true && $issues === [],
+                'boots' => $boots,
+                'boot_error' => $why,
+                'plugins' => $report->plugins,
+                'unreadable' => $report->unreadable,
+                'missing' => $report->missing,
+                'errors' => $report->errors,
+                'service_issues' => $issues,
+                'warnings' => $marked('  ! '),
+                'notes' => $marked('  · '),
+                'adoption' => HttpTemplates::adoption($this->house->root),
+                'rollback_debt' => \is_array($debt) ? $debt : null,
+            ]);
+        } finally {
+            ob_end_clean();
+        }
+        ConsoleOutput::line($document);
+
+        return $boots === true && !($ci && $issues !== []) ? 0 : 1;
+    }
+
+    /** @param array<string, mixed> $document */
+    private static function encoded(array $document): string
+    {
+        return json_encode($document, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR);
+    }
+
+    /** @return array<string, mixed> what `config/app.php` declares */
+    private function app(): array
+    {
+        $app = @include $this->house->root . '/config/app.php';
+
+        return \is_array($app) ? $app : [];
+    }
+
+    /**
+     * What leaves this house without service: what this runtime sees, and what a milpa/devtools that gives rows adds.
+     *
+     * Of one cause in one file, the row of this runtime: it reads the birth record, so its step is the one that works here.
+     *
+     * @return list<ServiceIssue>
+     */
+    private function serviceIssues(DoctorReport $report): array
+    {
+        $issues = [];
+        foreach ([...HttpTemplates::serviceIssues($this->house->root), ...self::given($report)] as $issue) {
+            $issues[$issue['code'] . ' ' . $issue['file']] ??= $issue;
+        }
+
+        return array_values($issues);
+    }
+
+    /** @return list<ServiceIssue> the rows of the doctor of the tools: none from a milpa/devtools older than them */
+    private static function given(DoctorReport $report): array
+    {
+        $rows = [];
+        $given = get_object_vars($report)['serviceIssues'] ?? [];
+        foreach (\is_array($given) ? $given : [] as $row) {
+            [$code, $file, $message, $action] = [$row['code'] ?? null, $row['file'] ?? null, $row['message'] ?? null, $row['action'] ?? null];
+            if (\is_string($code) && \is_string($file) && \is_string($message) && \is_string($action)) {
+                $rows[] = ['code' => $code, 'severity' => 'unavailable', 'file' => $file, 'message' => $message, 'action' => $action];
+            }
+        }
+
+        return $rows;
     }
 
     /**
@@ -91,8 +241,10 @@ final readonly class HouseDoctor
      *
      * @param array<string, mixed> $app
      * @param list<string>         $classes
+     *
+     * @return list<string>
      */
-    private function declarations(array $app, array $classes): void
+    private function declarations(array $app, array $classes): array
     {
         $said = array_map(
             static fn (string $key): string => "  ! «{$key}» está en config/app.php Y en .milpa/agent.json — gana el segundo",
@@ -107,17 +259,28 @@ final readonly class HouseDoctor
         if ($served !== null) {
             $said[] = '  · ' . $served;
         }
-        self::paragraph($said);
+
+        return $said;
     }
 
     /**
      * What the doctor warns of on disk, the template files the next update would leave behind (0672), the capabilities
      * installed but unwired (greenhouse decisions/0650) and the proposals nobody reviewed.
+     *
+     * The doctor of the tools also warns of an entry that answers 404. That is said as what it is, a service issue.
+     *
+     * @param list<ServiceIssue> $issues
+     *
+     * @return list<string>
      */
-    private function warnings(DoctorReport $report): void
+    private function warnings(DoctorReport $report, array $issues): array
     {
         $given = get_object_vars($report)['warnings'] ?? [];
-        $warnings = [...\is_array($given) ? array_values(array_filter($given, 'is_string')) : [], ...HttpTemplates::warnings($this->house->root)];
+        $given = \is_array($given) ? array_filter($given, 'is_string') : [];
+        foreach ([...$issues, ...self::given($report)] as $issue) {
+            $given = array_filter($given, static fn (string $warning): bool => !str_starts_with($warning, $issue['message']));
+        }
+        $warnings = [...array_values($given), ...HttpTemplates::warnings($this->house->root)];
         $vendor = $this->house->root . '/vendor';
         foreach (is_dir($vendor) ? Capabilities::declaredBy($vendor) : [] as $package => $manifest) {
             $unwired = Capabilities::unwired($this->house->root, $manifest, $package);
@@ -129,7 +292,28 @@ final readonly class HouseDoctor
         if ($open > 0) {
             $warnings[] = \sprintf('%d open agent proposal(s) awaiting human review — run: %sproposals:list', $open, Capabilities::cli());
         }
-        self::paragraph(array_map(static fn (string $warning): string => '  ! ' . $warning, $warnings));
+
+        return array_map(static fn (string $warning): string => '  ! ' . $warning, $warnings);
+    }
+
+    /**
+     * What this house has and does not use, for whoever wants to: no failure, and silent when there is nothing to do.
+     *
+     * @param list<string> $said the warnings already printed, because `coa update` gives one of these as a warning too
+     *
+     * @return list<string>
+     */
+    private function hints(array $said): array
+    {
+        $hints = [];
+        foreach (HttpTemplates::adoption($this->house->root) as $row) {
+            $hint = $row['message'] . '. ' . $row['action'];
+            if ($row['action'] !== null && !\in_array('  ! ' . $hint, $said, true)) {
+                $hints[] = '  · ' . $hint;
+            }
+        }
+
+        return $hints;
     }
 
     /**
@@ -177,29 +361,34 @@ final readonly class HouseDoctor
      * None of it is a failure: this exit is `coa update`'s boot check.
      *
      * @param array<string, mixed> $app
+     *
+     * @return list<string>
      */
-    private function custody(array $app): void
+    private function custody(array $app): array
     {
+        $said = [];
         // A SECRET HAS ONE PLACE TO LIVE (greenhouse evidence/1161). Stopping a trial from copying the envelope does
         // not remove a copy a house already made: a trial opened before the update keeps it until it is decided. Name
         // each one, with the step that erases it, so no secret lingers unseen.
         foreach (SecretFiles::trialsHoldingASecret($this->house->root) as $trial) {
-            ConsoleOutput::line("  ! trial «{$trial}» still holds a copy of a file this house keeps a secret in — "
-                . 'discard it: ' . Capabilities::cli() . "sandbox:discard --workspace={$trial} --sign");
+            $said[] = "  ! trial «{$trial}» still holds a copy of a file this house keeps a secret in — "
+                . 'discard it: ' . Capabilities::cli() . "sandbox:discard --workspace={$trial} --sign";
         }
 
         // WHAT CONTAINS WHAT AN AGENT RUNS HERE (greenhouse decisions/0607, annex; evidence/1181). Two things can: this
         // machine confines a trial, or the house runs inside something that holds it and says so. IN EVERY STATE
         // (greenhouse decisions/0612): a declared house is always said — «declared, not checked» — because the house
         // cannot check what it declares, and a doctor that says nothing reads as a house that is safe (evidence/1186).
-        ConsoleOutput::line(($this->contained)($app));
+        $said[] = ($this->contained)($app);
 
         // WHAT A SERVER OF A HOUSE THAT LENDS RUNS IS NOT ASKED OF OPCACHE (greenhouse decisions/0615, the seventh
         // review; decided by Rod, 2026-10-13: a limit of whoever operates the house, said here). One line, to a house
         // that keeps a book of standing grants.
         if (StandingLedger::forRoot($this->house->root)->exists()) {
-            ConsoleOutput::line(CompiledCode::saidToAHouseThatLends(\ini_get('opcache.validate_timestamps'), \ini_get('opcache.revalidate_freq')));
+            $said[] = CompiledCode::saidToAHouseThatLends(\ini_get('opcache.validate_timestamps'), \ini_get('opcache.revalidate_freq'));
         }
+
+        return $said;
     }
 
     /**
@@ -215,11 +404,10 @@ final readonly class HouseDoctor
      */
     private function promises(): void
     {
-        try {
-            $broken = RollbackContracts::findings($this->house->operations());
-        } catch (\Throwable $unasked) {
+        $broken = $this->debt();
+        if ($broken instanceof \Throwable) {
             ConsoleOutput::line('');
-            ConsoleOutput::line('  ? no se pudieron leer las promesas de reversa: ' . $unasked->getMessage());
+            ConsoleOutput::line('  ? no se pudieron leer las promesas de reversa: ' . $broken->getMessage());
 
             return;
         }
@@ -231,6 +419,16 @@ final readonly class HouseDoctor
         ConsoleOutput::line('  promesas de reversa que esta app no puede cumplir:');
         foreach ($broken as $finding) {
             ConsoleOutput::line('  ✗ ' . $finding);
+        }
+    }
+
+    /** @return list<string>|\Throwable the promises nobody here can keep, or why the table could not be read */
+    private function debt(): array|\Throwable
+    {
+        try {
+            return RollbackContracts::findings($this->house->operations());
+        } catch (\Throwable $unasked) {
+            return $unasked;
         }
     }
 

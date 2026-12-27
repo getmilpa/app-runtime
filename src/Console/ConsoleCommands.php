@@ -39,11 +39,14 @@ final class ConsoleCommands
 
         return [
             'doctor' => [
-                'written' => 'doctor',
+                'written' => 'doctor [--ci] [--json]',
                 'words' => '',
                 'description' => 'Explain the architectural state of this app WITHOUT booting it',
                 'needs' => ['devtools', 'milpa/devtools'],
-                'flags' => [],
+                'flags' => [
+                    ['name' => '--ci', 'description' => 'Fail with exit 1 on service unavailability in addition to boot/graph failures; advisory hints still exit 0'],
+                    ['name' => '--json', 'description' => 'Output the full diagnosis as one JSON document'],
+                ],
             ],
             'repair' => [
                 'written' => 'repair <package>',

@@ -14,7 +14,9 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Framework;
 
+use Composer\Autoload\ClassLoader;
 use Milpa\AppRuntime\Support\CapabilityComposerManifest;
+use Psr\Http\Server\MiddlewareInterface;
 
 /**
  * The files of the HTTP template a house owns that no longer go with what Composer installs.
@@ -37,6 +39,12 @@ use Milpa\AppRuntime\Support\CapabilityComposerManifest;
  * The first step names the whole family and holds one package back, because a list of names is right for one house and
  * wrong for the next. On 0.58.1 `milpa/app-runtime` alone stops at 0.242.2. With milpa/tool-runtime and milpa/console it
  * arrives, unless the house also has milpa/agent or milpa/admin, and on 0.55.3 those three move nothing.
+ *
+ * What these files cost is asked in two voices that must not be mixed. {@see serviceIssues()} is what leaves the house
+ * without service, and CI can stop on it. {@see adoption()} is what the house has and does not use, and it stops nothing.
+ *
+ * @phpstan-type ServiceIssue array{code: string, severity: 'unavailable', file: string, message: string, action: string}
+ * @phpstan-type Adoption     array{capability: string, available: bool, adopted: ?bool, wildcard: bool, file: string, status: 'adopted'|'available_not_adopted'|'forced_wildcard'|'custom'|'unavailable', message: string, action: ?string}
  */
 final class HttpTemplates
 {
@@ -46,10 +54,13 @@ final class HttpTemplates
     /** The plugin that serves over HTTP the operations a house exposes. */
     public const string OPERATIONS_PLUGIN = 'src/Plugins/OperationsHttpPlugin/OperationsHttpPlugin.php';
 
+    /** What a house decides of its HTTP surface: the operations it exposes and the middleware every request goes through. */
+    private const string CONFIG = 'config/http.php';
+
     /** The factory the entries use from 0.60.0 on, which up to 0.63 stands on its own. */
     private const string FACTORY = 'src/Http/IncomingRequestFactory.php';
 
-    /** The class of milpa/http that factory extends from 0.64 on. */
+    /** The class of milpa/http that factory uses from 0.64 on, and that the package ships from 0.8 on. */
     private const string SERVER_FACTORY = 'Milpa\Http\Server\IncomingRequestFactory';
 
     /** The release whose entry works both before and after milpa/http 0.7. */
@@ -94,15 +105,9 @@ final class HttpTemplates
             }
         }
 
-        $plugin = self::code($root . '/' . self::OPERATIONS_PLUGIN);
-        if (str_contains($plugin, ' Operations :: declared ( ') && !self::names($plugin, 'declaredForNames')) {
-            $said[] = self::OPERATIONS_PLUGIN . ' builds every operation of the house on each request; since milpa/framework 0.64.0 it '
-                . 'builds only the ones this app declares, when they answer what config/http.php exposes. ' . match (true) {
-                    self::standing($root, self::OPERATIONS_PLUGIN) !== FrameworkDivergence::UNTOUCHED => 'framework:apply leaves this file as it is, because this house '
-                        . 'changed it or has no birth record: read the exposed names through `Operations::declaredForNames()` there',
-                    self::shipsTheServerFactory($root) => 'Take it with `php bin/coa framework:apply --sign`; git keeps the file as it was',
-                    default => 'Take it after the update: `php bin/coa update`, then `php bin/coa framework:apply --sign`; git keeps the file as it was',
-                };
+        if (self::selects($root) === false) {
+            [$message, $action] = self::unselective($root);
+            $said[] = $message . '. ' . $action;
         }
 
         return $said;
@@ -128,32 +133,263 @@ final class HttpTemplates
         }
     }
 
-    /** Why the entry of the tree at `$root` cannot answer with the packages installed there, or null. */
+    /**
+     * What leaves the house at `$root` without service although its kernel boots, one row for each file to mend.
+     *
+     * An entry that does not go with the milpa/http installed, or a list of middleware the front controller refuses.
+     * The boot of a console runs neither, so it says yes to both. Only what is certain is said: an entry a house
+     * adapted may well answer, and a class nobody found may be in a tree whose autoloader is not the one of this process.
+     *
+     * @return list<ServiceIssue>
+     */
+    public static function serviceIssues(string $root): array
+    {
+        $issues = [];
+        foreach (self::ENTRIES as $entry) {
+            $broken = self::broken($root, $entry);
+            if ($broken !== null) {
+                $issues[] = ['code' => 'http_entry_mismatch', 'severity' => 'unavailable', 'file' => $entry, 'message' => $broken['message'], 'action' => $broken['action']];
+            }
+        }
+        $refused = self::refusedMiddleware($root);
+        if ($refused !== null) {
+            $issues[] = [
+                'code' => 'http_middleware_invalid',
+                'severity' => 'unavailable',
+                'file' => self::CONFIG,
+                'message' => self::CONFIG . " {$refused}: every request fails",
+                'action' => "Write in 'middleware' of " . self::CONFIG . ' a list of ' . MiddlewareInterface::class . ' instances or of names of classes that implement it, or delete the key',
+            ];
+        }
+
+        return $issues;
+    }
+
+    /**
+     * What the house at `$root` has and whether it uses it. Nothing here is a failure.
+     *
+     * One row, `selective_http_operations`: since runtime 0.251 a surface can build only the operations it serves
+     * ({@see \Milpa\AppRuntime\Support\Operations::declaredForNames()}). To have it is to have the runtime; to use it is
+     * the plugin of the house asking for it, and it changes nothing while the house exposes `*`, which asks for all.
+     *
+     * @return list<Adoption>
+     */
+    public static function adoption(string $root): array
+    {
+        // The tree judged may hold another runtime than the one judging. With none installed there, this one runs it.
+        $runtime = is_dir($root . '/vendor/milpa/app-runtime') ? $root . '/vendor/milpa/app-runtime' : \dirname(__DIR__, 2);
+        $available = str_contains(self::code($runtime . '/src/Support/Operations.php'), ' function declaredForNames (');
+        $adopted = self::selects($root);
+        $config = self::config($root);
+        $exposed = \is_array($config) ? $config['expose'] ?? null : null;
+        $wildcard = \is_array($exposed) && \in_array('*', $exposed, true);
+        $everything = self::CONFIG . " exposes '*', which builds the whole catalogue on each request";
+
+        [$status, $file, $message, $action] = match (true) {
+            !$available => ['unavailable', self::OPERATIONS_PLUGIN, 'the installed milpa/app-runtime cannot build only the operations a surface serves', 'Take one that can: `php bin/coa update`'],
+            $adopted === null => ['custom', self::OPERATIONS_PLUGIN, (is_file($root . '/' . self::OPERATIONS_PLUGIN)
+                ? self::OPERATIONS_PLUGIN . ' asks for its operations in a way of its own'
+                : 'this house has no ' . self::OPERATIONS_PLUGIN) . ($wildcard ? ', and ' . $everything : ''), null],
+            $wildcard => ['forced_wildcard', self::CONFIG, $everything, "If this house does not serve all of them, name in 'expose' the ones it does"],
+            $adopted => ['adopted', self::OPERATIONS_PLUGIN, self::OPERATIONS_PLUGIN . ' builds only the operations this app declares, when they answer what ' . self::CONFIG . ' exposes', null],
+            default => ['available_not_adopted', self::OPERATIONS_PLUGIN, ...self::unselective($root)],
+        };
+
+        return [['capability' => 'selective_http_operations', 'available' => $available, 'adopted' => $adopted, 'wildcard' => $wildcard, 'file' => $file, 'status' => $status, 'message' => $message, 'action' => $action]];
+    }
+
+    /** Whether the plugin that serves the operations asks only for the ones it needs; null when it is not there or asks in a way of its own. */
+    private static function selects(string $root): ?bool
+    {
+        $plugin = self::code($root . '/' . self::OPERATIONS_PLUGIN);
+
+        return match (true) {
+            self::names($plugin, 'declaredForNames') => true,
+            str_contains($plugin, ' Operations :: declared ( ') => false,
+            default => null,
+        };
+    }
+
+    /** @return array{string, string} what a plugin that asks for the whole catalogue costs, and how it is mended */
+    private static function unselective(string $root): array
+    {
+        return [
+            self::OPERATIONS_PLUGIN . ' builds every operation of the house on each request; since milpa/framework 0.64.0 it '
+                . 'builds only the ones this app declares, when they answer what config/http.php exposes',
+            match (true) {
+                self::standing($root, self::OPERATIONS_PLUGIN) !== FrameworkDivergence::UNTOUCHED => 'framework:apply leaves this file as it is, because this house '
+                    . 'changed it or has no birth record: read the exposed names through `Operations::declaredForNames()` there',
+                self::shipsTheServerFactory($root) => 'Take it with `php bin/coa framework:apply --sign`; git keeps the file as it was',
+                default => 'Take it after the update: `php bin/coa update`, then `php bin/coa framework:apply --sign`; git keeps the file as it was',
+            },
+        ];
+    }
+
+    /** Why the first broken entry of the tree at `$root` would not answer, or null when none is. */
     private static function mismatch(string $root): ?string
     {
-        $http = self::http($root);
-        if ($http === null) {
-            return null;
-        }
-        $apply = '`php bin/coa framework:apply --version=' . self::BRIDGE . ' --sign`, `php bin/coa update`';
         foreach (self::ENTRIES as $entry) {
-            $code = self::code($root . '/' . $entry);
-            if (self::refusesTwoHosts($http) && self::isTheOldTemplate($code)) {
-                return "with milpa/http {$http} every route of {$entry} would answer 404. In this order: " . self::RUNTIME_FIRST . ', '
-                    . $apply . '. If you edited that file: `php bin/coa doctor`';
-            }
-            $missing = self::missingFromTheKernel($root, $code);
-            if ($missing !== null) {
-                return "{$entry} calls AppKernel::{$missing}(), which the installed milpa/app-runtime does not have: every route would fail. "
-                    . 'First ' . (self::refusesTwoHosts($http) ? '`php bin/coa update`' : self::RUNTIME_FIRST);
-            }
-            if (self::names($code, 'IncomingRequestFactory') && !self::shipsTheServerFactory($root)
-                && str_contains($code . self::code($root . '/' . self::FACTORY), self::SERVER_FACTORY . ' ')) {
-                return "{$entry} needs milpa/http 0.8, and this house has {$http}: every route would fail. In this order: " . $apply;
+            $broken = self::broken($root, $entry);
+            if ($broken !== null) {
+                return $broken['refusal'];
             }
         }
 
         return null;
+    }
+
+    /**
+     * Why an entry of the tree at `$root` cannot answer with the packages installed there, or null.
+     *
+     * It is said twice because it is read in two places: `refusal` to whoever is about to break a house that answers,
+     * within the 300 characters a boot reason keeps; `message` and `action` to the owner of one that is broken already.
+     *
+     * @return array{refusal: string, message: string, action: string}|null
+     */
+    private static function broken(string $root, string $entry): ?array
+    {
+        $http = self::http($root);
+        $code = $http === null ? '' : self::code($root . '/' . $entry);
+        if ($http === null || trim($code) === '') {
+            return null;
+        }
+        $apply = '`php bin/coa framework:apply --version=' . self::BRIDGE . ' --sign`, `php bin/coa update`';
+        $refusesTwoHosts = self::refusesTwoHosts($http);
+        $ships = self::shipsTheServerFactory($root);
+        if ($refusesTwoHosts && self::isTheOldTemplate($code)) {
+            return [
+                'refusal' => "with milpa/http {$http} every route of {$entry} would answer 404. In this order: " . self::RUNTIME_FIRST . ', '
+                    . $apply . '. If you edited that file: `php bin/coa doctor`',
+                'message' => "{$entry} builds its request with ServerRequestCreator alone, which leaves two Host values on it, "
+                    . "and the installed milpa/http {$http} refuses an ambiguous Host: every route answers 404",
+                'action' => self::wayOut($root, $entry, $ships),
+            ];
+        }
+        $missing = self::missingFromTheKernel($root, $code);
+        if ($missing !== null) {
+            $first = $refusesTwoHosts ? '`php bin/coa update`' : self::RUNTIME_FIRST;
+
+            return [
+                'refusal' => "{$entry} calls AppKernel::{$missing}(), which the installed milpa/app-runtime does not have: every route would fail. First {$first}",
+                'message' => "{$entry} calls AppKernel::{$missing}(), which the installed milpa/app-runtime does not have: every route fails",
+                'action' => "Take a runtime that has it: {$first}",
+            ];
+        }
+        if ($ships) {
+            return null;
+        }
+        if (self::asksForTheServerFactory($code)) {
+            return $refusesTwoHosts && self::leavesTwoHosts($code) ? [
+                'refusal' => "with milpa/http {$http} every route of {$entry} would answer 404: it refuses the two Host values the entry falls back to, "
+                    . 'and does not ship the class the entry asks for. Take milpa/http 0.8 or later',
+                'message' => "{$entry} falls back to ServerRequestCreator alone, which leaves two Host values on the request, because milpa/http "
+                    . "{$http} does not ship " . self::SERVER_FACTORY . ' yet, and it refuses an ambiguous Host: every route answers 404',
+                'action' => 'Take milpa/http 0.8 or later, which ships it: `php bin/coa update`',
+            ] : null;
+        }
+        if (self::names($code, 'IncomingRequestFactory') && str_contains($code . self::code($root . '/' . self::FACTORY), self::SERVER_FACTORY . ' ')) {
+            return [
+                'refusal' => "{$entry} needs milpa/http 0.8, and this house has {$http}: every route would fail. In this order: " . $apply,
+                'message' => "{$entry} needs " . self::SERVER_FACTORY . ", which milpa/http ships from 0.8 on, and this house has {$http}: every route fails",
+                'action' => 'In this order: ' . $apply,
+            ];
+        }
+
+        return null;
+    }
+
+    /** How a house whose entry already answers 404 gets out of it. Before milpa/http 0.8 the newest template does not run, so the update goes first. */
+    private static function wayOut(string $root, string $entry, bool $ships): string
+    {
+        $line = '`App\Http\IncomingRequestFactory::creator($psr17)->fromGlobals()`';
+        $apply = ($ships ? '' : '`php bin/coa update`, then ') . '`php bin/coa framework:apply --sign`';
+
+        return match (self::standing($root, $entry)) {
+            FrameworkDivergence::UNTOUCHED => "Take the current entry point with {$apply}; git keeps the file as it was",
+            FrameworkDivergence::CUSTOMIZED => "Take the factory with {$apply}, which leaves {$entry} as this house wrote it, and build the request there with {$line}",
+            default => 'This house has no birth record, so framework:apply takes nothing: copy ' . self::FACTORY . ' from milpa/framework '
+                . self::BRIDGE . " and build the request with {$line}",
+        };
+    }
+
+    /**
+     * What the front controller refuses of the `middleware` of `config/http.php`, or null when it takes it.
+     *
+     * The rule is the one of `App\Http\HttpMiddlewareConfig`, which every house is born with: nothing, or a list where
+     * each one is a middleware or the name of a class of them.
+     */
+    private static function refusedMiddleware(string $root): ?string
+    {
+        $config = self::config($root);
+        if ($config instanceof \Throwable) {
+            // Who does not load the classes of that house cannot tell a missing one from its own ignorance of it.
+            return $config instanceof \ParseError || self::loadsTheClassesOf($root)
+                ? 'cannot be read (' . $config::class . ': ' . str_replace($root . '/', '', $config->getMessage()) . ')'
+                : null;
+        }
+        $declared = $config['middleware'] ?? [];
+        if (!\is_array($declared)) {
+            return "declares 'middleware' as " . get_debug_type($declared) . ' and not as a list';
+        }
+        foreach ($declared as $place => $entry) {
+            $refused = self::refusedEntry($entry, $root);
+            if ($refused !== null) {
+                return "'middleware'[{$place}] {$refused}";
+            }
+        }
+
+        return null;
+    }
+
+    private static function refusedEntry(mixed $entry, string $root): ?string
+    {
+        if ($entry instanceof MiddlewareInterface) {
+            return null;
+        }
+        if (!\is_string($entry) || $entry === '') {
+            return 'is ' . ($entry === '' ? 'an empty string' : get_debug_type($entry)) . ', and neither a middleware nor the name of one';
+        }
+        try {
+            $loaded = class_exists($entry);
+        } catch (\Throwable) {
+            $loaded = false; // its file is there and PHP refuses it: the request that asks for it finds the same
+        }
+
+        return match (true) {
+            $loaded && is_subclass_of($entry, MiddlewareInterface::class) => null,
+            $loaded => "names {$entry}, which does not implement " . MiddlewareInterface::class,
+            interface_exists($entry, false) || trait_exists($entry, false) => "names {$entry}, which is no class",
+            self::loadsTheClassesOf($root) => "names {$entry}, which is no class this house can load",
+            default => null,
+        };
+    }
+
+    /** Whether this process loads classes with the autoloader Composer wrote for the house at `$root`. */
+    private static function loadsTheClassesOf(string $root): bool
+    {
+        $vendor = realpath($root . '/vendor');
+
+        return $vendor !== false && \in_array($vendor, array_map(realpath(...), array_keys(ClassLoader::getRegisteredLoaders())), true);
+    }
+
+    /**
+     * What `config/http.php` declares, or what it threw. What it prints is not of whoever asks.
+     *
+     * @return array<mixed>|\Throwable
+     */
+    private static function config(string $root): array|\Throwable
+    {
+        $file = $root . '/' . self::CONFIG;
+        ob_start();
+        try {
+            $declared = is_file($file) ? (static fn (): mixed => require $file)() : [];
+
+            return \is_array($declared) ? $declared : [];
+        } catch (\Throwable $refused) {
+            return $refused;
+        } finally {
+            ob_end_clean();
+        }
     }
 
     /**
@@ -227,13 +463,35 @@ final class HttpTemplates
         return is_file($root . '/vendor/milpa/http/src/Server/IncomingRequestFactory.php');
     }
 
-    /** The line every release up to 0.59.3 carried: one Nyholm factory as the four, and the Host left as it falls. */
+    /** The line every release up to 0.59.3 carried, in a file that names no factory of its own for the request. */
     private static function isTheOldTemplate(string $code): bool
     {
-        return preg_match('/ new ServerRequestCreator \( (\$\w+) , \1 , \1 , \1 (?:, )?\) /', $code, $built) === 1
-            && str_contains($code, " {$built[1]} = new Psr17Factory ")
-            && !self::names($code, 'IncomingRequestFactory')
-            && !self::names($code, 'withoutHeader');
+        return self::leavesTwoHosts($code) && !self::names($code, 'IncomingRequestFactory');
+    }
+
+    /** One Nyholm factory as the four of the creator, and the Host left as it falls: nothing takes it off or writes over it. */
+    private static function leavesTwoHosts(string $code): bool
+    {
+        return preg_match('/[ \\\\]ServerRequestCreator \( (\$\w+) , \1 , \1 , \1 (?:, )?\) /', $code, $built) === 1
+            && preg_match('/ ' . preg_quote($built[1], '/') . ' = new (?:[\w\\\\]*\\\\)?Psr17Factory /', $code) === 1
+            && !self::names($code, 'withoutHeader')
+            && !self::names($code, 'withHeader');
+    }
+
+    /**
+     * Whether an entry asks if the class of milpa/http is there before it uses it, as a house that adapted its own did.
+     *
+     * THAT class, and not any: every template since 0.60.0 asks `class_exists(BrokenBootAnswer::class)`, and it dies
+     * without this one all the same.
+     */
+    private static function asksForTheServerFactory(string $code): bool
+    {
+        $class = preg_quote(self::SERVER_FACTORY, '/');
+        if (preg_match('/[ \\\\]' . $class . ' (?:as (\w+) )?/', $code, $imported) !== 1) {
+            return false;
+        }
+
+        return preg_match('/[ \\\\]class_exists \( (?:\'\'|(?:\\\\?' . $class . '|' . ($imported[1] ?? 'IncomingRequestFactory') . ') :: class) [,)] /', $code) === 1;
     }
 
     private static function names(string $code, string $name): bool

@@ -44,6 +44,18 @@ $request = IncomingRequestFactory::creator($psr17)->fromGlobals();';
     private const string ON_THE_KERNEL = '<?php use App\Http\IncomingRequestFactory; use Milpa\AppRuntime\Support\AppKernel; use Nyholm\Psr7\Factory\Psr17Factory;
 $config = AppKernel::config($root); $kernel = AppKernel::boot($root); $request = IncomingRequestFactory::creator(new Psr17Factory())->fromGlobals();';
 
+    /** One house wrote this for itself: the class of milpa/http when it is installed, and Nyholm's creator alone when it is not. */
+    private const string GUARDED = '<?php use Milpa\Http\Server\IncomingRequestFactory; use Nyholm\Psr7\Factory\Psr17Factory; use Nyholm\Psr7Server\ServerRequestCreator;
+$psr17 = new Psr17Factory();
+$creator = class_exists(IncomingRequestFactory::class)
+    ? IncomingRequestFactory::creator($psr17)
+    : new ServerRequestCreator($psr17, $psr17, $psr17, $psr17);
+$request = $creator->fromGlobals();';
+
+    /** Every release since 0.60.0 also asks for a class that has nothing to do with the request. */
+    private const string SHIPPED = self::AFTER . '
+$watch = class_exists(BrokenBootAnswer::class) ? BrokenBootAnswer::watch($root) : null;';
+
     private const string FACTORY_060 = '<?php namespace App\Http; use Nyholm\Psr7Server\ServerRequestCreator; final class IncomingRequestFactory {}';
 
     private const string FACTORY_064 = '<?php namespace App\Http; use Milpa\Http\Server\IncomingRequestFactory as HttpIncomingRequestFactory; final class IncomingRequestFactory {}';
@@ -154,6 +166,205 @@ $config = AppKernel::config($root); $kernel = AppKernel::boot($root); $request =
         self::assertNull((new BootProbe())->whyNot($candidate), 'control: with the package that ships the class it boots');
     }
 
+    /** Write one of the entries a house can have, with the factory that goes with it. */
+    private static function enters(string $root, string $variant): void
+    {
+        [$entry, $factory] = match ($variant) {
+            'A' => [self::BEFORE, null],
+            'E' => [self::GUARDED, null],
+            'F' => [self::SHIPPED, self::FACTORY_060],
+            'T' => [self::SHIPPED, self::FACTORY_064],
+        };
+        self::put($root, 'public/index.php', $entry);
+        @unlink($root . '/src/Http/IncomingRequestFactory.php');
+        $factory === null || self::put($root, 'src/Http/IncomingRequestFactory.php', $factory);
+    }
+
+    /** What the published packages do, asked of the router of each one with the request each entry builds. */
+    private const array ANSWERS = [
+        'A' => ['v0.5.0' => null, 'v0.7.0' => '404', 'v0.8.2' => '404'],
+        'E' => ['v0.5.0' => null, 'v0.7.0' => '404', 'v0.8.2' => null],
+        'F' => ['v0.5.0' => null, 'v0.7.0' => null, 'v0.8.2' => null],
+        'T' => ['v0.5.0' => 'fatal', 'v0.7.0' => 'fatal', 'v0.8.2' => null],
+    ];
+
+    /** @return iterable<string, array{string, string, ?string}> */
+    public static function everyEntryUnderEveryHttp(): iterable
+    {
+        foreach (self::ANSWERS as $variant => $under) {
+            foreach ($under as $http => $answer) {
+                yield "{$variant} under milpa/http {$http}" => [$variant, $http, $answer];
+            }
+        }
+    }
+
+    #[DataProvider('everyEntryUnderEveryHttp')]
+    public function testEachEntryIsCalledBrokenExactlyWhereItDoesNotAnswer(string $variant, string $http, ?string $answer): void
+    {
+        self::enters($this->root, $variant);
+        self::http($this->root, $http, $http === 'v0.8.2');
+
+        $issues = HttpTemplates::serviceIssues($this->root);
+
+        if ($answer === null) {
+            self::assertSame([], $issues);
+
+            return;
+        }
+        self::assertCount(1, $issues);
+        self::assertSame(['http_entry_mismatch', 'unavailable', 'public/index.php'], [$issues[0]['code'], $issues[0]['severity'], $issues[0]['file']]);
+        self::assertStringEndsWith($answer === '404' ? 'every route answers 404' : 'every route fails', $issues[0]['message']);
+        self::assertStringContainsString($http, $issues[0]['message']);
+        self::assertNotSame('', $issues[0]['action']);
+    }
+
+    /** The way out of a house that is broken already is not the way forward of one that still answers. */
+    public function testTheOwnerOfABrokenEntryIsGivenTheStepThatGoesWithTheFileAndWithWhatIsInstalled(): void
+    {
+        $action = function (string $http, bool $ships = false): string {
+            exec('rm -rf ' . escapeshellarg($this->root . '/vendor/milpa'));
+            self::http($this->root, $http, $ships);
+
+            return HttpTemplates::serviceIssues($this->root)[0]['action'];
+        };
+        self::enters($this->root, 'A');
+        self::assertStringStartsWith('This house has no birth record, so framework:apply takes nothing: copy src/Http/IncomingRequestFactory.php from milpa/framework 0.60.0 and build', $action('v0.8.2', true));
+
+        $this->bornWith(['public/index.php']);
+        self::assertSame('Take the current entry point with `php bin/coa framework:apply --sign`; git keeps the file as it was', $action('v0.8.2', true));
+        self::assertSame('Take the current entry point with `php bin/coa update`, then `php bin/coa framework:apply --sign`; git keeps the file as it was', $action('v0.7.0'), 'the newest template does not run on 0.7');
+
+        self::put($this->root, 'public/index.php', self::BEFORE . ' // ours');
+        self::assertStringStartsWith('Take the factory with `php bin/coa framework:apply --sign`, which leaves public/index.php as this house wrote it, and build the request there with', $action('v0.8.2', true));
+
+        self::enters($this->root, 'E');
+        self::assertSame('Take milpa/http 0.8 or later, which ships it: `php bin/coa update`', $action('v0.7.0'));
+    }
+
+    /** A method the kernel does not have takes the house down as well, and the step depends on the milpa/http it has. */
+    public function testAnEntryThatCallsAKernelThatIsNotThereIsSaidToo(): void
+    {
+        self::put($this->root, 'public/worker.php', self::ON_THE_KERNEL);
+        self::kernel($this->root, 'boot');
+        foreach (['v0.6.0' => "`php bin/coa update 'milpa/*' 'milpa/http:<0.7'`", 'v0.8.2' => '`php bin/coa update`'] as $http => $step) {
+            self::http($this->root, $http, $http === 'v0.8.2');
+
+            $issues = HttpTemplates::serviceIssues($this->root);
+
+            self::assertSame(['public/worker.php'], array_column($issues, 'file'));
+            self::assertSame('public/worker.php calls AppKernel::config(), which the installed milpa/app-runtime does not have: every route fails', $issues[0]['message']);
+            self::assertStringEndsWith($step, $issues[0]['action']);
+        }
+        self::kernel($this->root, 'boot', 'config');
+        self::assertSame([], HttpTemplates::serviceIssues($this->root), 'control');
+    }
+
+    /** @return iterable<string, array{string, string, string, string, ?string}> */
+    public static function everyWayAnUpdateCanGo(): iterable
+    {
+        foreach (self::ANSWERS as $from => $before) {
+            foreach (self::ANSWERS as $to => $after) {
+                foreach ($before as $installed => $answered) {
+                    foreach ($after as $arrives => $wouldAnswer) {
+                        // A house that is already broken is refused nothing: it needs that to get out of it.
+                        yield "{$from} under {$installed} to {$to} under {$arrives}" => [$from, $installed, $to, $arrives, $answered === null ? $wouldAnswer : null];
+                    }
+                }
+            }
+        }
+    }
+
+    #[DataProvider('everyWayAnUpdateCanGo')]
+    public function testAChangeIsRefusedExactlyWhenItTakesDownAnEntryThatAnswered(string $from, string $installed, string $to, string $arrives, ?string $refused): void
+    {
+        self::enters($this->root, $from);
+        self::http($this->root, $installed, $installed === 'v0.8.2');
+        $candidate = $this->root . '/var/boot-candidates/0a1b2c3d4e5f';
+        self::enters($candidate, $to);
+        self::http($candidate, $arrives, $arrives === 'v0.8.2');
+
+        $why = null;
+        try {
+            HttpTemplates::refuseWhatStopsAnswering($candidate);
+        } catch (\RuntimeException $said) {
+            $why = $said->getMessage();
+        }
+
+        if ($refused === null) {
+            self::assertNull($why);
+
+            return;
+        }
+        self::assertStringContainsString($refused === '404' ? 'would answer 404' : 'every route would fail', (string) $why);
+        self::assertLessThanOrEqual(300, mb_strlen((string) $why), 'a boot reason keeps 300 characters');
+    }
+
+    /** Measured by a house of its own: this same candidate was refused to A and to F, and to E it was said to boot. */
+    public function testTheStageThatPutsTheOldLineBackIsRefusedToAHouseThatAsksForTheClassFirst(): void
+    {
+        self::enters($this->root, 'E');
+        self::http($this->root, 'v0.5.0');
+        $stage = $this->staged();
+        self::http($stage, 'v0.8.2', true);
+        self::assertNull((new BootProbe())->whyNot($stage), 'control: its own entry answers there');
+
+        self::enters($stage, 'A');
+
+        self::assertStringContainsString('with milpa/http v0.8.2 every route of public/index.php would answer 404', (string) (new BootProbe())->whyNot($stage));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function otherWaysToAskForTheClass(): iterable
+    {
+        yield 'by its whole name' => [str_replace(['use Milpa\Http\Server\IncomingRequestFactory;', 'IncomingRequestFactory::'], ['', '\Milpa\Http\Server\IncomingRequestFactory::'], self::GUARDED)];
+        yield 'by another name' => [str_replace(['Server\IncomingRequestFactory;', '(IncomingRequestFactory::', '? IncomingRequestFactory::'], ['Server\IncomingRequestFactory as OneHost;', '(OneHost::', '? OneHost::'], self::GUARDED)];
+        yield 'by its name in a string' => [str_replace('IncomingRequestFactory::class', "'Milpa\\\\Http\\\\Server\\\\IncomingRequestFactory'", self::GUARDED)];
+        yield 'without the autoloader, and from the root' => [str_replace('class_exists(IncomingRequestFactory::class)', '\class_exists(IncomingRequestFactory::class, false)', self::GUARDED)];
+    }
+
+    #[DataProvider('otherWaysToAskForTheClass')]
+    public function testAskingForTheClassIsHeardHoweverItIsWritten(string $entry): void
+    {
+        self::assertNotSame(self::GUARDED, $entry);
+        self::put($this->root, 'public/index.php', $entry);
+        self::http($this->root, 'v0.5.0');
+        self::assertSame([], HttpTemplates::serviceIssues($this->root));
+
+        self::http($this->root, 'v0.7.0');
+        self::assertCount(1, HttpTemplates::serviceIssues($this->root), 'control: there it falls back to the two hosts');
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function otherWaysToWriteTheOldLine(): iterable
+    {
+        yield 'as it was shipped' => [self::BEFORE];
+        yield 'fully qualified, with a last comma' => ['<?php $f = new \Nyholm\Psr7\Factory\Psr17Factory(); $request = (new \Nyholm\Psr7Server\ServerRequestCreator($f, $f, $f, $f,))->fromGlobals();'];
+        yield 'from a grouped import' => ['<?php use Nyholm\Psr7\{Factory\Psr17Factory}; $f = new Psr17Factory; $request = (new ServerRequestCreator($f, $f, $f, $f))->fromGlobals();'];
+    }
+
+    /** Measured on a real house: `GET /` answers 404 to each of them, so CI has to stop on each of them. */
+    #[DataProvider('otherWaysToWriteTheOldLine')]
+    public function testTheOldLineIsHeardHoweverItIsWritten(string $entry): void
+    {
+        self::put($this->root, 'public/index.php', $entry);
+        self::http($this->root, 'v0.6.0');
+        self::assertSame([], HttpTemplates::serviceIssues($this->root), 'control: it answers there');
+        $stage = $this->staged();
+        self::http($stage, 'v0.8.2', true);
+
+        self::assertCount(1, HttpTemplates::serviceIssues($stage));
+        self::assertStringContainsString('would answer 404', (string) (new BootProbe())->whyNot($stage));
+    }
+
+    /** What a house falls back to in a way of its own may well leave one Host, and it is not judged. */
+    public function testAFallbackTheHouseAdaptedIsNotJudged(): void
+    {
+        self::put($this->root, 'public/index.php', self::GUARDED . ' $request = $request->withoutHeader("Host");');
+        self::http($this->root, 'v0.7.0');
+
+        self::assertSame([], HttpTemplates::serviceIssues($this->root));
+    }
+
     /** The kernel of the runtime installed in a tree, with these methods. */
     private static function kernel(string $root, string ...$methods): void
     {
@@ -253,6 +464,7 @@ AppKernel::boot($root);'];
         yield 'the template of 0.60, which names the old line in a comment' => [self::AFTER];
         yield 'a factory of the house' => ['<?php $psr17 = new Psr17Factory(); $c = new ServerRequestCreator(new OneHost($psr17), $psr17, $psr17, $psr17);'];
         yield 'a Host taken off afterwards' => [self::BEFORE . ' $request = $request->withoutHeader("Host");'];
+        yield 'a Host written over both' => [str_replace('->fromGlobals();', '->fromGlobals()->withHeader("Host", $_SERVER["HTTP_HOST"]);', self::BEFORE)];
         yield 'factories that are not Nyholm\'s' => ['<?php $psr17 = new OurFactory(); $c = new ServerRequestCreator($psr17, $psr17, $psr17, $psr17);'];
         yield 'another creator' => ['<?php $request = ServerRequest::fromGlobals();'];
     }

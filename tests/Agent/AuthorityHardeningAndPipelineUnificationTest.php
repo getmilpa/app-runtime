@@ -119,7 +119,7 @@ final class AuthorityHardeningAndPipelineUnificationTest extends TestCase
         $bwrap = $this->fakePassThroughBwrap($root);
         $trialStub = $root . '/stub-trial.php';
         $workStub = $root . '/stub-work.php';
-        file_put_contents($trialStub, "<?php\nfile_put_contents(getcwd() . '/marks.txt', 'TRIAL', FILE_APPEND);\necho json_encode(['ok' => true, 'keys' => array_keys(json_decode(\$argv[2] ?? '{}', true) ?: [])]);\n");
+        file_put_contents($trialStub, "<?php\nfile_put_contents(" . var_export($root . '/trial-marks.txt', true) . ", 'TRIAL', FILE_APPEND);\necho json_encode(['ok' => true, 'keys' => array_keys(json_decode(\$argv[2] ?? '{}', true) ?: [])]);\n");
         file_put_contents($workStub, '<?php file_put_contents(' . var_export($root . '/marks.txt', true) . ", 'WORK', FILE_APPEND); echo json_encode(['ok' => true]);\n");
 
         $dispatcher = new EventDispatcher(new NullLogger());
@@ -196,6 +196,7 @@ final class AuthorityHardeningAndPipelineUnificationTest extends TestCase
         $composableExtra = $registry->call('make', ['mark' => 'A', 'workspace' => 'new', 'extra' => 'nope'], $ctx);
         self::assertFalse($composableExtra->success);
         self::assertStringContainsString('extra', (string) $composableExtra->error);
+        self::assertSame('TRIALTRIAL', file_get_contents($root . '/trial-marks.txt'), 'the two that were let through ran, and nothing else did');
 
         // 6. Confined domain work (work-extra and work-hook-veto) also enforces schema + hooks before running.
         require_once \dirname(__DIR__) . '/Fixtures/ProbeWorkPlugin.php';

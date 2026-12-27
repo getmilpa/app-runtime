@@ -164,7 +164,7 @@ final class Application
 
         return match ($comando) {
             'mcp' => (new McpCommand($this->house(), 'milpa · ' . Capabilities::CLI . 'mcp — ', $this->mcpPorLaPuerta(...)))->run($argv),
-            'doctor' => $this->doctor(),
+            'doctor' => $this->doctor($resto),
             'update' => $this->upkeep()->update($resto),
             'repair' => $this->upkeep()->repair($resto),
             'shell' => (new ShellCommand($this->house(), new ScreenHost($this->house())))->run($argv, $this->pantallaDelShell(...)),
@@ -229,8 +229,12 @@ final class Application
         );
     }
 
-    /** The doctor, who alone asks whether this house says it runs contained — and what this machine confines. */
-    private function doctor(): int
+    /**
+     * The doctor, who alone asks whether this house says it runs contained — and what this machine confines.
+     *
+     * @param list<string> $typed
+     */
+    private function doctor(array $typed): int
     {
         $contained = function (array $delApp): string {
             $trials = $this->trialRunner ?? new TrialRunner();
@@ -240,7 +244,7 @@ final class Application
             return Containment::of($delApp, $this->root)->said($trials->available(), $trials->installed());
         };
 
-        return (new HouseDoctor($this->house(), $this->bootProbe ?? new BootProbe(), $contained))->report();
+        return (new HouseDoctor($this->house(), $this->bootProbe ?? new BootProbe(), $contained))->report($typed);
     }
 
     private function upkeep(): HouseUpkeep
