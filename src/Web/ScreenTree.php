@@ -22,16 +22,24 @@ final class ScreenTree
     /**
      * Validate every node before the store receives a write. An empty type list leaves type lookup to the host.
      *
+     * A word of the house is compiled where a screen is declared as one, and where another word composes it. In any other
+     * place nothing compiles it, and the page of that screen would answer 422 (greenhouse decisions/0675).
+     *
      * @param array<string, mixed> $props
      * @param list<string>         $types
+     * @param list<string>         $words the types that are words of the house, refused below the root
      */
-    public static function validate(string $type, array $props, array $types, string $path = ''): void
+    public static function validate(string $type, array $props, array $types, string $path = '', array $words = []): void
     {
+        if ($path !== '' && \in_array($type, $words, true)) {
+            throw new InvalidScreenTree($path . 'type', "«{$type}» is a word of this house, and today a word is the root of a screen: "
+                . "declare the screen with type «{$type}», or compose it inside another word with component:define");
+        }
         if ($types !== [] && ! \in_array($type, $types, true)) {
             throw new InvalidScreenTree($path . 'type', 'unknown component type: ' . $type);
         }
         foreach (self::children($type, $props, $path) as $index => $child) {
-            self::validate($child['type'], $child['props'] ?? [], $types, $path . 'props.children.' . $index . '.');
+            self::validate($child['type'], $child['props'] ?? [], $types, $path . 'props.children.' . $index . '.', $words);
         }
     }
 

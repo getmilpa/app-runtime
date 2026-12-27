@@ -413,7 +413,10 @@ final class ScreenOperations implements CommandProvider
         }
 
         try {
-            ScreenTree::validate($type, $props, $types);
+            ScreenTree::validate($type, $props, $types, words: array_values(array_diff(
+                array_keys($this->words?->all() ?? []),
+                $registry?->primitives() ?? $this->types,
+            )));
         } catch (InvalidScreenTree $error) {
             return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()];
         }
