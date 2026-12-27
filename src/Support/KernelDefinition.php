@@ -147,7 +147,7 @@ final class KernelDefinition
     }
 
     /**
-     * Why a fresh process would NOT boot the house as it is now — or null when it would. Call it once stale, before leaving.
+     * Why a fresh worker would NOT serve the house as it is now — or null when it would. Call it once stale, before leaving.
      *
      * A stale process leaves so a clean one takes its place (0505 §3). If the change broke the boot, the
      * clean one dies before its first request and the supervisor starts another that dies the same way:
@@ -155,6 +155,10 @@ final class KernelDefinition
      * with no answer, while the naive worker that never left kept serving. So the process asks FIRST, in
      * a child of its own ({@see BootProbe}), and a house that does not boot is not left for: the process stays
      * and answers {@see houseDoesNotBoot()} — never the old kernel's answer (Rod, 2026-09-28; decisions/0506).
+     *
+     * The child also says what would stop a WORKER on that house ({@see BootProbe::whyNotAsWorker()}): a middleware of
+     * `config/http.php` that is not there kills the replacement as a broken plugin does, and the kernel boots without
+     * reading it (greenhouse decisions/0675).
      *
      * Asked once per distinct content of the inputs: a held process checks at every request, and a
      * probe per request would boot the house on every request. The verdict is kept for the digest the
@@ -169,7 +173,7 @@ final class KernelDefinition
         $at = microtime(true);
         if ($this->probed === null || $this->probed[0] !== $this->now
             || ($this->probed[1] !== null && $at - $this->probed[2] >= $recheckSeconds)) {
-            $this->probed = [$this->now, $probe->whyNot($this->root), $at];
+            $this->probed = [$this->now, $probe->whyNotAsWorker($this->root), $at];
         }
 
         return $this->probed[1];

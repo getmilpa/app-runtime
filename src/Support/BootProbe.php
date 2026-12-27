@@ -70,6 +70,20 @@ final class BootProbe
     }
 
     /**
+     * Null when a fresh process boots the house at `$root` AND a worker started on it would serve: the same boot, asked
+     * one thing more ({@see \Milpa\AppRuntime\Framework\HttpTemplates::workerIssue()}, greenhouse decisions/0675).
+     *
+     * `public/worker.php` reads the middleware of `config/http.php` before its first request and dies on a class that is
+     * not there. A console never reads that list, so {@see whyNot()} said «it boots».
+     */
+    public function whyNotAsWorker(string $root): ?string
+    {
+        ['why' => $why, 'worker' => $worker] = $this->boot($root, null, asWorker: true);
+
+        return $why ?? $worker;
+    }
+
+    /**
      * Null when the house at `$root` WOULD boot with `$writes` written and `$deletes` removed — asked before anything is written.
      *
      * The change is applied to a {@see BootCandidate} beside the house, never to the house, and a fresh process
@@ -209,18 +223,19 @@ final class BootProbe
      * read whether it lived and how many routes each plugin mounted.
      *
      * @param list<string>|null $confinement bwrap and its options (no trailing `--`), from {@see TrialRunner::confinement()}
+     * @param bool              $asWorker    ask as well what would stop a worker there, answered in `worker`
      *
-     * @return array{why: ?string, routes: ?array<string, int>}
+     * @return array{why: ?string, routes: ?array<string, int>, worker: ?string}
      */
-    private function boot(string $path, ?array $confinement): array
+    private function boot(string $path, ?array $confinement, bool $asWorker = false): array
     {
         if ($this->php === '' || !is_file($this->script)) {
-            return ['why' => 'no PHP was found to boot the house in a process of its own', 'routes' => null];
+            return ['why' => 'no PHP was found to boot the house in a process of its own', 'routes' => null, 'worker' => null];
         }
         if (!is_file($path . '/vendor/autoload.php')) {
-            return ['why' => 'the house has no vendor/autoload.php', 'routes' => null];
+            return ['why' => 'the house has no vendor/autoload.php', 'routes' => null, 'worker' => null];
         }
-        $inner = [$this->php, '-d', 'display_errors=stderr', '-d', 'log_errors=0', '-d', 'html_errors=0', $this->script, 'boot', $path];
+        $inner = [$this->php, '-d', 'display_errors=stderr', '-d', 'log_errors=0', '-d', 'html_errors=0', $this->script, 'boot', $path, ...($asWorker ? ['worker'] : [])];
         // A plain boot binds no `/dev/null` (inside a rehearsal's trial it cannot be opened, evidence/1060); a
         // confined boot binds it back, as a trial does — the confinement already carries `--dev-bind /dev/null /dev/null`.
         $command = $confinement === null
@@ -228,7 +243,7 @@ final class BootProbe
             : ['timeout', '-k', '2', (string) $this->timeoutSeconds, ...$confinement, '--', ...$inner];
         $run = ChildProcess::run($command);
         if ($run === null) {
-            return ['why' => 'no process could be started to boot the house', 'routes' => null];
+            return ['why' => 'no process could be started to boot the house', 'routes' => null, 'worker' => null];
         }
         ['exit' => $exit, 'stdout' => $stdout, 'stderr' => $stderr] = $run;
 
@@ -242,21 +257,23 @@ final class BootProbe
         $routes = \is_array($answer['routes_by_plugin'] ?? null)
             ? array_map('intval', $answer['routes_by_plugin']) : null;
         if ($exit === 0 && ($answer['ok'] ?? false) === true) {
-            return ['why' => null, 'routes' => $routes];
+            $worker = \is_string($answer['worker'] ?? null) ? self::short($answer['worker'], $path) : null;
+
+            return ['why' => null, 'routes' => $routes, 'worker' => $worker];
         }
         if ($exit === 124 || $exit === 137) {
-            return ['why' => "the house did not finish booting within {$this->timeoutSeconds}s", 'routes' => null];
+            return ['why' => "the house did not finish booting within {$this->timeoutSeconds}s", 'routes' => null, 'worker' => null];
         }
         if (\is_string($answer['error'] ?? null)) {
-            return ['why' => self::short((string) $answer['error'], $path), 'routes' => null];
+            return ['why' => self::short((string) $answer['error'], $path), 'routes' => null, 'worker' => null];
         }
         foreach (explode("\n", $stdout . "\n" . $stderr) as $line) {
             if (preg_match('/(Fatal error|Parse error):\s*(.+)$/', strip_tags($line), $m) === 1) {
-                return ['why' => self::short($m[1] . ': ' . $m[2], $path), 'routes' => null];
+                return ['why' => self::short($m[1] . ': ' . $m[2], $path), 'routes' => null, 'worker' => null];
             }
         }
 
-        return ['why' => "the house did not boot (exit {$exit})", 'routes' => null];
+        return ['why' => "the house did not boot (exit {$exit})", 'routes' => null, 'worker' => null];
     }
 
     /**

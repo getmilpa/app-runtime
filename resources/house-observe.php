@@ -25,7 +25,8 @@ declare(strict_types=1);
  *   php house-observe.php request <root> <method> <path> <n> [<body file> <content type>]
  *                                                       the same for any method, with a body — only ever run by
  *                                                       HouseRouteObserver inside a confined copy (decisions/0549 §9)
- *   php house-observe.php boot <root>                   whether the house, as it is now, boots at all (decisions/0506)
+ *   php house-observe.php boot <root> [worker]          whether the house, as it is now, boots at all (decisions/0506) —
+ *                                                       and, with `worker`, what would stop one there (decisions/0675)
  *
  * `get` goes through `public/index.php` itself — the file a browser reaches — with no credentials, so what it
  * answers is what a visitor is served. The body is captured, never printed; its size and digest travel, and its
@@ -62,7 +63,14 @@ if ($mode === 'boot') {
         $routesByPlugin = Milpa\AppRuntime\Agent\HouseRouteObserver::routesByPluginOf($kernel);
     } catch (Throwable) {
     }
-    fwrite(\STDOUT, HOUSE_OBSERVE_MARK . json_encode(['ok' => true] + ($routesByPlugin !== null ? ['routes_by_plugin' => $routesByPlugin] : []), \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) . "\n");
+    // WHAT WOULD STOP A WORKER HERE, only for the worker that asks: every other door asks whether the house boots, and
+    // a middleware that dies as it loads must not turn that into a no. A question that breaks is not an answer.
+    $worker = null;
+    try {
+        $worker = ($argv[3] ?? '') === 'worker' ? Milpa\AppRuntime\Framework\HttpTemplates::workerIssue($root) : null;
+    } catch (Throwable) {
+    }
+    fwrite(\STDOUT, HOUSE_OBSERVE_MARK . json_encode(['ok' => true] + ($routesByPlugin !== null ? ['routes_by_plugin' => $routesByPlugin] : []) + ($worker !== null ? ['worker' => $worker] : []), \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) . "\n");
     exit(0);
 }
 

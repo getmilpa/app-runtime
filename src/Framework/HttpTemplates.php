@@ -166,6 +166,24 @@ final class HttpTemplates
     }
 
     /**
+     * Why a worker started on the house at `$root` would not serve, or null: what `public/worker.php` runs, and nothing
+     * of `public/index.php`, which no worker runs (greenhouse decisions/0675).
+     *
+     * Ask it in a process of its own ({@see \Milpa\AppRuntime\Support\BootProbe::whyNotAsWorker()}): one that already
+     * loaded a class still finds it after its file is gone.
+     */
+    public static function workerIssue(string $root): ?string
+    {
+        foreach (self::serviceIssues($root) as $issue) {
+            if ($issue['code'] === 'http_middleware_invalid' || $issue['file'] === 'public/worker.php') {
+                return $issue['message'];
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * What the house at `$root` has and whether it uses it. Nothing here is a failure.
      *
      * One row, `selective_http_operations`: since runtime 0.251 a surface can build only the operations it serves
