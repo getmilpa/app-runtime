@@ -14,6 +14,10 @@ use Milpa\Runtime\Config;
 use Milpa\Live\Runtime\InMemoryComponentRegistry;
 use Milpa\Live\Rendering\ComponentRendererRegistry;
 use Milpa\Live\Transport\XhtmlStateTransferCodec;
+use Milpa\Live\Components\Primitives\{BadgeComponent,CalloutComponent,StackComponent};
+use Milpa\Live\Contracts\Component\ComponentRegistryInterface;
+use Milpa\Live\Rendering\PrimitivesHtmlRenderer;
+use Milpa\Live\Adapters\Alpine\AlpineRuntimeAdapter;
 use Milpa\Live\Contracts\Component\ComponentDefinitionInterface;
 use Milpa\Live\Contracts\Rendering\ComponentRendererInterface;
 use Milpa\Live\Contracts\Transport\StateTransferCodecInterface;
@@ -297,6 +301,25 @@ final class ScreenDraftsTest extends TestCase
         $otherWire = $this->wire((string)$preview->handle($this->req($otherPath))->getBody(), 'tasks');
         $cross = array_replace($otherWire, ['state' => $wire['state'],'action' => 'increment','payload' => []]);
         self::assertSame(400, $preview->handle($this->req($otherPath, $cross))->getStatusCode());
+    }
+    /** A type may be only in what a list repeats, or only in what stands in for an empty one; the preview has to have it. */
+    public function testAPreviewHasTheComponentsOnlyARepeatNames(): void
+    {
+        $previews = new ScreenPreviewRegistry();
+        foreach (['stack' => new StackComponent(), 'badge' => new BadgeComponent(), 'callout' => new CalloutComponent()] as $type => $component) {
+            $previews->register($type, static function (PreviewEnvironment $env) use ($type, $component): void {
+                $env->components->register($type, $component);
+                $env->renderers->registerFor($type, new PrimitivesHtmlRenderer(new AlpineRuntimeAdapter(), $env->codec));
+            });
+        }
+        $list = static fn (array $repeat): array => ['children' => [['type' => 'stack', 'props' => ['repeat' => $repeat]]]];
+        $build = static fn (array $props): ComponentRegistryInterface => $previews->build('revision', new XhtmlStateTransferCodec(), 'stack', $props)->components;
+
+        $components = $build($list(['items' => [], 'template' => ['type' => 'badge'], 'empty' => ['type' => 'callout']]));
+        self::assertSame([true, true], [$components->has('badge'), $components->has('callout')]);
+        self::assertFalse($build($list(['template' => ['type' => 'badge']]))->has('callout'), 'control: only what is named is built');
+        $this->refuses('preview_not_configured', static fn () => $build($list(['template' => ['type' => 'data-table']])));
+        $this->refuses('preview_not_configured', static fn () => $build($list(['template' => ['type' => 'badge'], 'empty' => ['type' => 'data-table']])));
     }
     public function testReviewWireSavesSelectsPromotesAndRestoresWithExplicitSelection(): void
     {

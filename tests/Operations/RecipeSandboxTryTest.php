@@ -90,4 +90,41 @@ final class RecipeSandboxTryTest extends TestCase
         $traversal = ($tryOp->handler)(['recipe' => '../etc/passwd']);
         self::assertFalse($traversal['ok'] ?? true);
     }
+
+    /** The name is wrong whether or not an app booted, and that is what the caller can correct. */
+    public function testANameThatIsAPathIsRefusedBeforeTheKernelIsAsked(): void
+    {
+        $try = $this->tryIn(new DIContainer());
+
+        self::assertSame(['ok' => false, 'error' => '«../etc/passwd» is not a recipe name: a recipe is named, not located'], $try(['recipe' => '../etc/passwd']));
+        self::assertSame('no kernel: recipe:try needs a booted app', $try(['recipe' => 'notes'])['error'] ?? null, 'control: a name that is a name goes on');
+    }
+
+    /** A preview that could not be written is not a preview: nothing names a file that is not there. */
+    public function testATrialItCannotWriteIsNotReportedAsOne(): void
+    {
+        $container = new DIContainer();
+        $container->registerService(Kernel::class, Kernel::boot(['root' => $this->root, 'container' => $container, 'plugins' => []]));
+        mkdir($this->root . '/var/trials', 0o775, true);
+        $mask = umask(0o777);
+        try {
+            $result = $this->tryIn($container)(['recipe' => 'notes']);
+        } finally {
+            umask($mask);
+        }
+
+        self::assertSame(['ok' => false, 'error' => 'cannot write the preview of this trial under var/trials/'], $result);
+        self::assertSame([], glob($this->root . '/var/trials/*'), 'and it leaves no empty trial behind');
+    }
+
+    /** @return \Closure(array<string, mixed>): array<string, mixed> */
+    private function tryIn(DIContainer $container): \Closure
+    {
+        foreach ((new RecipeOperations($container))->operations() as $operation) {
+            if ($operation->name === 'recipe:try') {
+                return ($operation->handler)(...);
+            }
+        }
+        self::fail('recipe:try is not declared');
+    }
 }

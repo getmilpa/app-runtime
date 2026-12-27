@@ -76,8 +76,8 @@ final readonly class ScreenComponents implements ComponentRegistryInterface, Lis
     }
 
     /**
-     * The contracts behind every name, the one called `$first` before the rest: an opaque registry answers for a name it
-     * cannot list.
+     * The contracts behind every name, the one called `$first` before the rest and only there: an opaque registry answers
+     * for a name it cannot list.
      *
      * @return iterable<ComponentContract>
      */
@@ -86,7 +86,7 @@ final readonly class ScreenComponents implements ComponentRegistryInterface, Lis
         if ($this->has($first)) {
             yield $this->get($first)::contract();
         }
-        foreach ($this->names() as $name) {
+        foreach (array_diff($this->names(), [$first]) as $name) {
             yield $this->get($name)::contract();
         }
     }

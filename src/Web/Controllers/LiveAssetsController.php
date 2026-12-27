@@ -18,7 +18,6 @@ use Milpa\AppRuntime\Web\ComponentFiles;
 use Milpa\AppRuntime\Web\ThemeStore;
 use Milpa\AppRuntime\Web\WebAssets;
 use Milpa\Live\Support\ClientRuntime;
-use Nyholm\Psr7\Response;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
@@ -43,23 +42,19 @@ final class LiveAssetsController
     /** The stylesheet or script one of the house's components declares. Its name carries its content, so it never changes. */
     public function component(ServerRequestInterface $request): ResponseInterface
     {
-        $name = basename($request->getUri()->getPath());
-        $file = $this->files?->file($name);
-        if ($file === null) {
-            return new Response(404, ['Content-Type' => 'text/plain; charset=utf-8'], 'no component of this house declares ' . $name);
-        }
+        $file = $this->files?->file(basename($request->getUri()->getPath()));
 
-        return new Response(200, ['Content-Type' => $file['type'], 'Cache-Control' => 'public, max-age=31536000, immutable'], $file['body']);
+        return $file === null
+            ? WebAssets::missing('no component of this house declares that file')
+            : WebAssets::served($file['type'], 'public, max-age=31536000, immutable', $file['body']);
     }
 
     /** The house's theme as the stylesheet a page links when somebody customized it. */
     public function theme(ServerRequestInterface $request): ResponseInterface
     {
-        if ($this->theme === null) {
-            return new Response(404);
-        }
-
-        return new Response(200, ['Content-Type' => 'text/css; charset=utf-8', 'Cache-Control' => 'public, max-age=3600'], $this->theme->current()->toCss());
+        return $this->theme === null
+            ? WebAssets::missing('this house keeps no theme')
+            : WebAssets::served('text/css; charset=utf-8', 'public, max-age=3600', $this->theme->current()->toCss());
     }
 
     /** `milpa-live.js` — the local runtime (frozen contract: never touches the network). */
@@ -89,14 +84,9 @@ final class LiveAssetsController
     private function file(string $name): ResponseInterface
     {
         $path = ClientRuntime::path($name);
-        if ($path === null) {
-            return new Response(404, ['Content-Type' => 'text/plain; charset=utf-8'], "{$name} is not shipped by the installed milpa/live-web");
-        }
 
-        return new Response(
-            200,
-            ['Content-Type' => ClientRuntime::contentType(), 'Cache-Control' => 'public, max-age=3600'],
-            (string) file_get_contents($path),
-        );
+        return $path === null
+            ? WebAssets::missing('the installed milpa/live-web does not ship that file')
+            : WebAssets::served(ClientRuntime::contentType(), 'public, max-age=3600', (string) file_get_contents($path));
     }
 }

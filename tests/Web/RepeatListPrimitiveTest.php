@@ -150,4 +150,112 @@ final class RepeatListPrimitiveTest extends TestCase
         self::assertInstanceOf(InvalidScreenTree::class, $err3);
         self::assertStringContainsString('markup', $err3->getMessage());
     }
+
+    /** An item fills what a component says. Which component it is belongs to whoever declared the screen, at any depth. */
+    public function testAnItemNeverChoosesAComponent(): void
+    {
+        $inner = static fn (string $label): array => [['type' => 'stack', 'props' => ['children' => [['type' => '$item.kind', 'props' => ['label' => $label]]]]]];
+        $expanded = RepeatExpander::expand('stack', ['repeat' => [
+            'items' => [['kind' => 'data-table']],
+            'template' => ['type' => 'stack', 'props' => ['children' => $inner('$item.kind')]],
+        ]]);
+
+        self::assertSame([['type' => 'stack', 'props' => ['children' => $inner('data-table')]]], $expanded);
+    }
+
+    /** `$index` is the position, so no item can go by that name: its fields would be read as the number and a dot. */
+    public function testAnItemCannotBeCalledIndex(): void
+    {
+        $repeat = static fn (string $as): array => ['repeat' => ['as' => $as, 'items' => [], 'template' => ['type' => 'badge']]];
+        ScreenTree::validate('stack', $repeat('indexed'), ['badge', 'stack']);
+
+        $this->expectExceptionObject(new InvalidScreenTree('props.repeat.as', 'repeat.as must be a valid identifier other than index'));
+        ScreenTree::validate('stack', $repeat('index'), ['badge', 'stack']);
+    }
+
+    /** Raw markup has no name that passes, however it is written, and a name that only resembles one is not refused. */
+    public function testNoSpellingOfRawMarkupPasses(): void
+    {
+        $refused = static function (string $key): bool {
+            try {
+                ScreenTree::validate('stack', ['repeat' => ['template' => ['type' => 'badge', 'props' => ['deep' => [[$key => 'x']]]]]], ['badge', 'stack']);
+            } catch (InvalidScreenTree $error) {
+                return str_contains($error->getMessage(), 'raw markup');
+            }
+
+            return false;
+        };
+        foreach (['html', 'HTML', 'innerHtml', 'childrenHtml', 'inner_html', 'bodyHTML'] as $key) {
+            self::assertTrue($refused($key), $key);
+        }
+        foreach (['label', 'htmlFor', 'html5'] as $key) {
+            self::assertFalse($refused($key), $key);
+        }
+    }
+
+    /** The door a person and an agent use: what it refuses as a child it refuses repeated, and keeps nothing. */
+    public function testWhatIsRefusedAsAChildIsRefusedRepeated(): void
+    {
+        $declare = $this->declareDoor();
+        $wrong = [
+            'who sees it' => [['type' => 'badge', 'props' => ['label' => 'x'], 'visibleWhen' => 'hasScope: orders:read'], 'visibleWhen'],
+            'what it is' => [['type' => 'nobody-has-this', 'props' => []], 'type'],
+            'what is inside' => [['type' => 'stack', 'props' => ['children' => [['type' => 'nobody-has-this']]]], 'props.children.0.type'],
+        ];
+        foreach ($wrong as $which => [$part, $at]) {
+            $places = [
+                'props.children.0.' => ['children' => [$part]],
+                'props.repeat.template.' => ['repeat' => ['template' => $part]],
+                'props.repeat.empty.' => ['repeat' => ['template' => ['type' => 'badge', 'props' => ['label' => 'x']], 'empty' => $part]],
+                'props.children.0.props.repeat.template.' => ['children' => [['type' => 'stack', 'props' => ['repeat' => ['template' => $part]]]]],
+            ];
+            foreach ($places as $place => $props) {
+                $answer = $declare(['name' => 'orders', 'type' => 'stack', 'props' => $props]);
+                self::assertSame([false, $place . $at], [$answer['ok'] ?? null, $answer['path'] ?? null], $which);
+            }
+        }
+        self::assertSame([], glob($this->root . '/var/*screens*') ?: [], 'nothing was kept');
+
+        $fine = ['type' => 'badge', 'props' => ['label' => '$item.id'], 'visibleWhen' => ['hasScope' => 'orders:read']];
+        self::assertTrue($declare(['name' => 'orders', 'type' => 'stack', 'props' => ['repeat' => ['items' => [['id' => '1']], 'template' => $fine]]])['ok'] ?? null, 'control');
+        self::assertNotSame([], glob($this->root . '/var/*screens*') ?: [], 'control: this is where a screen is kept');
+    }
+
+    /** @return \Closure(array<string, mixed>): array<string, mixed> */
+    private function declareDoor(): \Closure
+    {
+        $container = new DIContainer();
+        $kernel = Kernel::boot(['root' => $this->root, 'container' => $container, 'config' => ['live' => ['secret' => str_repeat('r', 32)]], 'plugins' => [LivePlugin::class]]);
+        $container->registerService(Kernel::class, $kernel);
+        foreach ($kernel->plugins() as $plugin) {
+            foreach ($plugin instanceof LivePlugin ? $plugin->operations() : [] as $operation) {
+                if ($operation->name === 'screen:declare') {
+                    return ($operation->handler)(...);
+                }
+            }
+        }
+        self::fail('screen:declare is not there');
+    }
+
+    /** What decides who sees a repeated part is judged when the screen is declared, as it is for any other part. */
+    public function testWhoSeesARepeatedPartIsJudgedWhenItIsDeclared(): void
+    {
+        foreach (['template' => 'template', 'empty' => 'empty', 'template.props.children.0' => 'template'] as $at => $part) {
+            $declare = static function (mixed $visibleWhen) use ($at, $part): void {
+                $parts = ['template' => ['type' => 'badge'], 'empty' => ['type' => 'badge']];
+                $judged = ['type' => 'badge', 'visibleWhen' => $visibleWhen];
+                $parts[$part] = $at === $part ? $judged : ['type' => 'stack', 'props' => ['children' => [$judged]]];
+                ScreenTree::validate('stack', ['repeat' => $parts], ['badge', 'stack']);
+            };
+            $declare(['hasScope' => 'orders:read']);
+            foreach (['hasScope: orders:read', null, [], ['hasScopes' => 'orders:read']] as $wrong) {
+                try {
+                    $declare($wrong);
+                    self::fail($at . ' accepted ' . json_encode($wrong, \JSON_THROW_ON_ERROR));
+                } catch (InvalidScreenTree $error) {
+                    self::assertSame('props.repeat.' . $at . '.visibleWhen', $error->path);
+                }
+            }
+        }
+    }
 }

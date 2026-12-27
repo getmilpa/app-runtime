@@ -18,10 +18,14 @@ use Milpa\AppRuntime\Web\ComponentFiles;
 use Milpa\AppRuntime\Web\Controllers\LiveAssetsController;
 use Milpa\AppRuntime\Web\LivePlugin;
 use Milpa\AppRuntime\Web\PreviewEnvironment;
+use Milpa\AppRuntime\Web\ScreenComponents;
 use Milpa\AppRuntime\Web\ScreenPreviewRegistry;
+use Milpa\AppRuntime\Web\ScreenStore;
 use Milpa\Container\DIContainer;
 use Milpa\Live\Assets\ComponentAssetOrchestrator;
 use Milpa\Live\Contracts\Component\ComponentDefinitionInterface;
+use Milpa\Live\Rendering\ComponentRendererRegistry;
+use Milpa\Live\Runtime\InMemoryComponentRegistry;
 use Milpa\Live\ValueObjects\ComponentContext;
 use Milpa\Live\ValueObjects\ComponentContract;
 use Milpa\Live\ValueObjects\ComponentPresentation;
@@ -95,6 +99,20 @@ final class ComponentFilesTest extends TestCase
 
         self::assertSame(404, (new LiveAssetsController())->component($asked)->getStatusCode());
         self::assertSame(404, (new LiveAssetsController())->theme($asked)->getStatusCode());
+    }
+
+    /** A house with many components reads each contract once, the one a file name points at before the others. */
+    public function testTheLikeliestContractComesFirstAndOnce(): void
+    {
+        $root = sys_get_temp_dir() . '/component-files-' . bin2hex(random_bytes(6));
+        $registry = new InMemoryComponentRegistry();
+        foreach (['card', 'tally', 'table'] as $name) {
+            $registry->register($name, new PreviewOnly());
+        }
+        $components = new ScreenComponents($registry, new ComponentRendererRegistry(), new ScreenStore($root . '/screens.json'));
+
+        self::assertCount(3, [...$components->contracts('tally')]);
+        self::assertCount(3, [...$components->contracts('nobody')], 'a name the house does not have changes nothing');
     }
 
     /** The live wire answers for a component the host registered under another word, and the preview wire for its own. */

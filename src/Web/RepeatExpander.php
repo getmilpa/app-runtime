@@ -46,8 +46,9 @@ final class RepeatExpander
             throw new InvalidScreenTree($at, 'repeat must be an object');
         }
         if (array_key_exists('as', $repeat)) {
-            if (!\is_string($repeat['as']) || preg_match(self::ALIAS_PATTERN, $repeat['as']) !== 1) {
-                throw new InvalidScreenTree($at . '.as', 'repeat.as must be a valid identifier');
+            // `$index` is the position, and an item under that name would never be read.
+            if (!\is_string($repeat['as']) || $repeat['as'] === 'index' || preg_match(self::ALIAS_PATTERN, $repeat['as']) !== 1) {
+                throw new InvalidScreenTree($at . '.as', 'repeat.as must be a valid identifier other than index');
             }
         }
         if (array_key_exists('items', $repeat)) {
@@ -68,6 +69,7 @@ final class RepeatExpander
             throw new InvalidScreenTree($at . '.template.props', 'repeat.template.props must be an object');
         }
         self::refuseMarkupKeys($template, $at . '.template');
+        ScreenTree::judgeWhenItIsSeen($template, $at . '.template.');
         ScreenTree::validate($template['type'], $templateProps, $types, $at . '.template.');
 
         if (array_key_exists('empty', $repeat) && $repeat['empty'] !== null) {
@@ -80,8 +82,29 @@ final class RepeatExpander
                 throw new InvalidScreenTree($at . '.empty.props', 'repeat.empty.props must be an object');
             }
             self::refuseMarkupKeys($empty, $at . '.empty');
+            ScreenTree::judgeWhenItIsSeen($empty, $at . '.empty.');
             ScreenTree::validate($empty['type'], $emptyProps, $types, $at . '.empty.');
         }
+    }
+
+    /**
+     * The components a `repeat` may paint, whatever its data turns out to be: what it repeats, and what stands in for an
+     * empty list.
+     *
+     * @param array<string, mixed> $props container props
+     *
+     * @return list<array{type: string, props?: array<string, mixed>}>
+     *
+     * @throws InvalidScreenTree
+     */
+    public static function parts(string $containerType, array $props): array
+    {
+        if (!array_key_exists('repeat', $props)) {
+            return [];
+        }
+        self::validate($containerType, $props['repeat'], []);
+
+        return array_values(array_filter([$props['repeat']['template'], $props['repeat']['empty'] ?? null]));
     }
 
     /**
@@ -116,38 +139,20 @@ final class RepeatExpander
         $expanded = [];
         foreach ($items as $index => $item) {
             /** @var array{type: string, props?: array<string, mixed>, visibleWhen?: mixed} $node */
-            $node = self::interpolateNode($repeat['template'], $alias, $item, $index);
+            $node = self::interpolateValue($repeat['template'], $alias, $item, $index);
             $expanded[] = $node;
         }
 
         return $expanded;
     }
 
-    /**
-     * @param array<string, mixed> $node
-     *
-     * @return array<string, mixed>
-     */
-    private static function interpolateNode(array $node, string $alias, mixed $item, int $index): array
-    {
-        $out = [];
-        foreach ($node as $key => $value) {
-            if ($key === 'type') {
-                $out[$key] = $value;
-                continue;
-            }
-            $out[$key] = self::interpolateValue($value, $alias, $item, $index);
-        }
-
-        return $out;
-    }
-
+    /** Fill what a template says with an item. A `type` is never filled, at any depth: data does not choose a component. */
     private static function interpolateValue(mixed $value, string $alias, mixed $item, int $index): mixed
     {
         if (\is_array($value)) {
             $result = [];
             foreach ($value as $k => $v) {
-                $result[$k] = self::interpolateValue($v, $alias, $item, $index);
+                $result[$k] = $k === 'type' ? $v : self::interpolateValue($v, $alias, $item, $index);
             }
 
             return $result;
@@ -208,7 +213,7 @@ final class RepeatExpander
     {
         foreach ($node as $key => $value) {
             $at = $path . '.' . $key;
-            if (\is_string($key) && preg_match('/(^html\n?\z|Html\n?\z)/i', $key) === 1) {
+            if (\is_string($key) && preg_match('/html\z/i', $key) === 1) {
                 throw new InvalidScreenTree($at, 'a repeat template composes components; it never carries raw markup');
             }
             if (\is_array($value)) {

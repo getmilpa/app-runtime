@@ -23,6 +23,7 @@ use Milpa\AppRuntime\Web\LocalPath;
 use Milpa\AppRuntime\Web\PasskeyInvitations;
 use Milpa\AppRuntime\Web\RegisteredCredentialIds;
 use Milpa\AppRuntime\Web\SessionCookie;
+use Milpa\AppRuntime\Web\WebAssets;
 use Milpa\Auth\WebAuthn\ChallengeStore;
 use Milpa\Auth\WebAuthn\PasskeyAuthenticator;
 use Milpa\Auth\WebAuthn\PasskeyCredentialStore;
@@ -305,19 +306,15 @@ final class PasskeyController
         $name = basename(parse_url((string) $request->getUri()->getPath(), \PHP_URL_PATH) ?: '');
         $file = DesignTokens::path($name === '' ? DesignTokens::TOKENS : $name);
         if ($file === null && $name !== '' && $name !== DesignTokens::TOKENS) {
-            return new Response(404, ['Content-Type' => 'text/plain; charset=utf-8'], 'this package does not ship ' . $name);
+            return WebAssets::missing();
         }
         if ($file === null) {
             // Said, not guessed: a surface that silently serves an empty stylesheet looks styled and
             // is not, and the next person debugs CSS instead of an install.
-            return new Response(500, ['Content-Type' => 'text/plain; charset=utf-8'], 'the design tokens are not installed: milpa/live-web ships them');
+            return WebAssets::missing('the design tokens are not installed: milpa/live-web ships them', 500);
         }
 
-        return new Response(
-            200,
-            ['Content-Type' => DesignTokens::contentType($name), 'Cache-Control' => 'public, max-age=300'],
-            (string) file_get_contents($file),
-        );
+        return WebAssets::served(DesignTokens::contentType($name), 'public, max-age=300', (string) file_get_contents($file));
     }
 
     /**
@@ -432,16 +429,10 @@ final class PasskeyController
         if ($file === null) {
             $mark = self::markAssets()->files()[$name] ?? null;
 
-            return $mark === null
-                ? new Response(404, ['Content-Type' => 'text/plain; charset=utf-8'], 'this package does not ship ' . $name)
-                : new Response(200, ['Content-Type' => $mark['type'], 'Cache-Control' => 'no-cache'], $mark['body']);
+            return $mark === null ? WebAssets::missing() : WebAssets::served($mark['type'], 'no-cache', $mark['body']);
         }
 
-        return new Response(
-            200,
-            ['Content-Type' => GateCeremonyAssets::contentType($name), 'Cache-Control' => 'no-cache'],
-            (string) file_get_contents($file),
-        );
+        return WebAssets::served(GateCeremonyAssets::contentType($name), 'no-cache', (string) file_get_contents($file));
     }
 
     /**

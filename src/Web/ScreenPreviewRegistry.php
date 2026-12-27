@@ -69,7 +69,7 @@ final class ScreenPreviewRegistry
             if (!$env->components->has($type) || $env->components->get($type)::contract()->name !== $type || $env->renderers->resolveFor($type, \Milpa\Live\ValueObjects\RenderTarget::HTML) === null) {
                 throw new \DomainException('preview_not_configured');
             }
-            foreach (ScreenTree::children($type, $props) as $child) {
+            foreach ([...ScreenTree::children($type, $props), ...RepeatExpander::parts($type, $props)] as $child) {
                 $visit($child['type'], $child['props'] ?? []);
             }
         };

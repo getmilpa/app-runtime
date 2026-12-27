@@ -52,19 +52,32 @@ final class WebAssets
         return ComponentStyles::path($name) ?? DesignTokens::path($name);
     }
 
-    /** Answers one of the files by the last segment of `$path`, or a 404 that names it. */
+    /** Answers one of the files by the last segment of `$path`, or a 404. */
     public static function answer(string $path): ResponseInterface
     {
         $name = basename($path);
         $file = self::path($name);
         if ($file === null) {
-            return new Response(404, ['Content-Type' => 'text/plain; charset=utf-8'], 'this package does not ship ' . $name);
+            return self::missing();
         }
 
-        return new Response(200, [
-            'Content-Type' => str_ends_with($name, '.js') ? ClientRuntime::contentType() : DesignTokens::contentType($name),
-            'Cache-Control' => 'public, max-age=3600',
-        ], (string) file_get_contents($file));
+        return self::served(
+            str_ends_with($name, '.js') ? ClientRuntime::contentType() : DesignTokens::contentType($name),
+            'public, max-age=3600',
+            (string) file_get_contents($file),
+        );
+    }
+
+    /** A file, for a browser to take as `$type` or not at all. Every door that answers one answers through here. */
+    public static function served(string $type, string $cache, string $body): ResponseInterface
+    {
+        return new Response(200, ['Content-Type' => $type, 'Cache-Control' => $cache, 'X-Content-Type-Options' => 'nosniff'], $body);
+    }
+
+    /** The answer when there is no such file. It never repeats the name, which is whatever somebody asked for. */
+    public static function missing(string $why = 'nothing here has that name', int $status = 404): ResponseInterface
+    {
+        return new Response($status, ['Content-Type' => 'text/plain; charset=utf-8', 'X-Content-Type-Options' => 'nosniff'], $why);
     }
 
     /**

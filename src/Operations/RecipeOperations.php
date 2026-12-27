@@ -48,7 +48,7 @@ final class RecipeOperations implements CommandProvider
     }
 
     /**
-     * The operations this group contributes: `recipe:apply`, `recipe:plan`, and `recipe:list`.
+     * The operations this group contributes: `recipe:apply`, `recipe:plan`, `recipe:try` and `recipe:list`.
      *
      * @return list<Operation>
      */
@@ -410,12 +410,16 @@ final class RecipeOperations implements CommandProvider
      */
     private function tryRecipe(array $input): array
     {
+        $name = \is_string($input['recipe'] ?? null) ? trim($input['recipe']) : '';
+        $refused = $this->refuseUnlessNamed($name);
+        if ($refused !== null) {
+            return $refused;
+        }
         $kernel = $this->kernel();
         if ($kernel === null) {
             return ['ok' => false, 'error' => 'no kernel: recipe:try needs a booted app'];
         }
         $root = $kernel->root();
-        $name = \is_string($input['recipe'] ?? null) ? trim($input['recipe']) : '';
         $loaded = $this->load($name, $root);
         if (!$loaded instanceof Recipe) {
             return $loaded;
@@ -446,10 +450,13 @@ final class RecipeOperations implements CommandProvider
             ),
             'promoteCommand' => $plan->report['next'],
         ];
-        file_put_contents(
-            $previewDir . '/preview.json',
-            json_encode($summary, \JSON_THROW_ON_ERROR | \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) . "\n",
-        );
+        $preview = json_encode($summary, \JSON_THROW_ON_ERROR | \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) . "\n";
+        if (@file_put_contents($previewDir . '/preview.json', $preview) === false) {
+            @unlink($previewDir . '/preview.json');
+            @rmdir($previewDir);
+
+            return ['ok' => false, 'error' => 'cannot write the preview of this trial under var/trials/'];
+        }
 
         return [
             'ok' => true,

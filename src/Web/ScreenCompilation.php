@@ -14,9 +14,6 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Web;
 
-use Milpa\Live\Expressions\BoundedPredicate;
-use Milpa\Live\Expressions\InvalidPredicateException;
-
 /**
  * One compilation of a screen: the tree somebody wrote, or the one the house kept, for the readers it was asked for
  * (greenhouse decisions/0675). {@see ScreenCompiler} starts each with what the house has at that moment; everything it
@@ -88,12 +85,15 @@ final class ScreenCompilation
             if (\array_key_exists('word', $child)) {
                 throw new InvalidScreenTree($part . 'word', 'a part names a word as its type, and the house writes which version it was compiled with; it is not written by hand');
             }
-            self::judgeWhenItIsSeen($child, $part);
+            ScreenTree::judgeWhenItIsSeen($child, $part);
             $compiled = $this->written($child['type'], $child['props'] ?? [], at: $part, depth: $depth + 1);
             if ($compiled['props'] === [] && !isset($child['props'])) {
                 unset($compiled['props']);
             }
             $props['children'][$index] = $compiled + $child;
+        }
+        if (\array_key_exists('repeat', $props)) {
+            RepeatExpander::validate($type, $props['repeat'], $this->types, $at);
         }
 
         return ['type' => $type, 'props' => $this->bound($type, [...$props, ...$data], $at, strict: $at === '')];
@@ -334,24 +334,6 @@ final class ScreenCompilation
         }
 
         return ['source' => $binding] + $props;
-    }
-
-    /**
-     * A part says when it is seen with a predicate, or is seen by everybody. Anything else would be painted for whoever
-     * was meant not to see it.
-     *
-     * @param array<string, mixed> $child
-     */
-    private static function judgeWhenItIsSeen(array $child, string $at): void
-    {
-        if (!\array_key_exists('visibleWhen', $child)) {
-            return;
-        }
-        try {
-            BoundedPredicate::validate(\is_array($child['visibleWhen']) ? $child['visibleWhen'] : []);
-        } catch (InvalidPredicateException $error) {
-            throw new InvalidScreenTree($at . 'visibleWhen', $error->getMessage());
-        }
     }
 
     /**

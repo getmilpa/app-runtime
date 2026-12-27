@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Web;
 
 use Milpa\Live\Expressions\BoundedPredicate;
+use Milpa\Live\Expressions\InvalidPredicateException;
 
 /** The tree grammar shared by declaration and rendering; no malformed child is silently discarded. */
 final class ScreenTree
@@ -33,6 +34,7 @@ final class ScreenTree
             throw new InvalidScreenTree($path . 'type', 'unknown component type: ' . $type);
         }
         foreach (self::children($type, $props, $path) as $index => $child) {
+            self::judgeWhenItIsSeen($child, $path . 'props.children.' . $index . '.');
             self::validate($child['type'], $child['props'] ?? [], $types, $path . 'props.children.' . $index . '.');
         }
         if (array_key_exists('repeat', $props)) {
@@ -73,6 +75,26 @@ final class ScreenTree
         }
 
         return $children;
+    }
+
+    /**
+     * A part says when it is seen with a predicate, or is seen by everybody. Anything else would be painted for whoever
+     * was meant not to see it.
+     *
+     * @param array<array-key, mixed> $child
+     *
+     * @throws InvalidScreenTree
+     */
+    public static function judgeWhenItIsSeen(array $child, string $at): void
+    {
+        if (!\array_key_exists('visibleWhen', $child)) {
+            return;
+        }
+        try {
+            BoundedPredicate::validate(\is_array($child['visibleWhen']) ? $child['visibleWhen'] : []);
+        } catch (InvalidPredicateException $error) {
+            throw new InvalidScreenTree($at . 'visibleWhen', $error->getMessage());
+        }
     }
 
     /**
