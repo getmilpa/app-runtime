@@ -56,9 +56,9 @@ final class ScreenOperations implements CommandProvider
         /**
          * WHY the registry is absent, when the host knows — so the refusal names the fix instead of the
          * symptom. «The registry is not mounted» is true and useless: the reader cannot mount a registry,
-         * but can set a secret (greenhouse evidence/0995).
+         * but can set a secret (greenhouse evidence/0995). An {@see Unmounted} says the reason and the remedy apart.
          *
-         * @var \Closure(): ?string|null
+         * @var \Closure(): (string|\Stringable|null)|null
          */
         private readonly ?\Closure $unmountedBecause = null,
         /**
@@ -114,11 +114,16 @@ final class ScreenOperations implements CommandProvider
         return [
             ...($this->registry === null ? [] : [new Operation(
                 name: 'screen:types',
-                description: 'List registered components that can render as HTML screens and round-trip actions. Names come from the live registry, including plugins registered after boot.',
-                handler: fn (array $input): array => ($this->registry)()?->catalogue() ?? ['types' => [], 'unavailable' => []],
+                description: 'List registered components that can render as HTML screens and round-trip actions. Names come from the live registry, including plugins registered after boot. When it is not mounted, operational is false and reason and remedy say why and what to do.',
+                handler: fn (array $input): array => $this->types(),
                 inputSchema: self::NO_INPUT,
                 effects: EffectProfile::readOnly(),
-                outputSchema: ['type' => 'object', 'properties' => ['types' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => ['name' => ['type' => 'string']]]]]],
+                outputSchema: ['type' => 'object', 'properties' => [
+                    'types' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => ['name' => ['type' => 'string']]]],
+                    'operational' => ['type' => 'boolean', 'description' => 'Whether screens can be declared and served here now.'],
+                    'reason' => ['type' => 'string', 'description' => 'Why not, when they cannot.'],
+                    'remedy' => ['type' => ['string', 'null'], 'description' => 'What to do about it, when the house knows.'],
+                ]],
             )]),
             ...($this->readings === null ? [] : [new Operation(
                 name: 'screen:readings',
@@ -291,6 +296,23 @@ final class ScreenOperations implements CommandProvider
             . (\is_string($served['plugin'] ?? null) && $served['plugin'] !== '' ? ' of plugin ' . $served['plugin'] : '')
             . (\is_string($served['host'] ?? null) ? ' on host ' . $served['host'] : '')
             . (ScreenRoute::key($path) === ScreenRoute::key($route) ? '' : " ({$path})");
+    }
+
+    /**
+     * The types a screen can be declared as — or, with the live wire closed, that there are none and why. An empty list
+     * alone read the same as a house with no components (greenhouse decisions/0674).
+     *
+     * @return array<string, mixed>
+     */
+    private function types(): array
+    {
+        $catalogue = $this->registry !== null ? ($this->registry)()?->catalogue() : null;
+        if ($catalogue !== null) {
+            return $catalogue + ['operational' => true];
+        }
+        $because = Unmounted::from($this->unmountedBecause !== null ? ($this->unmountedBecause)() : null);
+
+        return ['types' => [], 'unavailable' => [], 'operational' => false, 'reason' => $because->reason, 'remedy' => $because->remedy];
     }
 
     /**

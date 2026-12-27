@@ -494,15 +494,18 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
      * «boot-time notice» is actually delivered: to the operation a person runs and the refusal they
      * read, instead of to nobody (greenhouse evidence/0995).
      */
-    private function whyUnmounted(): ?string
+    private function whyUnmounted(): ?Unmounted
     {
         if (! class_exists(LiveEndpoint::class)) {
-            return 'milpa/live-web is not installed — `composer require milpa/live-web`';
+            return new Unmounted('milpa/live-web is not installed', '`composer require milpa/live-web`');
         }
         if ($this->secret() === null) {
-            return 'the live wire has no secret, so it stayed closed on purpose — declare one (32 or more random bytes, chosen by you, '
-                . 'never generated) in the secrets overlay, the house\'s place for secrets: `' . Capabilities::cli() . 'provider:declare '
-                . '--key=live.secret --file=<a file outside this app> --sign`. Not in config/app.php: that file is versioned.';
+            return new Unmounted(
+                'the live wire has no secret, so it stayed closed on purpose',
+                'declare one (32 or more random bytes, chosen by you, never generated) in the secrets overlay, the house\'s place for '
+                . 'secrets: `' . Capabilities::cli() . 'provider:declare --key=live.secret --file=<a file outside this app> --sign`. '
+                . 'Not in config/app.php: that file is versioned.',
+            );
         }
 
         return null;
