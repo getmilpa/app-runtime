@@ -1,6 +1,19 @@
 # Changelog
 
 
+## [0.255.0](https://github.com/getmilpa/app-runtime/compare/v0.254.2...v0.255.0) (2026-12-27)
+
+
+### Features
+
+* **readiness:** implement operational readiness contract and hybrid turn offering ([641728e](https://github.com/getmilpa/app-runtime/commit/641728e1382edee63e1e56e683ddb4cbe72f1c92))
+* **runtime:** unify MCP -32602, add portable-plus-gen staleness, and harden action invoker ([9a70f9a](https://github.com/getmilpa/app-runtime/commit/9a70f9a4d31582dcf1405c8597620b7efd424267))
+
+
+### Bug Fixes
+
+* **web:** preserve ScreenDrafts BC and guard nested words and budgets ([2451baa](https://github.com/getmilpa/app-runtime/commit/2451baae07d824eed680c6b224f2a102fd3e6481))
+
 ## [0.254.2](https://github.com/getmilpa/app-runtime/compare/v0.254.1...v0.254.2) (2026-12-27)
 
 
