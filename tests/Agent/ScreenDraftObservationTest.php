@@ -13,6 +13,7 @@ use Milpa\AppRuntime\Agent\ScreenDraftObservation;
 use Milpa\AppRuntime\Agent\TrialAwareRegistry;
 use Milpa\AppRuntime\Agent\TrialRouter;
 use Milpa\AppRuntime\Agent\TrialRunner;
+use Milpa\AppRuntime\Web\ScreenCompiler;
 use Milpa\AppRuntime\Web\ScreenDraftOperations;
 use Milpa\AppRuntime\Web\ScreenDrafts;
 use Milpa\AppRuntime\Web\ScreenStore;
@@ -38,8 +39,7 @@ final class ScreenDraftObservationTest extends TestCase
         $this->root = sys_get_temp_dir() . '/milpa-draft-observation-' . bin2hex(random_bytes(6));
         mkdir($this->root);
         $this->active = new ScreenStore($this->root . '/screens.json');
-        $this->drafts = new ScreenDrafts($this->active, $this->root . '/drafts', static function (): void {
-        }, fn () => $this->build);
+        $this->drafts = new ScreenDrafts($this->active, $this->root . '/drafts', new ScreenCompiler(), fn () => $this->build);
     }
 
     protected function tearDown(): void

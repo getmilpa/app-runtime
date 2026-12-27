@@ -13,13 +13,9 @@ namespace Milpa\AppRuntime\Web;
 final readonly class ScreenDrafts
 {
     /**
-     * `$compile` answers what a word of the house stands for — given a screen's name, the word, its inputs and the
-     * scopes of a reader — or null when the type is no word.
-     *
-     * @param \Closure(string,string,array<string,mixed>):void                            $validate
-     * @param (\Closure(string,string,array<string,mixed>,list<string>):?Definition)|null $compile
+     * @param \Closure(): string $build what the app is made of now: a revision is of one build
      */
-    public function __construct(private ScreenStore $active, private string $directory, private \Closure $validate, private \Closure $build, private ?\Closure $compile = null)
+    public function __construct(private ScreenStore $active, private string $directory, private ScreenCompiler $compiler, private \Closure $build)
     {
     }
 
@@ -52,41 +48,64 @@ final readonly class ScreenDrafts
             throw new \DomainException('invalid_name');
         }
         $definition = $this->definitionFor($name, $type, $props);
-        $this->admit($name, $definition);
+        $this->compiler->admit($name, $definition);
         return $this->save(['kind' => 'draft','name' => $name,'before' => $this->active->definition($name),
             'definition' => $definition,'build' => ($this->build)()]);
     }
 
     /**
-     * What a type and its props propose for a screen: that component, or the tree a word of the house stands for —
-     * and the word, so what is activated keeps following it.
+     * What a type and its props propose for a screen, compiled as every door compiles it ({@see ScreenCompiler}): the tree,
+     * and the words in it, so what is activated keeps following them.
      *
      * @param array<string,mixed> $props
-     * @param list<string>        $scopes the scopes of who will read it: a word may have parts that ask for one
      *
      * @return Definition
      */
-    public function definitionFor(string $name, string $type, array $props, array $scopes = []): array
+    public function definitionFor(string $name, string $type, array $props): array
     {
-        $definition = ($this->compile === null ? null : ($this->compile)($name, $type, $props, $scopes)) ?? ['type' => $type,'props' => $props];
-        $definition['props']['name'] ??= $name;
-
-        return $definition;
+        try {
+            return $this->compiler->compile($name, $type, $props)['definition'];
+        } catch (InvalidScreenTree $error) {
+            // The review page knows this refusal by its code, in the language of whoever reads it.
+            throw $error->path === 'name' ? new \DomainException('invalid_name', previous: $error) : $error;
+        }
     }
 
     /**
-     * Refuse what cannot be shown. A part of a word that only some readers see is proposed too: whoever reviews may
-     * not hold its scope, so it is asked for here and not left for them to miss.
+     * What a revision shows a reader who holds these scopes, as its page will once it is active.
+     *
+     * @param array{definition: Definition} $draft
+     * @param list<string>                  $scopes
+     *
+     * @return Definition
+     */
+    public function shownTo(array $draft, array $scopes): array
+    {
+        return $this->compiler->proposed(self::withItsInputs($draft['definition']), $scopes);
+    }
+
+    /**
+     * What somebody would write to propose a definition again: its words by their name.
      *
      * @param Definition $definition
+     *
+     * @return array{type: string, props: array<string,mixed>}
      */
-    private function admit(string $name, array $definition): void
+    public function asWritten(array $definition): array
     {
-        ($this->validate)($name, $definition['type'], $definition['props']);
-        if (isset($definition['word'])) {
-            $whole = $this->definitionFor($name, $definition['word']['name'], $definition['word']['inputs'] ?? [], ['*']);
-            ($this->validate)($name, $whole['type'], $whole['props']);
-        }
+        return $this->compiler->asWritten($definition);
+    }
+
+    /**
+     * A revision always said the inputs of its word: one that does not is asked for them, instead of being taken as it is.
+     *
+     * @param Definition $definition
+     *
+     * @return Definition
+     */
+    private static function withItsInputs(array $definition): array
+    {
+        return isset($definition['word']) ? ['word' => $definition['word'] + ['inputs' => []]] + $definition : $definition;
     }
 
     /**
@@ -206,7 +225,11 @@ final readonly class ScreenDrafts
         }
         // Restoring the recorded baseline does not require that older type to offer a preview factory.
         if ($after !== null && $action === 'promotion') {
-            $this->admit($source['name'], $after);
+            try {
+                $this->compiler->admit($source['name'], self::withItsInputs($after));
+            } catch (InvalidScreenTree $error) {
+                throw $error->path === 'name' ? new \DomainException('invalid_name', previous: $error) : $error;
+            }
         }
         if (!$this->active->compareAndSwap($source['name'], self::hash($before), $after)) {
             throw new \DomainException('base_changed');

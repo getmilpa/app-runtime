@@ -8,7 +8,7 @@ namespace Milpa\AppRuntime\Tests\Agent;
 use Milpa\Agent\{AutonomyMode, PendingQuestion, ProgressReceipt, SessionStore};
 use Milpa\AiGateway\{AgentOrchestrator, LlmService};
 use Milpa\AppRuntime\Agent\{ConsentBridge, DeliveryExpectation, ObservedExecutor, SessionOptionTable, SessionToolGate, SterileLoopGuard};
-use Milpa\AppRuntime\Web\{ScreenDraftOperations, ScreenDrafts, ScreenStore};
+use Milpa\AppRuntime\Web\{ScreenCompiler, ScreenDraftOperations, ScreenDrafts, ScreenStore};
 use Milpa\Command\Operation;
 use Milpa\Command\Effect\{Authority, EffectProfile, Externality, Mutation, Reversibility, Subject};
 use Milpa\Console\McpProjector;
@@ -36,8 +36,7 @@ final class DeliveryTargetGateTest extends TestCase
         $active = new ScreenStore($this->root . '/screens.json');
         $active->declare(['name' => 'focus-delivery', 'type' => 'counter', 'props' => ['goal' => 3]]);
         $this->baseline = file_get_contents($this->root . '/screens.json');
-        $this->drafts = new ScreenDrafts($active, $this->root . '/drafts', static function (): void {
-        }, static fn (): string => 'test-build');
+        $this->drafts = new ScreenDrafts($active, $this->root . '/drafts', new ScreenCompiler(), static fn (): string => 'test-build');
     }
 
     /** Every case must preserve active state, including refusal paths. */

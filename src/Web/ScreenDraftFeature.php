@@ -45,32 +45,8 @@ final class ScreenDraftFeature
         $drafts = new ScreenDrafts(
             ScreenStore::fromConfig($liveConfig, $root),
             $root . '/var/screen-drafts',
-            static function (string $name, string $type, array $props) use ($screens, $previews): void {
-                if ($screens->conflicts($name, $type)) {
-                    throw new \DomainException('invalid_name');
-                }
-                ScreenTree::validate($type, $props, $screens->types());
-                if ($previews->types() === []) {
-                    throw new \DomainException('preview_not_configured');
-                }
-                try {
-                    ScreenTree::validate($type, $props, $previews->types());
-                } catch (InvalidScreenTree) {
-                    throw new \DomainException('preview_not_configured');
-                }
-            },
+            new ScreenCompiler(static fn (): ScreenComponents => $screens, $words, static fn (): HouseReadings => HouseReadings::in($container), $previews),
             $build->fingerprint(...),
-            // A WORD OF THIS HOUSE IS DRAFTED AS WHAT IT STANDS FOR, by the rules `screen:declare` follows: a component
-            // registered under the same name wins, and the name of a component is not free for a screen of a word.
-            static function (string $name, string $type, array $props, array $scopes) use ($screens, $words): ?array {
-                if ($words->word($type) === null || in_array($type, $screens->primitives(), true)) {
-                    return null;
-                }
-                if ($screens->conflicts($name, $type)) {
-                    throw new \DomainException('invalid_name');
-                }
-                return $words->compile($type, $props, $scopes);
-            },
         );
         $container->registerService(ScreenPreviewRegistry::class, $previews);
         $container->registerService(ScreenDrafts::class, $drafts);

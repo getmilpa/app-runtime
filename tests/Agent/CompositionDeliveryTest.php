@@ -7,7 +7,7 @@ namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\Agent\{EffectObservation, SessionStore};
 use Milpa\AppRuntime\Agent\{AcceptanceEvidence, CandidateState, DeliveryClosure, DeliveryExpectation, DeliveryScope, FileEffectObserver, ObservedExecutor, TrialWorkspace};
-use Milpa\AppRuntime\Web\{ScreenBuild, ScreenDrafts, ScreenStore};
+use Milpa\AppRuntime\Web\{ScreenBuild, ScreenCompiler, ScreenDrafts, ScreenStore};
 use Milpa\EventStore\{Event, InMemoryEventStore};
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -40,8 +40,7 @@ final class CompositionDeliveryTest extends TestCase
         $this->produce(self::ITEM, 'src/Item.php');
         $this->produce(self::BOARD, 'src/Board.php');
         $this->testReceipt();
-        $this->drafts = new ScreenDrafts(new ScreenStore($this->root . '/var/screens.json'), $this->root . '/var/screen-drafts', static function (): void {
-        }, (new ScreenBuild($this->root))->fingerprint(...));
+        $this->drafts = new ScreenDrafts(new ScreenStore($this->root . '/var/screens.json'), $this->root . '/var/screen-drafts', new ScreenCompiler(), (new ScreenBuild($this->root))->fingerprint(...));
         $draft = $this->drafts->draft('todos', 'todo-board', []);
         $this->call('screen_draft', ['name' => 'todos', 'type' => 'todo-board'], json_encode(['ok' => true, 'result' => $draft]));
         $this->call('screen_review', ['revision' => $draft['id']], json_encode(['ok' => true, 'result' => $this->drafts->review($draft['id'])]));

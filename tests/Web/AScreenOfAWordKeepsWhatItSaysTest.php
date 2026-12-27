@@ -18,12 +18,9 @@ use Milpa\AppRuntime\Web\HouseReading;
 use Milpa\AppRuntime\Web\HouseReadings;
 use Milpa\AppRuntime\Web\ReadingAudience;
 use Milpa\Attributes\PluginMetadata;
-use Milpa\Data\InMemoryRepository;
 use Milpa\Http\HttpMethod;
 use Milpa\Http\Routing\HandlerReference;
 use Milpa\Http\Routing\Route;
-use Milpa\Interfaces\Di\DIContainerInterface;
-use Milpa\Interfaces\Plugin\PluginInterface;
 use Milpa\Runtime\Http\RouteProviderInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -184,34 +181,6 @@ final class AScreenOfAWordKeepsWhatItSaysTest extends TestCase
     }
 }
 
-/** A plugin that only has to be there. */
-abstract class APluginOfTheHouse implements PluginInterface
-{
-    public function __construct(protected readonly DIContainerInterface $container)
-    {
-    }
-
-    public function boot(): void
-    {
-    }
-
-    public function install(): void
-    {
-    }
-
-    public function uninstall(): void
-    {
-    }
-
-    public function enable(): void
-    {
-    }
-
-    public function disable(): void
-    {
-    }
-}
-
 /** Lends the reading `state`, which fills a `label` for anyone. */
 #[PluginMetadata(version: '0.1.0', author: 't', site: 'https://example.com', name: 'LendsAState', type: 'Service')]
 final class LendsAState extends APluginOfTheHouse implements HouseReading
@@ -260,18 +229,5 @@ final class AnswersAtTaken extends APluginOfTheHouse implements RouteProviderInt
     public function routes(): array
     {
         return [new Route('/taken', HttpMethod::GET, 'taken', [], new HandlerReference(self::class, 'boot'))];
-    }
-}
-
-/** Keeps one public note and a private one. */
-#[PluginMetadata(version: '0.1.0', author: 't', site: 'https://example.com', name: 'KeepsNotes', type: 'Service')]
-final class KeepsNotes extends APluginOfTheHouse
-{
-    public function boot(): void
-    {
-        $notes = new InMemoryRepository(MountedPost::class);
-        $notes->save(MountedPost::fromArray(['id' => 1, 'title' => 'A public note', 'body' => '', 'published' => true]));
-        $notes->save(MountedPost::fromArray(['id' => 2, 'title' => 'A private note', 'body' => '', 'published' => false]));
-        $this->container->registerService(MountedPost::class . 'Repository', $notes);
     }
 }

@@ -72,6 +72,11 @@ final readonly class ScreenReviewComponent implements ComponentDefinitionInterfa
     /** @return array<string,mixed> */
     private function data(string $id, string $locale, string $notice): array
     {
-        return $this->drafts->catalogue() + ['selected' => $id,'review' => $id === '' ? null : $this->drafts->review($id),'locale' => $locale,'notice' => $notice,'route' => $this->route];
+        $catalogue = $this->drafts->catalogue();
+        $review = $id === '' ? null : $this->drafts->review($id);
+        // The form starts from what is looked at, or from the first screen — as somebody would write it: a word by its
+        // name and its inputs, not the tree it stands for.
+        $from = $review['definition'] ?? $catalogue['screens'][0]['definition'] ?? null;
+        return $catalogue + ['selected' => $id,'review' => $review,'written' => $from === null ? null : $this->drafts->asWritten($from),'locale' => $locale,'notice' => $notice,'route' => $this->route];
     }
 }

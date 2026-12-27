@@ -228,17 +228,21 @@ final class ComponentWords
     }
 
     /**
+     * Compile a use of a word as one part of a larger tree: with the words that tree may use, and out of its budget.
+     *
+     * @internal of {@see ScreenCompilation}, which is where a screen is compiled
+     *
      * @param array<string, mixed>                                                                                                                              $props
      * @param array<string, array{name: string, summary: string, inputs: array<string, array<string, mixed>>, composition: array<string, mixed>, version: int}> $all
-     * @param list<string>                                                                                                                                      $scopes
+     * @param list<string>|null                                                                                                                                 $scopes null: every part that some reader could see
      *
      * @return array{type: string, props: array<string, mixed>, word: array{name: string, version: int, inputs: array<string, mixed>}}
      */
-    private function compileFromGraph(
+    public function compileFromGraph(
         string $name,
         array $props,
         array $all,
-        array $scopes,
+        ?array $scopes,
         RenderBudget $budget,
         int $depth,
         string $pathPrefix,
@@ -261,7 +265,7 @@ final class ComponentWords
      * @param array<string, mixed>                                                                                                                              $node
      * @param array<string, array{name: string, summary: string, inputs: array<string, array<string, mixed>>, composition: array<string, mixed>, version: int}> $all
      * @param array<string, mixed>                                                                                                                              $given
-     * @param list<string>                                                                                                                                      $scopes
+     * @param list<string>|null                                                                                                                                 $scopes
      *
      * @return array<string, mixed>
      */
@@ -269,7 +273,7 @@ final class ComponentWords
         array $node,
         array $all,
         array $given,
-        array $scopes,
+        ?array $scopes,
         RenderBudget $budget,
         int $depth,
         string $path,
@@ -292,7 +296,7 @@ final class ComponentWords
                 }
                 if (\is_array($child['visibleWhen'] ?? null)) {
                     try {
-                        $visible = BoundedPredicate::evaluate($child['visibleWhen'], $given, $scopes);
+                        $visible = $scopes === null ? ScreenTree::someReaderSees($child['visibleWhen'], $given) : BoundedPredicate::evaluate($child['visibleWhen'], $given, $scopes);
                     } catch (InvalidPredicateException $error) {
                         throw new InvalidScreenTree($path . '.children.' . $index . '.visibleWhen', $error->getMessage());
                     }
@@ -329,7 +333,8 @@ final class ComponentWords
     {
         $given = [];
         foreach ($inputSpecs as $input => $spec) {
-            if (! \array_key_exists($input, $props)) {
+            // An optional input nobody gave is kept as null, and it is still nobody's when the word is compiled again.
+            if (($props[$input] ?? null) === null && (! \array_key_exists($input, $props) || ($spec['required'] ?? true) !== true)) {
                 if (\array_key_exists('default', $spec)) {
                     $given[$input] = $spec['default'];
                     continue;
@@ -798,10 +803,9 @@ final class ComponentWords
         $dependentScreens = [];
 
         if ($screens !== null) {
-            foreach ($screens->catalogue() as $screen) {
-                $word = $screen['word'] ?? null;
-                if (\is_string($word) && isset($affectedWords[$word])) {
-                    $dependentScreens[] = (string) $screen['name'];
+            foreach ($screens->names() as $screen) {
+                if (array_intersect_key($affectedWords, array_flip(ScreenCompiler::wordsIn($screens->definition($screen) ?? []))) !== []) {
+                    $dependentScreens[] = $screen;
                 }
             }
             sort($dependentScreens);

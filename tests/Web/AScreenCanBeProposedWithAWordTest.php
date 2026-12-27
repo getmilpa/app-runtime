@@ -17,6 +17,7 @@ namespace Milpa\AppRuntime\Tests\Web;
 use Milpa\AppRuntime\Agent\ScreenDraftObservation;
 use Milpa\AppRuntime\Web\ComponentWords;
 use Milpa\AppRuntime\Web\PreviewEnvironment;
+use Milpa\AppRuntime\Web\ScreenCompiler;
 use Milpa\AppRuntime\Web\ScreenDrafts;
 use Milpa\AppRuntime\Web\ScreenPreviewRegistry;
 use Milpa\Attributes\PluginMetadata;
@@ -274,6 +275,16 @@ final class AScreenCanBeProposedWithAWordTest extends TestCase
         self::assertSame([], $this->stored());
     }
 
+    public function testARevisionForTheNameOfAComponentIsNotActivated(): void
+    {
+        $this->learnPill();
+        $record = $this->done('screen:draft', ['name' => 'state', 'type' => 'pill', 'props' => ['label' => 'Ready']])['result'];
+        unset($record['id'], $record['reviewAt'], $record['previewAt']);
+
+        self::assertSame(['ok' => false, 'error' => 'invalid_name'], $this->call('screen:promote', ['revision' => $this->write(['name' => 'callout'] + $record)]));
+        self::assertSame([], $this->stored());
+    }
+
     /** @return iterable<string, array{array<string, mixed>, string}> */
     public static function wordsThatStandForNothing(): iterable
     {
@@ -347,8 +358,7 @@ final class AScreenCanBeProposedWithAWordTest extends TestCase
         $drafts = $this->boot()->container()->get(ScreenDrafts::class);
         self::assertSame(ComponentWords::forRoot($this->house)->compile('pill', ['label' => 'A'])['word'], $drafts->definitionFor('state', 'pill', ['label' => 'A'])['word']);
 
-        $wordless = new ScreenDrafts(new \Milpa\AppRuntime\Web\ScreenStore($this->house . '/config/screens.json'), $this->house . '/var/screen-drafts', static function (): void {
-        }, static fn (): string => 'build');
+        $wordless = new ScreenDrafts(new \Milpa\AppRuntime\Web\ScreenStore($this->house . '/config/screens.json'), $this->house . '/var/screen-drafts', new ScreenCompiler(), static fn (): string => 'build');
 
         self::assertSame(['type' => 'pill', 'props' => ['label' => 'A', 'name' => 'state']], $wordless->definitionFor('state', 'pill', ['label' => 'A']));
     }

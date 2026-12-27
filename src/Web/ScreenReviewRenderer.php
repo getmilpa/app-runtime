@@ -38,15 +38,13 @@ final readonly class ScreenReviewRenderer implements ComponentRendererInterface
             $html .= '<button class="revision" ' . Html::attrs(['data-revision' => $draft['id'],'aria-pressed' => $d['selected'] === $draft['id'] ? 'true' : 'false','@click' => "act('read',{revision:'" . $draft['id'] . "'})",':disabled' => 'busy']) . '>' . $h($draft['name']) . ' · ' . $h(substr($draft['id'], 0, 12)) . '</button>';
         }
         $selected = $d['review'];
-        // A draft of a word is written again with the word, not with the tree it stands for.
-        $word = $selected['definition']['word'] ?? null;
-        $written = $word === null ? $selected['definition'] ?? [] : ['type' => $word['name'],'props' => $word['inputs'] ?? []];
+        $written = $d['written'];
         $first = $d['screens'][0] ?? [];
         $html .= '<details open><summary>' . $t['new'] . '</summary><form data-create-revision ' . Html::attrs(['@submit.prevent' => "act('draft',Object.fromEntries(new FormData(\$event.target)))"]) . '>';
-        foreach (['name' => $selected['name'] ?? $first['name'] ?? '','type' => $written['type'] ?? $first['type'] ?? ''] as $key => $value) {
+        foreach (['name' => $selected['name'] ?? $first['name'] ?? '','type' => $written['type'] ?? ''] as $key => $value) {
             $html .= '<label for="review-' . $key . '">' . $t[$key] . '</label><input class="mui-input" id="review-' . $key . '" name="' . $key . '" value="' . $h($value) . '" required>';
         }
-        $props = $written['props'] ?? $first['definition']['props'] ?? [];
+        $props = $written['props'] ?? [];
         $html .= '<label for="review-props">' . $t['props'] . '</label><textarea class="mui-textarea" id="review-props" name="props">' . $h(json_encode($props === [] ? (object)[] : $props, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)) . '</textarea><div class="actions"><button class="mui-btn mui-btn--primary" type="submit" :disabled="busy">' . $t['save'] . '</button></div></form></details></aside><article>';
         if ($selected === null) {
             $html .= '<p>' . $t['empty'] . '</p>';

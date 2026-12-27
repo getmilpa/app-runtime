@@ -190,6 +190,28 @@ final class ComponentWordGraph
     }
 
     /**
+     * The words a use of `$wordName` expands, itself included, however deep they are.
+     *
+     * @param array<string, array<string, mixed>> $words
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    public static function madeOf(string $wordName, array $words): array
+    {
+        $parts = [];
+        $queue = [$wordName];
+        while ($queue !== []) {
+            $name = array_shift($queue);
+            if (isset($words[$name]) && !isset($parts[$name])) {
+                $parts[$name] = $words[$name];
+                $queue = [...$queue, ...self::collectTypes(\is_array($words[$name]['composition'] ?? null) ? $words[$name]['composition'] : [])];
+            }
+        }
+
+        return $parts;
+    }
+
+    /**
      * Resolves all leaf/primitive component types transitively referenced by `$wordName`.
      *
      * @param array<string, array<string, mixed>> $words

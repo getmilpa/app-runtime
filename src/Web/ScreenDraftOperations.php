@@ -62,7 +62,7 @@ final readonly class ScreenDraftOperations implements CommandProvider
             }
             return ['ok' => true,'result' => $data];
         } catch (\DomainException|InvalidScreenTree $e) {
-            return ['ok' => false,'error' => $e->getMessage()];
+            return ['ok' => false,'error' => $e->getMessage()] + ($e instanceof InvalidScreenTree ? ['path' => $e->path] : []);
         }
     }
 }

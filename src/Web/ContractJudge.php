@@ -30,16 +30,17 @@ final class ContractJudge
     /**
      * Judge a tree against its components' contracts: refuse the first missing required prop, name the rest.
      *
-     * @param array<array-key, mixed>             $node       a screen tree: {type, props}
-     * @param array<string, array<string, mixed>> $schemas    each type's propsSchema
-     * @param list<string>                        $rootFilled what the door fills at the root
-     * @param string                              $path       where the node's props live, for the refusal
+     * @param array<array-key, mixed>              $node       a screen tree: {type, props}
+     * @param array<string, array<string, mixed>>  $schemas    each type's propsSchema
+     * @param list<string>                         $rootFilled what the door fills at the root
+     * @param string                               $path       where the node's props live, for the refusal
+     * @param (\Closure(mixed): list<string>)|null $filledBy   what the `source` of a part fills in it; null: nothing
      *
      * @return list<string> the paths of undeclared props, to be named
      *
      * @throws InvalidScreenTree naming the first required prop nobody gave
      */
-    public static function judge(array $node, array $schemas, array $rootFilled = [], string $path = 'props'): array
+    public static function judge(array $node, array $schemas, array $rootFilled = [], string $path = 'props', ?\Closure $filledBy = null): array
     {
         $type = \is_string($node['type'] ?? null) ? $node['type'] : '';
         $props = \is_array($node['props'] ?? null) ? $node['props'] : [];
@@ -62,7 +63,7 @@ final class ContractJudge
         }
         foreach (\is_array($props['children'] ?? null) ? $props['children'] : [] as $index => $child) {
             if (\is_array($child)) {
-                $ignored = [...$ignored, ...self::judge($child, $schemas, [], "{$path}.children.{$index}.props")];
+                $ignored = [...$ignored, ...self::judge($child, $schemas, $filledBy === null ? [] : $filledBy($child['props']['source'] ?? null), "{$path}.children.{$index}.props", $filledBy)];
             }
         }
 

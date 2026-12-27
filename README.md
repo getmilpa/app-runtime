@@ -44,8 +44,23 @@ names with an HTML renderer and explains unavailable registrations. With the liv
 references that operation with `x-milpa-source`; validation reads the registry when called, including
 plugins that boot after `LivePlugin`.
 
-A word of the house is the `type` of a screen, or a part of another word. Named as a child inside a
-literal `props.children` it is refused with its path, because nothing would compile it there.
+A word of the house may be the `type` of a screen, a part of another word, or a child inside a literal
+`props.children` at any depth. There it takes its inputs as `props`, beside its own `columns`, `rows` or
+`source`:
+
+```json
+{"name": "home", "type": "stack", "props": {"children": [
+  {"type": "badge", "props": {"label": "Today"}},
+  {"type": "claim", "props": {"title": "Claim 42"}}
+]}}
+```
+
+`Milpa\AppRuntime\Web\ScreenCompiler` is the only place that compiles a screen. `screen:declare`,
+`screen:draft`, its preview, `screen:promote` and the page ask it, so they answer one tree or one refusal,
+with the same path and reason. The stored tree keeps, beside each part a word stood in for, the word, its
+version and its inputs. The page compiles it again for whoever reads it, and answers 422 with the path of
+the part once that word is taught again. A registered component wins over a word of its name, and the whole
+tree is spent from one budget of depth and nodes.
 
 A word of the house says what a screen looks like; its `route`, `columns`, `rows` and `source` are
 still the screen's, and a screen declared with a word keeps them. `columns` or `rows` that the word
@@ -1319,6 +1334,23 @@ $response = $handler->handle($request);
 
 ## Upgrading
 
+### After 0.254.2 — one compiler for every door of a screen
+
+- **A word of the house can be a child of a literal tree.** It was refused by `screen:declare`; now it is compiled where
+  it is, with its own `columns`, `rows` or `source` in its `props`. `component:define` names in `usedBy` the screens that
+  have the word at any depth.
+- **`screen:draft` and `screen:declare` accept and refuse the same.** A draft used to take a tree without a prop its
+  component needs, a binding of something nobody has, or a binding and the rows it reads. It is refused with the `path`
+  and the reason a declaration gives, and so is a draft that was saved like that when it is previewed or promoted. A
+  screen that is already active goes on being shown.
+- **A part that some reader could see needs a preview**, also when it asks for one scope and not another. Such a part was
+  never asked for one.
+- **A part cannot say by hand which word it was compiled from**, and a `visibleWhen` that is not a predicate is refused
+  instead of showing the part to everybody.
+- **`Milpa\AppRuntime\Web\ScreenDrafts` takes a `ScreenCompiler`** where it took `$validate` and `$compile`, and
+  `DeclaredScreensPageProvider` takes one where it took `ComponentWords`. A house gets both from its container; only code
+  that builds them by hand changes: `new ScreenDrafts($store, $directory, new ScreenCompiler(), $build)`.
+
 ### After 0.254.1 — an answer says what it could not do
 
 - **`screen:types` says whether the live wire is mounted**, in `operational`. With no `live.secret` it answered
@@ -1721,8 +1753,9 @@ configured live route. Identity and scopes are still required.
 `type` may be a word of the house (`component:define`), with its inputs as `props`. The
 revision keeps the tree the word stands for and the word itself, so an activated screen
 still follows its word, and restoring the baseline brings back the word it had. The
-preview compiles the word for whoever looks at it, as the page does. Every part of a word
-needs a preview, also a part only some readers see: otherwise the draft is refused with
+preview compiles the word for whoever looks at it, as the page does. It opens no data of
+the app: what a `source` would read is left empty. Every part of the tree needs a preview,
+also a part only some readers see: otherwise the draft is refused with
 `preview_not_configured`. Teaching a word again changes the app's configuration, so its
 earlier revisions answer `build_changed`. Where a screen is mounted is not part of a
 proposal: activation and restoration leave its route as it is.
