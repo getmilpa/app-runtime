@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.257.0](https://github.com/getmilpa/app-runtime/compare/v0.256.3...v0.257.0) (2026-12-27)
+
+
+### Features
+
+* **recipe:** say whether a recipe works as applied or is a scaffold ([#1031](https://github.com/getmilpa/app-runtime/issues/1031)) ([441d818](https://github.com/getmilpa/app-runtime/commit/441d818f2e626d1ead7c3594f2b29f20e7b332b5))
+
 ## [0.256.3](https://github.com/getmilpa/app-runtime/compare/v0.256.2...v0.256.3) (2026-12-27)
 
 
