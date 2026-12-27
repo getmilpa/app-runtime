@@ -149,6 +149,20 @@ final class TheDoctorSaysWhetherTheHouseBootsTest extends TestCase
         self::assertStringNotContainsString('still holds a copy', $out);
     }
 
+    /** The console hands over what was written after `doctor`: a flag it dropped would look like one that was obeyed. */
+    public function testWhatIsWrittenAfterDoctorReachesIt(): void
+    {
+        file_put_contents($this->root . '/config/http.php', '<?php return ["middleware" => 7];');
+
+        self::assertSame(0, $this->doctor(['ok' => true])[0]);
+        self::assertSame(1, $this->doctor(['ok' => true], '--ci')[0]);
+        self::assertSame([1, "✗ «doctor» has no flag --strict. Nothing ran. Its flags: --ci, --json.\n"], $this->doctor(['ok' => true], '--strict'));
+
+        [$exit, $said] = $this->doctor(['ok' => true], '--json');
+        self::assertSame(0, $exit);
+        self::assertFalse(json_decode($said, true, flags: \JSON_THROW_ON_ERROR)['ci_ok']);
+    }
+
     /** @param array<string, mixed> $config */
     private function app(array $config): void
     {
@@ -162,13 +176,13 @@ final class TheDoctorSaysWhetherTheHouseBootsTest extends TestCase
      *
      * @return array{0: int, 1: string}
      */
-    private function doctor(array $boot): array
+    private function doctor(array $boot, string ...$typed): array
     {
         $script = $this->root . '/observe.php';
         file_put_contents($script, '<?php echo "@@house-observe " . ' . var_export((string) json_encode($boot), true) . ' . "\n"; exit(' . (($boot['ok'] ?? false) === true ? 0 : 1) . ');');
 
         ob_start();
-        $exit = (new Application($this->root, bootProbe: new BootProbe(script: $script)))->run(['coa', 'doctor']);
+        $exit = (new Application($this->root, bootProbe: new BootProbe(script: $script)))->run(['coa', 'doctor', ...array_values($typed)]);
 
         return [$exit, (string) ob_get_clean()];
     }

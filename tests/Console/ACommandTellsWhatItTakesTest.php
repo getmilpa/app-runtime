@@ -155,7 +155,7 @@ final class ACommandTellsWhatItTakesTest extends TestCase
     public static function commandsOfTheConsole(): iterable
     {
         yield 'mcp' => ['mcp', ['--profile=<all|domain>', '--only=<a,b>'], 'mcp-server'];
-        yield 'doctor' => ['doctor', [], 'devtools'];
+        yield 'doctor' => ['doctor', ['--ci', '--json'], 'devtools'];
         yield 'repair' => ['repair', ['--package=<package>', '--dry-run', '--accept-unconfined=<risk>'], 'devtools'];
         yield 'update' => ['update', ['--dry-run', '--accept-unconfined=<risk>'], 'devtools'];
         yield 'shell' => ['shell', [], ''];

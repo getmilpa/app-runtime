@@ -1060,6 +1060,41 @@ Optional packages widen what it offers, and their absence is handled rather than
 doctor`, `coa repair` and `coa update`. Without them those surfaces are simply not offered — the app
 never promises what it cannot do.
 
+## Asking `coa doctor` from CI
+
+A house can boot and answer 404 on every route, so `coa doctor` answers two questions:
+
+| Call | Ends in 1 when |
+|---|---|
+| `php bin/coa doctor` | the plugin graph does not close, a plugin cannot be read, or the house does not boot. `coa update` reads this exit |
+| `php bin/coa doctor --ci` | any of those, or something leaves the house without service |
+
+What leaves it without service is said with `✗` in both, and there are two causes. `http_entry_mismatch`:
+`public/index.php` or `public/worker.php` does not go with the installed `milpa/http` or `milpa/app-runtime`.
+`http_middleware_invalid`: `config/http.php` cannot be read, or its `middleware` is not a list of PSR-15 middleware or of
+the names of their classes. Only what is certain is said, so an entry the house adapted is never one of them. A request to
+the real entry is still the proof that a house serves.
+
+Advice never ends in 1: capabilities installed and unwired, open proposals, or what the house has and does not use.
+
+`--json`, with or without `--ci`, prints one document on one line, and the exit is still the one asked for:
+
+| Key | What it is |
+|---|---|
+| `ok`, `ci_ok` | the two answers above, both always there |
+| `boots`, `boot_error` | whether a fresh process boots the house, and why not. `null` when the graph already said no and nobody was asked |
+| `plugins`, `unreadable`, `missing`, `errors` | the graph, and what the resolver teaches of it |
+| `service_issues` | rows of `code`, `severity`, `file`, `message` and `action` |
+| `warnings`, `notes` | the lines a terminal marks with `!` and with `·` |
+| `adoption` | what the house has, and whether it uses it |
+| `rollback_debt` | the promised rollbacks nobody here offers. `null` when they could not be read, which is not «none» |
+
+`adoption` has one row, `selective_http_operations`: whether the plugin that serves the operations builds only the ones
+`config/http.php` exposes. Its `status` is `adopted`, `available_not_adopted`, `forced_wildcard` (the house exposes `*`,
+which builds the whole catalogue), `custom` or `unavailable`.
+
+A call that was refused (an unknown flag, a word, an app with no `config/plugins.php`) prints `ok`, `ci_ok` and `error`.
+
 ## Optional application services
 
 After plugins boot, `AppKernel` fills missing bindings for installed packages.
