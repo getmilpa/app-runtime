@@ -35,6 +35,9 @@ final class ScreenTree
         foreach (self::children($type, $props, $path) as $index => $child) {
             self::validate($child['type'], $child['props'] ?? [], $types, $path . 'props.children.' . $index . '.');
         }
+        if (array_key_exists('repeat', $props)) {
+            RepeatExpander::validate($type, $props['repeat'], $types, $path);
+        }
     }
 
     /**
