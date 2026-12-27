@@ -11,7 +11,7 @@
     ],
     "require": {
         "php": "^8.3",
-        "milpa/command": ">=0.30.2 <1.0",
+        "milpa/command": ">=0.32.2 <1.0",
         "milpa/console": ">=0.27.0 <1.0",
         "milpa/container": ">=0.1 <1.0",
         "milpa/core": ">=0.16 <1.0",
@@ -22,7 +22,7 @@
         "milpa/plugin": ">=0.19 <1.0",
         "milpa/runtime": ">=0.18 <1.0",
         "milpa/tool-runtime": ">=0.19.5 <1.0",
-        "nyholm/psr7": "^1.8"
+        "nyholm/psr7": "^1.8.2"
     },
     "conflict": {
         "milpa/admin": "<0.39",
@@ -32,6 +32,7 @@
         "milpa/command": "<0.25",
         "milpa/devtools": "<0.44.1",
         "milpa/event-store": "<0.6",
+        "milpa/mcp-server": "<0.9.0",
         "milpa/ai-gateway": "<0.42.0",
         "milpa/sql": "<0.2.2"
     },
@@ -46,7 +47,7 @@
         "milpa/event-store": ">=0.6 <1.0",
         "milpa/events": ">=0.4 <1.0",
         "milpa/jobs": ">=0.2 <1.0",
-        "milpa/mcp-server": ">=0.7 <1.0",
+        "milpa/mcp-server": ">=0.9.0 <1.0",
         "milpa/mercure": "*",
         "milpa/openapi": ">=0.3 <1.0",
         "milpa/sql": ">=0.2.2 <1.0",

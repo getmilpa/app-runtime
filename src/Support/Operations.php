@@ -114,7 +114,8 @@ final class Operations
         $whole = true;
         foreach (self::providers($container, $declared, $root, $names !== null) as $place => $provider) {
             if ($provider === null) {
-                $whole = $borrowers !== [] || array_diff($names ?? [], array_column(array_merge(...$told), 'name')) !== [] || StandingLedger::forRoot($root)->exists();
+                $seen = array_merge($kernel?->commands() ?? [], ...$told);
+                $whole = $borrowers !== [] || array_diff($names ?? [], array_column($seen, 'name')) !== [] || StandingLedger::forRoot($root)->exists();
                 if (!$whole) {
                     break;
                 }
@@ -389,5 +390,18 @@ final class Operations
     public static function all(Kernel $kernel, string $root): array
     {
         return self::collect($kernel->container(), $root, [], $kernel);
+    }
+
+    /**
+     * Narrow resolution over a booted kernel for a surface that needs only specific operation names
+     * (greenhouse decisions/0675), preserving policy, borrowed ceilings, and standing-grant checks.
+     *
+     * @param list<string> $names
+     *
+     * @return list<Operation>
+     */
+    public static function forNames(Kernel $kernel, string $root, array $names): array
+    {
+        return $names === [] ? [] : self::collect($kernel->container(), $root, [], $kernel, $names);
     }
 }

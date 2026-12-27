@@ -593,15 +593,16 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         // grant a human tightened to `subject ≤ configuration` can finally admit a configuration-only
         // promotion while a code diff still pauses. Null for everything that is not a promotion, and
         // for a promotion the workspace cannot vouch for: then the declared ceiling holds.
+        $ceiling = $operacion->effectCeiling();
         $subject = new CallSubject(
             $operacion->name,
-            $operacion->handlerDigest(),
+            $ceiling->descents === [] ? null : $operacion->handlerDigest(),
             $this->policyProvider?->authorityPolicy(),
             $this->hechosDelDuenio(),
             $this->trialRouter?->planFor($operacion, $arguments)?->confinement,
             subjectAttestation: $this->trialRouter?->attestationFor($operacion, $arguments),
         );
-        $composicion = $operacion->effectCeiling()->composeForCall($arguments, $subject);
+        $composicion = $ceiling->composeForCall($arguments, $subject);
 
         // WHEN THE COMPOSITION LOWERED THE CEILING, THE RECEIPT BECOMES A FACT (greenhouse
         // decisions/0059). Only when a descent actually reduced something: a call that changed no
