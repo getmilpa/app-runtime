@@ -7,7 +7,7 @@ namespace Milpa\AppRuntime\Web\Controllers;
 
 use Milpa\AppRuntime\Auth\LivePrincipal;
 use Milpa\AppRuntime\Live\PresentationOverrideStore;
-use Milpa\AppRuntime\Web\{ScreenDrafts,ScreenPreviewRegistry,ScreenBuild,CompositeHtmlRenderer,RegisteredHtmlRenderer,LivePageProvider,ThemeStore};
+use Milpa\AppRuntime\Web\{InvalidScreenTree,ScreenDrafts,ScreenPreviewRegistry,ScreenBuild,CompositeHtmlRenderer,RegisteredHtmlRenderer,LivePageProvider,ThemeStore};
 use Milpa\Live\Assets\{ComponentAssetOrchestrator,ComponentMessages};
 use Milpa\Live\Security\{SignedXhtmlStateTransferCodec,HmacStateSigner,FileNonceStore,HmacCsrfGuard,ContractInteractionAuthorizer};
 use Milpa\Live\Transport\XhtmlStateTransferCodec;
@@ -43,7 +43,10 @@ final readonly class ScreenPreviewController
             $key = hash_hmac('sha256', 'screen-preview:' . $id, $this->secret);
             $codec = new SignedXhtmlStateTransferCodec(new XhtmlStateTransferCodec(), new HmacStateSigner($key), new FileNonceStore($this->root . '/var/screen-preview/' . $id . '/nonces.json'));
             $csrf = new HmacCsrfGuard($key);
-            $definition = $draft['definition'];
+            // The page compiles a word for each reader, whose scopes may show more of it; so does its preview.
+            $word = $draft['definition']['word'] ?? null;
+            $definition = $word === null ? $draft['definition']
+                : $this->drafts->definitionFor($draft['name'], $word['name'], $word['inputs'] ?? [], array_values($principal->scopes));
             $env = $this->previews->build($id, $codec, $definition['type'], $definition['props']);
             $endpointRoute = $this->route . '/preview?revision=' . $id;
             $component = $env->components->get($definition['type']);
@@ -69,7 +72,7 @@ final readonly class ScreenPreviewController
             $renderer = new CompositeHtmlRenderer(new RegisteredHtmlRenderer($env->renderers), fn (string $type, array $props) => $env->components->has($type) ? $env->components->get($type) : null);
             $page = new LiveComponentPageController($env->components, $renderer, $csrf, $endpointRoute, $provider, locale:$locale, assets:$assets, assetsRoute:$this->route, themeStore:$this->themeStore, embedAuthorization:$this->embedAuthorization);
             return $page->show($request->withQueryParams(['component' => $draft['name']]));
-        } catch (\DomainException $e) {
+        } catch (\DomainException|InvalidScreenTree $e) {
             return new Response(409, ['Content-Type' => 'application/json','Cache-Control' => 'no-store'], json_encode(['error' => $e->getMessage()], JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR));
         }
     }

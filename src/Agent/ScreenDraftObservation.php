@@ -49,15 +49,13 @@ final readonly class ScreenDraftObservation
         }
         $claimed = $result->data['result'] ?? null;
         $id = is_array($claimed) ? ($claimed['id'] ?? null) : null;
-        if (!is_string($id) || !isset($after[$id]) || !is_string($this->arguments['name'] ?? null)
+        if ($this->drafts === null || !is_string($id) || !isset($after[$id]) || !is_string($this->arguments['name'] ?? null)
             || !is_string($this->arguments['type'] ?? null) || !is_array($this->arguments['props'] ?? null)) {
             return $unknown;
         }
         try {
             $record = $after[$id];
-            $props = $this->arguments['props'];
-            $props['name'] ??= $this->arguments['name'];
-            $definition = ['type' => $this->arguments['type'], 'props' => $props];
+            $definition = $this->drafts->definitionFor($this->arguments['name'], $this->arguments['type'], $this->arguments['props']);
             if ($record['name'] !== $this->arguments['name'] || ScreenDrafts::hash($record['definition']) !== ScreenDrafts::hash($definition)) {
                 return $unknown;
             }

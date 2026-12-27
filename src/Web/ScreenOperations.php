@@ -371,15 +371,23 @@ final class ScreenOperations implements CommandProvider
                     return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()];
                 }
                 $binding['word'] = ['name' => $wordName, 'version' => $compiled['word']['version'], 'inputs' => $props];
-                $type = $compiled['type'];
-                $props = $compiled['props'];
-                $input = ['name' => $input['name'] ?? '', 'type' => $type, 'props' => $props, 'word' => $compiled['word'], 'source' => $binding];
                 $boundByReading = $binding;
-            } elseif ($compiled !== null) {
-                $type = $compiled['type'];
-                $props = $compiled['props'];
-                $input = ['name' => $input['name'] ?? '', 'type' => $type, 'props' => $props, 'word' => $compiled['word'], ...($useSource !== null ? ['source' => $useSource] : [])];
             }
+            // A WORD SAYS WHAT A SCREEN LOOKS LIKE; THE REST IS THE SCREEN'S. Where it is mounted and the data it
+            // is given stay what the caller declared: dropped here, `ok: true` answered for a route that was a 404.
+            $said = array_filter(
+                array_intersect_key($input, array_flip(['route', 'columns', 'rows', 'source'])),
+                static fn (mixed $value): bool => $value !== null,
+            );
+            foreach (['columns', 'rows'] as $given) {
+                if (\array_key_exists($given, $said) && \array_key_exists($given, $compiled['props'])) {
+                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $given, 'reason' => "«{$type}» already gives its own {$given}"];
+                }
+            }
+            $type = $compiled['type'];
+            $props = $compiled['props'];
+            $input = ['name' => $input['name'] ?? '', 'type' => $type, 'props' => $props, 'word' => $compiled['word'],
+                ...$said, ...(isset($boundByReading) ? ['source' => $boundByReading] : [])];
         }
 
         try {

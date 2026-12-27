@@ -299,7 +299,9 @@ final class AcceptanceEvidenceJoin
         $record = $matching[0];
         unset($record['id'], $record['reviewAt'], $record['previewAt']);
         if (ScreenDrafts::hash($record) !== $revision || ($record['kind'] ?? null) !== 'draft'
-            || ($record['name'] ?? null) !== $target['name'] || ($record['definition']['type'] ?? null) !== $target['type']) {
+            || ($record['name'] ?? null) !== $target['name']
+            // A screen drafted with a word of the house has two types: the word that was asked for and what it stands for.
+            || !in_array($target['type'], [$record['definition']['type'] ?? null, $record['definition']['word']['name'] ?? null], true)) {
             throw new RuntimeException('draft_identity_mismatch');
         }
         if (isset($target['definition']) && ScreenDrafts::hash($record['definition']) !== ScreenDrafts::hash($target['definition'])) {

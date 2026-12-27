@@ -97,6 +97,8 @@ final class DeclaredScreensPageProvider implements LivePageProvider
     }
 
     /**
+     * What the word gives now, and what the screen was declared with besides it: its name and its data.
+     *
      * @param array<string, mixed> $recompiled
      * @param array<string, mixed> $stored
      *
@@ -104,7 +106,7 @@ final class DeclaredScreensPageProvider implements LivePageProvider
      */
     private static function mergeOuterScreenProps(array $recompiled, array $stored): array
     {
-        foreach (['source', 'name'] as $preserved) {
+        foreach (['source', 'columns', 'rows', 'name'] as $preserved) {
             if (\array_key_exists($preserved, $stored) && !\array_key_exists($preserved, $recompiled)) {
                 $recompiled[$preserved] = $stored[$preserved];
             }
