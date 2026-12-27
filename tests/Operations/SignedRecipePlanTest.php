@@ -42,9 +42,12 @@ use Milpa\EventStore\InMemoryEventStore;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Plugin\Contracts\AppRoot;
 use Milpa\Runtime\Kernel;
+use Milpa\ToolRuntime\Contracts\CallPolicy;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 use Milpa\ToolRuntime\Identity\GrantedAuthorization;
 use Milpa\ToolRuntime\Identity\OperationAuthorization;
+use Milpa\ToolRuntime\Policy\AuthorizationResult;
+use Milpa\ToolRuntime\ToolDefinition;
 use Milpa\ToolRuntime\ToolRegistry;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
@@ -265,6 +268,8 @@ final class SignedRecipePlanTest extends TestCase
         $result = $this->signed($this->plan()['plan_digest'], false);
         self::assertSame('recipe_execution_failed', $result['error']);
         self::assertStringNotContainsString('private fixture', json_encode($result, \JSON_THROW_ON_ERROR));
+        self::assertSame([['operation' => 'make', 'ok' => false]], $result['steps'], 'which step it was is not private');
+        self::assertStringStartsWith('«make» ended in RuntimeException.', $result['reason']);
     }
 
     public function testAProjectedOrAutonomousCallerCannotSpendAnOuterSignatureOrAPlanString(): void
@@ -325,6 +330,151 @@ final class SignedRecipePlanTest extends TestCase
         self::assertSame(2, $done['executed_count']);
         self::assertSame('entity:Reloaded', file_get_contents($this->root . '/step'));
         self::assertTrue($this->plan()['ready']);
+    }
+
+    /** What the plan prints is copied as it is, so each command carries the signature it will be asked for. */
+    public function testEveryCommandOfThePlanCarriesItsSignature(): void
+    {
+        $this->write(['requires' => ['capabilities' => ['milpa/devtools', 'milpa/data']]]);
+        self::assertSame(
+            ['php bin/coa capabilities:enable milpa/devtools --sign', 'php bin/coa capabilities:enable milpa/data --sign'],
+            array_column($this->plan()['capabilities'], 'command'),
+        );
+    }
+
+    /** The batch is what the machine can refuse, so it goes first: a house it stopped is not half founded. */
+    public function testABatchThisMachineRefusesLeavesTheHouseUnfoundedAndSaysWhy(): void
+    {
+        $this->write([
+            'foundation' => ['domain' => 'Catalog', 'objective' => 'Track catalog items'],
+            'requires' => ['capabilities' => ['milpa/devtools']],
+            'work' => [['op' => 'make:entity', 'args' => ['name' => 'Item']]],
+        ]);
+        file_put_contents($this->root . '/config/operations.php', '<?php return ' . var_export([RecipeOperations::class, CapabilityOperations::class, TestFoundation::class], true) . ';');
+        $path = (string) getenv('PATH');
+        mkdir($this->root . '/tools');
+        file_put_contents($this->root . '/tools/bwrap', "#!/bin/sh\nexit 1\n");
+        chmod($this->root . '/tools/bwrap', 0o755);
+        $digest = $this->plan()['plan_digest'];
+        putenv('PATH=' . $this->root . '/tools:' . $path);
+        try {
+            $refused = $this->signed($digest, false);
+        } finally {
+            putenv('PATH=' . $path);
+        }
+
+        self::assertFileDoesNotExist($this->root . '/.milpa/foundation.json');
+        self::assertFileDoesNotExist($this->root . '/step');
+        self::assertSame([0, 0, 3, []], [$refused['composer_runs'], $refused['executed_count'], $refused['steps_total'], $refused['steps']]);
+        self::assertStringContainsString('bwrap is installed, and is refused a namespace here', $refused['error']);
+        self::assertStringContainsString('Nothing was written', $refused['error']);
+        self::assertStringContainsString('--accept-unconfined', $refused['error'], 'and the way on');
+        self::assertSame($digest, $this->plan()['plan_digest'], 'the same plan can be applied where it can be confined');
+    }
+
+    public function testTheHouseIsFoundedOnceItsCapabilitiesAreInAndBeforeTheWork(): void
+    {
+        $this->needsAnUndeclaredCapability(['domain' => 'Catalog', 'objective' => 'Track catalog items']);
+        $done = $this->signed($this->plan()['plan_digest']);
+        self::assertSame(['capabilities:enable', 'foundation:found', 'make'], array_column($done['steps'], 'operation'));
+        self::assertSame([3, 3], [$done['executed_count'], $done['steps_total']]);
+        self::assertFileExists($this->root . '/.milpa/foundation.json');
+    }
+
+    /** What is known to be refused is refused before anything is installed for it. */
+    public function testAFoundationThisCallMayNotWriteInstallsNothing(): void
+    {
+        $this->needsAnUndeclaredCapability(['domain' => 'Catalog', 'objective' => 'Track catalog items']);
+        $input = ['recipe' => 'demo', 'plan' => $this->plan()['plan_digest']];
+        $signed = $this->grant('recipe:apply', $input);
+        $this->kernel->container()->registerService(CallPolicy::class, new class () implements CallPolicy {
+            public function authorize(ToolContext $context, ToolDefinition $tool, array $arguments): AuthorizationResult
+            {
+                return $tool->name === 'foundation_found' ? AuthorizationResult::denied('This host is founded by hand.') : AuthorizationResult::allowed();
+            }
+        });
+        $before = $this->snapshot();
+        $refused = ($this->apply->handler)($input, $signed, ToolContext::cli());
+        self::assertSame('Recipe step unavailable or refused: foundation:found: This host is founded by hand.', $refused['error']);
+        self::assertSame($before, $this->snapshot());
+    }
+
+    /** A recipe applied twice is the ordinary case: what is there already has to be said, without the secrets of the house. */
+    public function testAStepThatRefusesSaysWhyWithTheSecretsTakenOut(): void
+    {
+        file_put_contents($this->root . '/.env', "LAB_SECRET=redaction-fixture\n");
+        $this->write(['work' => [['op' => 'make:entity', 'args' => ['name' => 'Exists']]]]);
+        $refused = $this->signed($this->plan()['plan_digest'], false);
+        self::assertSame(
+            'Recipe step failed: make: src/Item.php already exists [secret]; use another name; name: taken',
+            $refused['error'],
+        );
+        self::assertSame([['operation' => 'make', 'ok' => false]], $refused['steps']);
+    }
+
+    /** A long answer is cut after the secrets are out of it: half a secret is one nothing recognizes. */
+    public function testALongReasonIsCutWithoutLeavingHalfASecret(): void
+    {
+        file_put_contents($this->root . '/.env', "LAB_SECRET=redaction-fixture\n");
+        $this->write(['work' => [['op' => 'make:entity', 'args' => ['name' => 'Long']]]]);
+        $error = $this->signed($this->plan()['plan_digest'], false)['error'];
+        self::assertStringEndsWith('…', $error);
+        self::assertLessThan(1100, mb_strlen($error));
+        self::assertStringNotContainsString('redaction', $error);
+    }
+
+    public function testAStepThatGivesNoReasonIsSaidToGiveNone(): void
+    {
+        $this->write(['work' => [['op' => 'make:entity', 'args' => ['name' => 'Stop']]]]);
+        self::assertSame('Recipe step failed: make: it gave no reason', $this->signed($this->plan()['plan_digest'], false)['error']);
+    }
+
+    public function testAStepThatIsNotOfferedSaysWhichNameARecipeUses(): void
+    {
+        foreach ([
+            'lab:none' => 'this house offers no operation by that name',
+            'lab:dotted' => 'a recipe names it «lab.dotted»',
+            'lab.web' => 'the terminal does not offer it',
+            'lab.wide' => 'it can do more than a signed recipe:apply may',
+        ] as $operation => $why) {
+            $this->write(['work' => [['op' => $operation]]]);
+            $refused = $this->signed($this->plan()['plan_digest'], false);
+            self::assertSame("Recipe step unavailable or refused: {$operation}: {$why}", $refused['error']);
+        }
+    }
+
+    /** The plan is read before the signature is spent, and it is when a plugin that is there already can be seen. */
+    public function testThePlanWarnsOfAPluginTheHouseAlreadyHas(): void
+    {
+        $this->write(['work' => [
+            ['op' => 'make:entity', 'args' => ['name' => 'Item', 'plugin' => 'Catalog']],
+            ['op' => 'make:entity', 'args' => ['name' => 'Price', 'plugin' => 'Catalog']],
+            ['op' => 'make:entity', 'args' => ['name' => 'Other', 'plugin' => '../Plugins/Catalog']],
+        ]]);
+        $fresh = $this->plan();
+        self::assertArrayNotHasKey('warning', $fresh);
+        TinyHouse::plugin($this->root, 'Catalog');
+        $again = $this->plan();
+        self::assertSame(
+            'src/Plugins/Catalog is already in this house. A step that would make a file it holds fails there, and leaves that file as it is.',
+            $again['warning'],
+        );
+        unset($again['warning']);
+        self::assertSame($fresh, $again, 'it warns, and signs the same plan');
+    }
+
+    /** @param array<string, string> $foundation */
+    private function needsAnUndeclaredCapability(array $foundation): void
+    {
+        $this->write([
+            'foundation' => $foundation,
+            'requires' => ['capabilities' => ['milpa/devtools']],
+            'work' => [['op' => 'make:entity', 'args' => ['name' => 'Item']]],
+        ]);
+        file_put_contents($this->root . '/config/operations.php', '<?php return [\\' . RecipeOperations::class . '::class, \\' . CapabilityOperations::class . '::class, \\' . TestFoundation::class . '::class];');
+        file_put_contents($this->root . '/vendor/composer/installed.json', json_encode(['packages' => [[
+            'name' => 'milpa/devtools', 'extra' => ['milpa' => ['capability' => ['id' => 'devtools', 'operations' => [TestRecipeSteps::class]]]],
+        ]]], \JSON_THROW_ON_ERROR));
     }
 
     public function testARefusalStopsTheSuffixAndKeepsAllEarlierGuidance(): void
@@ -395,6 +545,26 @@ final class SignedRecipePlanTest extends TestCase
     }
 }
 
+/** Founds the house under test. The shipped operation finds its root from vendor/, which here is this package. */
+final class TestFoundation implements CommandProvider
+{
+    public function __construct(private readonly DIContainerInterface $container)
+    {
+    }
+
+    /** @return list<Operation> */
+    public function operations(): array
+    {
+        return [new Operation(
+            'foundation:found',
+            'Found the house under test',
+            fn (array $input): array => Foundation::found($input, $this->container->get(AppRoot::class)->path),
+            mutating: true,
+            effects: new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::ManualRecovery, Authority::Privileged, subject: Subject::Configuration),
+        )];
+    }
+}
+
 /** Test provider with a single observable effect and confidential output. */
 final class TestRecipeSteps implements CommandProvider
 {
@@ -412,10 +582,21 @@ final class TestRecipeSteps implements CommandProvider
             if ($input['name'] === 'Stop') {
                 return ['ok' => false, 'guidance' => 'Review'];
             }
+            if ($input['name'] === 'Exists') {
+                return ['ok' => false, 'error' => 'src/Item.php already exists redaction-fixture', 'reason' => ' use another name ',
+                    'message' => 'use another name', 'errors' => [['name: taken'], 7, '']];
+            }
+            if ($input['name'] === 'Long') {
+                return ['ok' => false, 'error' => str_repeat('x', 990) . 'redaction-fixture' . str_repeat('y', 200)];
+            }
             $root = $this->container->get(AppRoot::class)->path;
             file_put_contents($root . '/step', $input['what'] . ':' . $input['name']);
 
             return ['ok' => true, 'guidance' => 'Next redaction-fixture', 'secret' => 'redaction-fixture'];
-        }, mutating: true, scopes: ['make'], effects: new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::ManualRecovery, Authority::WriteAsUser, subject: Subject::Executable))];
+        }, mutating: true, scopes: ['make'], effects: new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::ManualRecovery, Authority::WriteAsUser, subject: Subject::Executable)),
+            new Operation('lab.dotted', 'Named with a dot, typed with a colon', static fn (): array => ['ok' => true], effects: EffectProfile::readOnly()),
+            new Operation('lab.web', 'Offered over HTTP alone', static fn (): array => ['ok' => true], surfaces: ['http'], effects: EffectProfile::readOnly()),
+            new Operation('lab.wide', 'Reaches further than the recipe that calls it', static fn (): array => ['ok' => true], mutating: true),
+        ];
     }
 }

@@ -20,6 +20,8 @@ use Milpa\AppRuntime\Agent\HouseRouteObserver;
 use Milpa\AppRuntime\Agent\PluginAuthoringPolicy;
 use Milpa\AppRuntime\Agent\RouteRegression;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
+use Milpa\AppRuntime\Recipe\RecipePreview;
+use Milpa\AppRuntime\Recipe\RecipeRefusal;
 use Milpa\AppRuntime\Support\BootProbe;
 use Milpa\AppRuntime\Support\HouseBootWitness;
 use Milpa\Command\CommandProvider;
@@ -117,17 +119,17 @@ final class TrialOperations implements CommandProvider
             ),
             new Operation(
                 name: 'sandbox:list',
-                description: 'The open trials and what each one changed.',
+                description: 'The open trials and what each one changed, and the previews `recipe:try` left.',
                 handler: fn (array $input): array => $this->list($root),
                 inputSchema: ['type' => 'object', 'properties' => []],
                 mutating: false,
-                // Read only ids, manifests and hashes under var/trials (greenhouse decisions/0227).
+                // Read only ids, manifests, hashes and previews under var/trials (greenhouse decisions/0227).
                 effects: EffectProfile::readOnly(),
             ),
             self::workspaceChange(
                 'sandbox:discard',
-                'Erase a trial and everything in it.',
-                'Which trial to erase',
+                'Erase a trial and everything in it, or a preview `recipe:try` left.',
+                'Which trial or preview to erase',
                 'discard',
                 fn (array $input): array => $this->discard($root, $sessions, $input),
             ),
@@ -165,7 +167,7 @@ final class TrialOperations implements CommandProvider
             'seen' => '`promoted` names every path that landed; what each one held before is kept for `sandbox:undo`',
         ],
         'sandbox:discard' => [
-            'before' => ['trial-open' => '`workspace` names a trial that is open'],
+            'before' => ['trial-open' => '`workspace` names a trial that is open, or a preview that `recipe:try` left'],
             'after' => ['trial-gone' => '`sandbox:list` no longer shows it, and the house is as it was'],
             'seen' => '`discarded` names it, and `sandbox:list` does not',
         ],
@@ -271,7 +273,7 @@ final class TrialOperations implements CommandProvider
             }
         }
 
-        return ['ok' => true, 'trials' => $trials];
+        return ['ok' => true, 'trials' => $trials, 'previews' => array_map(static fn (RecipePreview $preview): array => $preview->summary(), RecipePreview::all($root))];
     }
 
     /**
@@ -282,12 +284,15 @@ final class TrialOperations implements CommandProvider
     private function discard(string $root, ?SessionStore $sessions, array $input): array
     {
         $id = \is_string($input['workspace'] ?? null) ? $input['workspace'] : '';
-        $ws = $id === '' ? null : TrialWorkspace::open($root, $id);
-        if ($ws === null) {
+        $discarded = TrialWorkspace::open($root, $id) ?? RecipePreview::open($root, $id);
+        if ($discarded === null) {
             return ['ok' => false, 'error' => "no trial «{$id}» to discard"];
         }
-
-        $ws->discard();
+        try {
+            $discarded->discard();
+        } catch (RecipeRefusal $kept) {
+            return ['ok' => false, 'error' => $kept->getMessage()];
+        }
 
         if (is_string($input['session'] ?? null) && $input['session'] !== '') {
             $sessions?->recordTrialDiscard($input['session'], ['workspace' => $id]);

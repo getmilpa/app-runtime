@@ -288,7 +288,7 @@ final class CapabilityInstallPolicy
     {
         return match (true) {
             \array_key_exists('unconfined_accepted', $said) && $said['unconfined_accepted'] === null =>
-                'this machine cannot confine (no bwrap), so nothing was installed. Enable it where bwrap can confine; or a person '
+                'this machine cannot confine, so nothing was installed. Enable it where bwrap can confine; or a person '
                 . 'accepts the unconfined boot by name, on the console: `' . Capabilities::enableCommand()
                 . $package . ' --sign --accept-unconfined="<the risk you accept>"`. No operation carries '
                 . 'that acceptance in its input.',
