@@ -18,6 +18,7 @@ use Milpa\AppRuntime\Console\McpCommand;
 use Milpa\AppRuntime\Operations\FoundationOperations;
 use Milpa\AppRuntime\Operations\StackOperations;
 use Milpa\Container\DIContainer;
+use Milpa\McpServer\JsonRpcService;
 use Milpa\Plugin\Contracts\PluginRegistryInterface;
 use Milpa\Plugin\Operations\PluginManagementPlugin;
 use Milpa\Plugin\Registry\InMemoryPluginRegistry;
@@ -177,19 +178,19 @@ final class AnMcpServerOffersWhatWasChosenTest extends TestCase
 
         self::assertStringContainsString('"ran":"orders"', $answers[1]['result']['content'][0]['text']);
         foreach ([2 => 'foundation', 3 => 'shop_hours', 4 => 'nobody_has_it'] as $id => $tool) {
-            self::assertSame(['code' => -32602, 'message' => 'Unknown tool: ' . $tool], $answers[$id]['error'] ?? null);
+            self::assertSame(JsonRpcService::unknownTool($tool, $id), $answers[$id]);
         }
         self::assertArrayHasKey('error', $answers[5]);
         self::assertSame(['orders_list'], $this->door, 'and the door of the house is told of no other');
     }
 
-    public function testTheServerOfEveryOperationAnswersAnUnknownToolAsItDid(): void
+    public function testTheServerOfEveryOperationAnswersAnUnknownToolLikeOneThatHidesSome(): void
     {
         $this->app();
 
         [, $answers] = $this->serve([], [['id' => 1, 'method' => 'tools/call', 'params' => ['name' => 'nobody_has_it', 'arguments' => []]]]);
 
-        self::assertTrue($answers[1]['result']['isError'] ?? false);
+        self::assertSame(JsonRpcService::unknownTool('nobody_has_it', 1), $answers[1]);
     }
 
     /** @return iterable<string, array{0: list<string>, 1: string, 2?: string}> */

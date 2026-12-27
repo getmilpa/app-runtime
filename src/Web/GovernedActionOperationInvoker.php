@@ -68,6 +68,14 @@ final readonly class GovernedActionOperationInvoker implements ActionOperationIn
             );
         }
 
+        if (!$operation->supportsSurface('http') && !$operation->supportsSurface('live')) {
+            return OperationInvocationResult::refused(
+                403,
+                'surface_not_supported',
+                \sprintf('Operation "%s" is not exposed on the web surface.', $operationName),
+            );
+        }
+
         if ($operation->scopes !== []) {
             if ($principal === null) {
                 return OperationInvocationResult::refused(
@@ -88,10 +96,24 @@ final readonly class GovernedActionOperationInvoker implements ActionOperationIn
             }
         }
 
+        $fixed = $this->fixedArgsFor($interaction);
+        $rawInput = $interaction->payload;
+        foreach ($fixed as $key => $expected) {
+            if (\array_key_exists($key, $rawInput) && $rawInput[$key] !== $expected) {
+                return OperationInvocationResult::refused(
+                    403,
+                    'fixed_argument_tampered',
+                    \sprintf('Fixed argument "%s" cannot be overridden by the client.', $key),
+                    ['argument' => $key],
+                );
+            }
+            $rawInput[$key] = $expected;
+        }
+
         try {
             $coerced = $operation->inputSchema !== null && $operation->inputSchema !== []
-                ? (new SchemaCoercer())->coerce($operation->inputSchema, $interaction->payload)
-                : $interaction->payload;
+                ? (new SchemaCoercer())->coerce($operation->inputSchema, $rawInput)
+                : $rawInput;
         } catch (SchemaCoercionException $error) {
             return OperationInvocationResult::refused(
                 422,
@@ -132,7 +154,16 @@ final readonly class GovernedActionOperationInvoker implements ActionOperationIn
             return OperationInvocationResult::refused(
                 428,
                 'confirmation_required',
-                \sprintf('Operation "%s" requires explicit human confirmation and cannot be invoked silently by a live component action.', $operationName),
+                \sprintf(
+                    'Operation "%s" requires explicit human confirmation. Complete the passkey intent at /webauthn/intent or run `php bin/coa %s --sign`.',
+                    $operationName,
+                    $operationName,
+                ),
+                [
+                    'intent_url' => '/webauthn/intent',
+                    'cli_hint' => 'php bin/coa ' . $operationName . ' --sign',
+                    'operation' => $operationName,
+                ],
             );
         }
 
@@ -151,11 +182,12 @@ final readonly class GovernedActionOperationInvoker implements ActionOperationIn
                 'operation_vetoed',
                 $stopped->getMessage(),
             );
-        } catch (\Throwable $error) {
+        } catch (\Throwable) {
+            // Never expose raw exception messages, paths, or internals to browser clients (greenhouse decisions/0675).
             return OperationInvocationResult::refused(
                 500,
                 'operation_failed',
-                $error->getMessage(),
+                'The operation could not be completed.',
             );
         }
 
@@ -182,8 +214,8 @@ final readonly class GovernedActionOperationInvoker implements ActionOperationIn
         $root = AppRoot::of($this->container, 'GovernedActionOperationInvoker');
 
         $operations = $kernel instanceof Kernel
-            ? Operations::all($kernel, $root)
-            : Operations::declared($this->container, [], $root);
+            ? Operations::forNames($kernel, $root, [$name])
+            : Operations::declaredForNames($this->container, [], $root, [$name]);
 
         foreach ($operations as $operation) {
             if ($operation->name === $name) {
@@ -192,6 +224,31 @@ final readonly class GovernedActionOperationInvoker implements ActionOperationIn
         }
 
         return null;
+    }
+
+    /**
+     * Server-bound fixed arguments carried inside the verified signed component state.
+     *
+     * @return array<string, mixed>
+     */
+    private function fixedArgsFor(InteractionRequest $interaction): array
+    {
+        $data = $interaction->state->data;
+        $byAction = $data['fixedArgs'] ?? null;
+        if (\is_array($byAction) && \is_array($byAction[$interaction->action] ?? null)) {
+            /** @var array<string, mixed> $scoped */
+            $scoped = $byAction[$interaction->action];
+
+            return $scoped;
+        }
+        if (\is_array($data['operationArgs'] ?? null)) {
+            /** @var array<string, mixed> $shared */
+            $shared = $data['operationArgs'];
+
+            return $shared;
+        }
+
+        return [];
     }
 
     private function dispatcher(): ?MilpaEventDispatcherInterface

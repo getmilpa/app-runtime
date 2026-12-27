@@ -204,7 +204,7 @@ final class McpCommand
 
         $tool = $method === 'tools/call' ? $request['params']['name'] ?? null : null;
         if ($this->offered !== null && \is_string($tool) && !isset($this->offered[$tool])) {
-            return \array_key_exists('id', $request) ? ['jsonrpc' => '2.0', 'id' => $request['id'], 'error' => ['code' => -32602, 'message' => 'Unknown tool: ' . $tool]] : null;
+            return \array_key_exists('id', $request) ? JsonRpcService::unknownTool($tool, $request['id']) : null;
         }
         $answer = ($method === 'tools/call' ? ($this->door)($request, $byTool) : null)
             ?? $service->handle($request, self::caller((string) ($request['id'] ?? uniqid('mcp-', true)), $identity));

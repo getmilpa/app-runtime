@@ -75,6 +75,12 @@ final class KernelDefinition
     /** A digest of the CURRENT content of every input, as the last {@see staleBecause()} read it. */
     private string $now = '';
 
+    /** Whether `$this->now` matches the exact unmodified `$this->seen` baseline (portable steady-state cache). */
+    private bool $steady = false;
+
+    /** Last generation token observed when exclusive-generation mode is active; null means portable mode. */
+    private ?string $generation = null;
+
     /** @var array{0: string, 1: ?string, 2: float}|null the digest a boot was last probed for, what the probe said, and when */
     private ?array $probed = null;
 
@@ -95,6 +101,7 @@ final class KernelDefinition
     private function __construct(
         private readonly string $root,
         private readonly string $vendor,
+        private readonly bool $exclusiveGeneration = false,
     ) {
     }
 
@@ -103,14 +110,23 @@ final class KernelDefinition
      *
      * Taken ahead of the boot so a write that lands while the kernel is booting reads as a change,
      * never as the state the kernel was built from.
+     *
+     * When `$exclusiveGeneration` is enabled (or `MILPA_EXCLUSIVE_KERNEL_GENERATION=1` is set) AND a
+     * valid atomic {@see KernelGeneration} marker exists, steady-state checks read that marker before
+     * rehashing every file; if the marker is missing or corrupt, checks fall back automatically to full
+     * portable content hashing (greenhouse decisions/0675).
      */
-    public static function before(string $root): self
+    public static function before(string $root, ?bool $exclusiveGeneration = null): self
     {
         $real = rtrim((string) (realpath($root) ?: $root), '/');
-        $definition = new self($real, $real . '/vendor/');
+        $exclusive = $exclusiveGeneration ?? KernelGeneration::isExclusiveEnabled();
+        $definition = new self($real, $real . '/vendor/', $exclusive);
         foreach (self::OVERLAYS as $overlay) {
             $relative = ltrim($overlay, '/');
             $definition->seen[$relative] = self::fingerprint($real . '/' . $relative);
+        }
+        if ($exclusive) {
+            $definition->generation = KernelGeneration::read($real);
         }
 
         return $definition;
@@ -127,21 +143,55 @@ final class KernelDefinition
      */
     public function staleBecause(): ?string
     {
-        clearstatcache();
+        $beforeCount = \count($this->seen);
         $this->takeInIncluded();
+        $addedIncluded = \count($this->seen) !== $beforeCount;
+
+        $generationChanged = false;
+        if ($this->exclusiveGeneration && $this->generation !== null && $this->changed === []) {
+            $currentGeneration = KernelGeneration::read($this->root);
+            if ($currentGeneration === null) {
+                // Exclusive marker disappeared or became unreadable: fall back automatically to portable content hashing.
+                $this->generation = null;
+            } elseif (hash_equals($this->generation, $currentGeneration)) {
+                if (!$addedIncluded && $this->steady) {
+                    return null;
+                }
+            } else {
+                $generationChanged = true;
+            }
+        }
+
+        clearstatcache();
         $prefix = $this->root . '/';
 
         $first = null;
+        $anyDiff = false;
         $now = [];
         foreach ($this->seen as $relative => $fingerprint) {
-            $now[$relative] = self::fingerprint($prefix . $relative);
-            if (isset($this->changed[$relative]) || $now[$relative] !== $fingerprint) {
+            $current = self::fingerprint($prefix . $relative);
+            $now[$relative] = $current;
+            if (isset($this->changed[$relative]) || $current !== $fingerprint) {
                 $this->changed[$relative] = true;
                 $first ??= $relative;
+                $anyDiff = true;
             }
         }
-        ksort($now);
-        $this->now = hash('xxh128', serialize($now));
+
+        if ($generationChanged && $first === null) {
+            $this->changed[KernelGeneration::FILE] = true;
+            $first = KernelGeneration::FILE;
+            $anyDiff = true;
+        }
+
+        // Phase 1 portable optimization (greenhouse decisions/0675): on steady state with no new
+        // included files and no changed fingerprints, `$this->now` is already identical; skip `ksort/serialize`.
+        if ($addedIncluded || $anyDiff || !$this->steady || $this->now === '') {
+            ksort($now);
+            $this->now = hash('xxh128', serialize($now));
+        }
+
+        $this->steady = !$anyDiff && $this->changed === [];
 
         return $first;
     }
@@ -190,6 +240,7 @@ final class KernelDefinition
     public function takeInIncluded(): void
     {
         $prefix = $this->root . '/';
+        $beforeCount = \count($this->seen);
         foreach (get_included_files() as $file) {
             if (!str_starts_with($file, $prefix) || str_starts_with($file, $this->vendor)) {
                 continue;
@@ -198,6 +249,9 @@ final class KernelDefinition
             if (!isset($this->seen[$relative])) {
                 $this->seen[$relative] = self::fingerprint($file);
             }
+        }
+        if (\count($this->seen) !== $beforeCount) {
+            $this->steady = false;
         }
     }
 
