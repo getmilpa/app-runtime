@@ -18,6 +18,7 @@ use Milpa\Agent\AutonomyMode;
 use Milpa\AppRuntime\Recipe\Recipe;
 use Milpa\AppRuntime\Recipe\RecipeDriver;
 use Milpa\AppRuntime\Recipe\RecipePlan;
+use Milpa\AppRuntime\Recipe\RecipePreview;
 use Milpa\AppRuntime\Recipe\SignedRecipe;
 use Milpa\AppRuntime\Agent\ObservedExecutor;
 use Milpa\AppRuntime\Sequence\GovernedDoor;
@@ -427,7 +428,7 @@ final class RecipeOperations implements CommandProvider
 
         $installed = Capabilities::installedPackages($root . '/vendor');
         $plan = new RecipePlan($loaded, $root, $installed);
-        $workspace = 'recipe-' . $loaded->name . '-' . bin2hex(random_bytes(4));
+        $workspace = RecipePreview::workspace($loaded->name);
         $relativeDir = 'var/trials/' . $workspace;
         $previewDir = rtrim($root, '/') . '/' . $relativeDir;
         if (!is_dir($previewDir) && !@mkdir($previewDir, 0o755, true) && !is_dir($previewDir)) {
@@ -470,7 +471,9 @@ final class RecipeOperations implements CommandProvider
             'missingCapabilities' => $plan->missing,
             'workCount' => \count($loaded->work),
             'promoteCommand' => $plan->report['next'],
-            'note' => 'Disposable preview only: nothing in your real app changed. Promoting to the real app requires a cryptographic signature (--sign).',
+            'note' => 'Disposable preview only: nothing in your real app changed. `' . Capabilities::cli() . 'sandbox:list` shows it, and `'
+                . Capabilities::cli() . "sandbox:discard --workspace={$workspace} --sign` erases it. "
+                . 'Promoting to the real app requires a cryptographic signature (--sign).',
         ];
     }
 
@@ -537,7 +540,7 @@ final class RecipeOperations implements CommandProvider
         $store = (new AgentOperations($this->container))->sessionStore();
         if ($store === null) {
             return ['ok' => false, 'error' => 'no session store: a governed sequence records its pause where sessions live ('
-                . Capabilities::enableCommand() . 'milpa/agent). What this recipe needs, free: '
+                . Capabilities::enableCommand() . 'milpa/agent --sign). What this recipe needs, free: '
                 . Capabilities::cli() . 'recipe:plan --recipe=' . $name];
         }
 

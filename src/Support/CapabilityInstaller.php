@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Support;
 
+use Milpa\AppRuntime\Config\SecretRedaction;
 use Milpa\Plugin\Contracts\BootWitnessInterface;
 
 /**
@@ -87,14 +88,21 @@ final readonly class CapabilityInstaller
             $vendor = $this->root . '/vendor';
             $before = Capabilities::declaredBy($vendor);
             $production = CapabilityInstallPolicy::isComposerNoDevActive() || CapabilityInstallPolicy::isProductionOnlyVendor($vendor);
-            $groups = $this->groups(array_diff($packages, array_keys($before)), $production);
+            $absent = array_diff($packages, array_keys($before));
+            $unknown = $this->unknown($absent);
+            $groups = $unknown === null ? $this->groups($absent, $production) : [];
             $witness = $this->witness ?? new HouseBootWitness($this->root);
             $wire = function () use ($before, $packages, $production, $witness, &$locked): ?string {
                 return $this->wireBatch($packages, $before, $production, $witness, $locked);
             };
-            $error = $groups === [] ? $wire() : $this->stage($groups, $production, $runner, $witness, $wire, $runs);
-        } catch (\Throwable) {
-            $error = 'Capability batch could not be prepared.';
+            $error = match (true) {
+                $unknown !== null => "«{$unknown}» is not a capability this house can enable: `" . Capabilities::cli() . 'capabilities` lists them.',
+                $groups === [] => $wire(),
+                default => $this->stage($groups, $production, $runner, $witness, $wire, $runs),
+            };
+        } catch (\Throwable $thrown) {
+            // Its message can carry what the batch was reading, so only its kind is said.
+            $error = 'Capability batch could not be prepared: it ended in ' . get_debug_type($thrown) . '.';
         }
 
         return [
@@ -106,20 +114,31 @@ final readonly class CapabilityInstaller
     }
 
     /**
-     * Only packages the same catalogue offers are eligible for a shell command.
+     * Only packages the same catalogue offers are eligible for a shell command: the first of these that is not one.
      *
      * @param array<int, string> $absent
+     */
+    private function unknown(array $absent): ?string
+    {
+        $available = array_column(Capabilities::state($this->root . '/vendor', $this->index)['available'], 'package');
+        foreach ($absent as $package) {
+            if (!CapabilityIndex::packageName($package) || !\in_array($package, $available, true)) {
+                return $package;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<int, string> $absent packages {@see unknown()} found nothing against
      *
      * @return array<int, list<string>>
      */
     private function groups(array $absent, bool $production): array
     {
-        $available = array_column(Capabilities::state($this->root . '/vendor', $this->index)['available'], 'package');
         $groups = [];
         foreach ($absent as $package) {
-            if (!CapabilityIndex::packageName($package) || !\in_array($package, $available, true)) {
-                throw new \InvalidArgumentException('Unknown capability.');
-            }
             $dev = Capabilities::isDevOnly($package, $this->index);
             if ($production && $dev && CapabilityInstallPolicy::lockedDevCapability($this->root, $package) !== null) {
                 continue;
@@ -134,21 +153,22 @@ final readonly class CapabilityInstaller
     /**
      * @param array<int, list<string>> $groups
      *
-     * @return list<string>
+     * @return array<int, string> the command of each group, under the key of the group
      */
     private static function commands(array $groups, bool $production): array
     {
-        return array_map(
-            static fn (array $packages, int $dev): string => 'composer require ' . ($dev ? '--dev ' : '')
-                . implode(' ', $packages) . ($production ? ' --update-no-dev' : ''),
-            $groups,
-            array_keys($groups),
-        );
+        $commands = [];
+        foreach ($groups as $dev => $packages) {
+            $commands[$dev] = 'composer require ' . ($dev ? '--dev ' : '') . implode(' ', $packages) . ($production ? ' --update-no-dev' : '');
+        }
+
+        return $commands;
     }
 
     /**
      * The runner receives only prevalidated package names. Decline the single-install
      * fallback of rerunning on the live house if a filesystem cannot swap the stage.
+     * What stopped the batch is returned as its reason, without the secrets of the house.
      *
      * @param array<int, list<string>>                                $groups
      * @param null|callable(string, string): array{int, list<string>} $runner
@@ -161,15 +181,23 @@ final readonly class CapabilityInstaller
         }
         $commands = self::commands($groups, $production);
         $runner ??= CapabilityInstallPolicy::composerRunner($production);
-        $run = function (string $command, string $cwd) use ($commands, $runner, $groups, &$runs): array {
+        $why = null;
+        $run = function (string $command, string $cwd) use ($commands, $runner, $groups, &$runs, &$why): array {
             if (realpath($cwd) === realpath($this->root)) {
+                $why = $runs === 0
+                    ? 'This house has no vendor/autoload.php, so nothing could boot what Composer would install, and nothing was written: run `composer install` first.'
+                    : 'The staged vendor/ could not take the place of the one in this house, whose filesystem did not rename it, and nothing was written.';
+
                 return [1, []];
             }
             $output = [];
-            foreach ($commands as $require) {
+            foreach ($commands as $dev => $require) {
                 ++$runs;
                 [$code, $lines] = $runner($require . HouseBootWitness::COMPOSER_FLAGS, $cwd);
                 if ($code !== 0) {
+                    $why = "Composer exited with code {$code} on `{$require}`, and nothing was written. Its output can carry credentials, "
+                        . 'so it is not repeated here: `' . Capabilities::enableCommand() . $groups[$dev][0] . ' --sign` shows it.';
+
                     return [$code, []];
                 }
                 array_push($output, ...$lines);
@@ -182,7 +210,12 @@ final readonly class CapabilityInstaller
         };
         $result = $witness->composeIfItBoots(implode(' && ', $commands), $run, afterBoot: $wire);
 
-        return $result['refused'] !== null || $result['code'] !== 0 ? 'Staged capability batch refused.' : null;
+        if ($result['refused'] !== null) {
+            $hint = $result['said']['hint'] ?? null;
+            $why = $result['refused'] . (\is_string($hint) ? ' What can be done: ' . $hint : '');
+        }
+
+        return $why === null ? null : SecretRedaction::inText($why, $this->root);
     }
 
     /**

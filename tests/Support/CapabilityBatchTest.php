@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Support;
 
 use Milpa\AppRuntime\Agent\TrialRunner;
+use Milpa\AppRuntime\Support\BootProbe;
 use Milpa\AppRuntime\Support\Capabilities;
 use Milpa\AppRuntime\Support\CapabilityComposerManifest;
 use Milpa\AppRuntime\Support\CapabilityInstaller;
@@ -193,6 +194,80 @@ final class CapabilityBatchTest extends TestCase
         self::assertSame($before, $this->snapshot());
     }
 
+    /** The output is withheld for what it can carry; which command failed, and how to read it, is not. */
+    public function testAComposerThatFailsIsNamedWithTheCommandThatShowsItsOutput(): void
+    {
+        $result = $this->install(['milpa/sql', 'milpa/testing'], fn (string $command, string $cwd): array => str_contains($command, ' --dev ')
+            ? [2, ['private composer detail']] : $this->composer($command, $cwd));
+        self::assertSame(
+            'Composer exited with code 2 on `composer require --dev milpa/testing`, and nothing was written. Its output can carry credentials, '
+            . 'so it is not repeated here: `php bin/coa capabilities:enable milpa/testing --sign` shows it.',
+            $result['error'],
+        );
+    }
+
+    /** Whoever reads «no bwrap» installs it, and on a machine that has it that changes nothing. */
+    public function testAMachineThatCannotConfineSaysWhatItLacksAndWhatCanBeDone(): void
+    {
+        $before = $this->snapshot();
+        $tool = sys_get_temp_dir() . '/milpa-bwrap-' . bin2hex(random_bytes(4));
+        file_put_contents($tool, "#!/bin/sh\nexit 1\n");
+        chmod($tool, 0o755);
+        try {
+            foreach ([$tool => 'bwrap is installed, and is refused a namespace here', $tool . '-absent' => 'bwrap is not installed'] as $bwrap => $lacks) {
+                $this->witness = new HouseBootWitness($this->root, new BootProbe(runner: new TrialRunner(bwrap: $bwrap)));
+                $result = $this->install(['milpa/sql']);
+                self::assertStringContainsString("({$lacks})", $result['error']);
+                self::assertStringContainsString('Nothing was written; the house is as it was.', $result['error']);
+                self::assertStringContainsString('--accept-unconfined="<the risk you accept>"', $result['error']);
+                self::assertSame(0, $result['composer_runs']);
+            }
+        } finally {
+            unlink($tool);
+        }
+        self::assertSame([], $this->commands);
+        self::assertSame($before, $this->snapshot());
+    }
+
+    /** The boot's own line reaches the person, and a secret of the house that it carries does not. */
+    public function testAStageThatDoesNotBootSaysWhyWithTheSecretsTakenOut(): void
+    {
+        file_put_contents($this->root . '/.env', "LAB_SECRET=redaction-fixture\n");
+        $before = $this->snapshot();
+        $result = $this->install(['milpa/sql'], function (string $command, string $cwd): array {
+            file_put_contents($cwd . '/config/boot.php', '<?php throw new \RuntimeException("the package broke redaction-fixture");');
+
+            return $this->composer($command, $cwd);
+        });
+        self::assertStringContainsString('The house does not boot with this change', $result['error']);
+        self::assertStringContainsString('the package broke [secret]', $result['error']);
+        self::assertSame($before, $this->snapshot());
+    }
+
+    /** Where the stage cannot take the place of vendor/, a batch stops: it never runs Composer on the live house. */
+    public function testAVendorThatCannotBeReplacedIsSaidToBeTheReason(): void
+    {
+        if (posix_geteuid() === 0) {
+            self::markTestSkipped('root renames in a directory nobody may write');
+        }
+        $before = $this->snapshot();
+        try {
+            $result = $this->install(['milpa/sql'], function (string $command, string $cwd): array {
+                chmod($this->root, 0o555);
+
+                return $this->composer($command, $cwd);
+            });
+        } finally {
+            chmod($this->root, 0o755);
+        }
+        self::assertSame(
+            'The staged vendor/ could not take the place of the one in this house, whose filesystem did not rename it, and nothing was written.',
+            $result['error'],
+        );
+        self::assertCount(1, $this->commands);
+        self::assertSame($before, $this->snapshot());
+    }
+
     public function testMissingDeliveryAndAnUnwritableDeclarationBothPutThePreviousVendorBack(): void
     {
         $before = $this->snapshot();
@@ -202,6 +277,7 @@ final class CapabilityBatchTest extends TestCase
             return [0, []];
         });
         self::assertFalse($result['ok']);
+        self::assertStringContainsString('Composer did not deliver a requested capability.', $result['error']);
         self::assertSame($before, $this->snapshot());
 
         unlink($this->root . '/config/operations.php');
@@ -247,14 +323,18 @@ final class CapabilityBatchTest extends TestCase
     public function testUnknownPackagesAndAnUnstagedHouseCannotRunComposer(): void
     {
         $before = $this->snapshot();
-        self::assertFalse($this->install(['milpa/sql', 'milpa/unknown'])['ok']);
+        $unknown = $this->install(['milpa/sql', 'milpa/unknown']);
+        self::assertFalse($unknown['ok']);
+        self::assertSame('«milpa/unknown» is not a capability this house can enable: `php bin/coa capabilities` lists them.', $unknown['error']);
         self::assertFalse($this->install(['milpa/testing --dev'])['ok']);
         $bare = new CapabilityInstaller($this->root, null, null, null, $this->createStub(BootWitnessInterface::class));
         self::assertFalse($bare->installBatch(['milpa/sql'])['ok']);
         self::assertSame($before, $this->snapshot());
 
         unlink($this->root . '/vendor/autoload.php');
-        self::assertFalse($this->install(['milpa/sql'])['ok']);
+        $unstaged = $this->install(['milpa/sql']);
+        self::assertFalse($unstaged['ok']);
+        self::assertStringStartsWith('This house has no vendor/autoload.php', $unstaged['error']);
         self::assertSame([], $this->commands);
     }
 }

@@ -190,6 +190,12 @@ final class BootProbe
         return TrialRunner::insideTrial() || (TrialRunner::trialClaim() === null && $this->runner->available());
     }
 
+    /** What this machine lacks to confine, for whoever has to supply it: installing the tool again gives nobody a namespace. */
+    public function lacks(): string
+    {
+        return $this->runner->installed() ? 'bwrap is installed, and is refused a namespace here' : 'bwrap is not installed';
+    }
+
     /** The room a boot is refused in when the process says it is a trial and its room does not show it (0631). */
     public const FALSE_ROOM = 'REFUSED: MILPA_TRIAL says this is a trial and the room does not show one, so nothing was booted (decisions/0631)';
 

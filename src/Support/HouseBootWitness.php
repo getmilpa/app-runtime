@@ -416,10 +416,11 @@ final class HouseBootWitness implements BootWitnessInterface
      */
     private function refusedUnconfined(array $paths, int $code, array $out): array
     {
-        $room = 'UNCONFINED: this machine has no unprivileged namespace (no bwrap), so what Composer would install cannot boot confined here (decisions/0627)';
+        $lacks = $this->probe()->lacks();
+        $room = 'UNCONFINED: this machine has no unprivileged namespace (' . $lacks . '), so what Composer would install cannot boot confined here (decisions/0627)';
 
         return [
-            'refused' => 'This machine cannot confine the boot of what Composer would install (no bwrap), and that boot is not run unconfined '
+            'refused' => 'This machine cannot confine the boot of what Composer would install (' . $lacks . '), and that boot is not run unconfined '
                 . 'unless a person accepts the risk by name — saying UNCONFINED is not authorizing (decisions/0627). '
                 . ($this->acceptanceRefused === null ? '' : 'What was given («' . $this->acceptanceRefused . '») does not name a risk: it takes words, two at least. ')
                 . 'Nothing was written; the house is as it was.',

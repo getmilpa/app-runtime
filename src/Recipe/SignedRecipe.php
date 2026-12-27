@@ -27,6 +27,7 @@ use Milpa\Runtime\Kernel;
 use Milpa\Support\CanonicalJson;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 use Milpa\ToolRuntime\Identity\GrantedAuthorization;
+use Milpa\ToolRuntime\Policy\AuthorizationResult;
 
 /**
  * Spend one verified terminal grant on its exact expansion. The planner supplied the
@@ -49,6 +50,12 @@ final class SignedRecipe
     private array $enabled = [];
 
     private int $runs = 0;
+
+    /** Where an operation says why it refused, in the order a person reads it. */
+    private const array REASONS = ['error', 'reason', 'message', 'refused', 'errors'];
+
+    /** A reason is a sentence or a few of them. Past this it is a log. */
+    private const int REASON_LENGTH = 1000;
 
     private function __construct(
         private readonly Kernel $kernel,
@@ -100,24 +107,34 @@ final class SignedRecipe
     /** @return array<string, mixed> */
     private function execute(RecipePlan $plan): array
     {
-        $error = null;
+        $error = $reason = null;
         try {
             $this->refresh();
             $runner = new OperationRunner($this->kernel->container(), AppKernel::dispatcherOf($this->kernel));
-            if ($plan->found !== null) {
-                $this->run($runner, new SequenceStep('foundation:found', $plan->found));
+            $found = $plan->found === null ? null : new SequenceStep('foundation:found', $plan->found);
+            if ($found !== null) {
+                $this->admit($found);
             }
+            // The capabilities go before the foundation. Composer, the network and the confinement can each refuse them, and a
+            // batch that does not land has written nothing: the house is left unfounded, and the same plan can be applied again.
             if ($plan->missing !== []) {
                 $this->enable($plan->missing);
                 $this->refresh();
+            }
+            if ($found !== null) {
+                $this->run($runner, $found);
             }
             foreach ($plan->work as $step) {
                 $this->run($runner, $step);
             }
         } catch (RecipeRefusal $failure) {
             $error = SecretRedaction::inText($failure->getMessage(), $this->kernel->root());
-        } catch (\Throwable) {
+        } catch (\Throwable $thrown) {
+            // An exception can carry private input, so its message stays here; which step it ended, and in what, does not.
+            $last = $this->steps === [] ? null : $this->steps[array_key_last($this->steps)];
             $error = 'recipe_execution_failed';
+            $reason = ($last === null || $last['ok'] ? 'The recipe' : "«{$last['operation']}»") . ' ended in ' . get_debug_type($thrown)
+                . '. Its message can carry private input, so it is not repeated here.';
         }
 
         return [
@@ -131,7 +148,7 @@ final class SignedRecipe
             'steps_total' => (int) ($plan->found !== null) + \count($plan->missing) + \count($plan->work),
             'steps' => $this->steps,
             'remaining' => $this->remaining,
-        ] + ($error === null ? [] : ['error' => $error]);
+        ] + array_filter(['error' => $error, 'reason' => $reason], \is_string(...));
     }
 
     private function refresh(): void
@@ -142,13 +159,30 @@ final class SignedRecipe
     private function admit(SequenceStep $step): Operation
     {
         $op = $this->operations[$step->operation] ?? null;
-        if ($op === null || !$op->supportsSurface('cli')
-            || !$op->ceilingForCall($step->arguments)->isNoWiderThan($this->operations['recipe:apply']->effectCeiling())
-            || !CallAdmission::judge($this->kernel->container(), $this->caller, $op, $step->arguments)->allowed) {
-            throw new RecipeRefusal('Recipe step unavailable or refused: ' . $step->operation);
+        $why = match (true) {
+            $op === null => $this->unknown($step->operation),
+            !$op->supportsSurface('cli') => 'the terminal does not offer it',
+            !$op->ceilingForCall($step->arguments)->isNoWiderThan($this->operations['recipe:apply']->effectCeiling()) => 'it can do more than a signed recipe:apply may',
+            default => self::refusal(CallAdmission::judge($this->kernel->container(), $this->caller, $op, $step->arguments)),
+        };
+        if ($op === null || $why !== null) {
+            throw new RecipeRefusal("Recipe step unavailable or refused: {$step->operation}: {$why}");
         }
 
         return $op;
+    }
+
+    /** The terminal takes `plugins:register`, and the operation is called `plugins.register`: a recipe needs the second. */
+    private function unknown(string $operation): string
+    {
+        $named = str_replace(':', '.', $operation);
+
+        return isset($this->operations[$named]) ? "a recipe names it «{$named}»" : 'this house offers no operation by that name';
+    }
+
+    private static function refusal(AuthorizationResult $verdict): ?string
+    {
+        return $verdict->allowed ? null : $verdict->reason ?? 'this signer may not call it';
     }
 
     /** @param list<string> $packages */
@@ -171,15 +205,38 @@ final class SignedRecipe
     private function run(OperationRunner $runner, SequenceStep $step): void
     {
         $operation = $this->admit($step);
-        $result = $runner->run($operation, $step->arguments, 'cli', $this->context, $this->caller);
-        $ok = OperationRunner::verdict($result);
-        $this->steps[] = ['operation' => $operation->name, 'ok' => $ok];
+        $ok = false;
+        try {
+            $result = $runner->run($operation, $step->arguments, 'cli', $this->context, $this->caller);
+            $ok = OperationRunner::verdict($result);
+        } finally {
+            $this->steps[] = ['operation' => $operation->name, 'ok' => $ok];
+        }
         $guidance = \is_array($result) ? $result['guidance'] ?? null : null;
         if (\is_string($guidance) && trim($guidance) !== '') {
             $this->remaining[] = ['operation' => $operation->name, 'guidance' => SecretRedaction::inText($guidance, $this->kernel->root())];
         }
         if (!$ok) {
-            throw new RecipeRefusal('Recipe step failed: ' . $operation->name);
+            throw new RecipeRefusal("Recipe step failed: {$operation->name}: " . $this->why($result));
         }
+    }
+
+    /** What a refused step said about it. The secrets go out before the text is cut: half a secret is one nothing recognizes. */
+    private function why(mixed $result): string
+    {
+        $said = [];
+        $told = \is_array($result) ? array_replace(array_fill_keys(self::REASONS, null), array_intersect_key($result, array_flip(self::REASONS))) : [];
+        array_walk_recursive($told, static function (mixed $line) use (&$said): void {
+            if (\is_string($line) && trim($line) !== '') {
+                $said[] = trim($line);
+            }
+        });
+        $why = SecretRedaction::inText(implode('; ', array_unique($said)), $this->kernel->root());
+
+        return match (true) {
+            $why === '' => 'it gave no reason',
+            mb_strlen($why) > self::REASON_LENGTH => mb_substr($why, 0, self::REASON_LENGTH) . '…',
+            default => $why,
+        };
     }
 }

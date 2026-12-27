@@ -81,14 +81,37 @@ final readonly class RecipePlan
             ],
             'already_founded' => $founded,
             'capabilities' => array_map(static fn (array $row): array => $row + [
-                'command' => $row['state'] === 'installed' ? '' : Capabilities::enableCommand() . $row['package'],
+                'command' => $row['state'] === 'installed' ? '' : Capabilities::enableCommand() . $row['package'] . ' --sign',
             ], $requirements),
             'work' => array_column($recipe->work, 'op'),
             'needs' => $this->missing,
             'missing' => $this->missing,
             'ready' => $error === null && $this->missing === [] && $this->found === null,
             'next' => Capabilities::cli() . 'recipe:apply --recipe=' . $recipe->name . ' --plan=' . $digest . ' --sign',
-        ] + ($error === null ? [] : ['error' => $error]);
+        ] + self::warning($root, $this->work) + ($error === null ? [] : ['error' => $error]);
+    }
+
+    /**
+     * What a second application meets, said before a signature is spent on it. It is a fact about this house and never
+     * a verdict: a recipe can add to a plugin that is there. The digest does not carry it.
+     *
+     * @param list<SequenceStep> $work
+     *
+     * @return array{warning?: string}
+     */
+    private static function warning(string $root, array $work): array
+    {
+        $there = [];
+        foreach ($work as $step) {
+            $plugin = $step->arguments['plugin'] ?? null;
+            if (\is_string($plugin) && preg_match('/\A[A-Z][A-Za-z0-9]*\z/', $plugin) === 1 && is_dir($root . '/src/Plugins/' . $plugin)) {
+                $there[] = 'src/Plugins/' . $plugin;
+            }
+        }
+        $there = array_unique($there);
+
+        return $there === [] ? [] : ['warning' => implode(', ', $there) . (\count($there) === 1 ? ' is' : ' are')
+            . ' already in this house. A step that would make a file it holds fails there, and leaves that file as it is.'];
     }
 
     /** @param list<SequenceStep> $work */
