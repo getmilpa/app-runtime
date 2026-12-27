@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.254.0](https://github.com/getmilpa/app-runtime/compare/v0.253.1...v0.254.0) (2026-12-27)
+
+
+### Features
+
+* tell a house that boots from one that serves and give the doctor an exit for CI ([478341a](https://github.com/getmilpa/app-runtime/commit/478341af97a4dd5e9aafd452115103cb3f447ebb))
+
 ## [0.253.1](https://github.com/getmilpa/app-runtime/compare/v0.253.0...v0.253.1) (2026-12-27)
 
 
