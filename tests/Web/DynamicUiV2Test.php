@@ -342,7 +342,7 @@ final class DynamicUiV2Test extends TestCase
         // Trial promotion of config/theme.json enforces milpa:ui:theme scope.
         $trial = TrialWorkspace::materialize($root, 'theme', \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
         $this->call($this->session($trial->copy), 'ui:theme:set', ['mode' => 'light', 'palette' => ['accentHue' => 210]]);
-        self::assertSame([ThemeStore::PATH], array_keys($trial->diff()));
+        self::assertEqualsCanonicalizing([ThemeStore::PATH, ThemeStore::PREVIOUS_PATH], array_keys($trial->diff()));
 
         $promote = (new TrialOperations(new DIContainer(), root: $root))->operations()[0];
         try {
@@ -615,7 +615,7 @@ final class DynamicUiV2Test extends TestCase
 
         $themeTrial = TrialWorkspace::materialize($root, 'seattheme', \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
         $this->call($this->session($themeTrial->copy), 'ui:theme:set', ['mode' => 'light', 'palette' => ['accentHue' => 195]]);
-        self::assertSame([ThemeStore::PATH], array_keys($themeTrial->diff()));
+        self::assertEqualsCanonicalizing([ThemeStore::PATH, ThemeStore::PREVIOUS_PATH], array_keys($themeTrial->diff()));
 
         $themePromoted = ($promote->handler)(
             ['workspace' => $themeTrial->id],

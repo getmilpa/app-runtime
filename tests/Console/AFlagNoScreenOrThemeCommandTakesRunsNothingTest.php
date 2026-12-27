@@ -29,12 +29,15 @@ final class AFlagNoScreenOrThemeCommandTakesRunsNothingTest extends TestCase
 {
     use OpensAConsole;
 
-    private const TAKE_NOTHING = ['ui:theme:get', 'ui:theme:reset', 'screen:types', 'screen:readings', 'screen:list'];
+    private const TAKE_NOTHING = ['ui:theme:get', 'screen:types', 'screen:readings', 'screen:list'];
+
+    /** What the reset takes, and the only thing: one yes or no (greenhouse decisions/0675). */
+    private const RESET = 'ui:theme:reset';
 
     /** @return iterable<string, array{string, string}> */
     public static function slips(): iterable
     {
-        foreach (self::TAKE_NOTHING as $command) {
+        foreach ([...self::TAKE_NOTHING, self::RESET] as $command) {
             foreach (['--dry-run', '--dry-run=true', '--name=home', '--force'] as $flag) {
                 yield $command . ' ' . $flag => [$command, $flag];
             }
@@ -57,15 +60,33 @@ final class AFlagNoScreenOrThemeCommandTakesRunsNothingTest extends TestCase
     public function testWithoutTheFlagEachOneRuns(): void
     {
         $theme = $this->theme();
-        foreach (array_diff(self::TAKE_NOTHING, ['ui:theme:reset']) as $command) {
+        foreach (self::TAKE_NOTHING as $command) {
             [$exit, $said] = $this->signed($command, []);
             self::assertSame(0, $exit, $command . ': ' . $said);
         }
         self::assertFileExists($theme);
 
-        [$exit, $said] = $this->signed('ui:theme:reset', ['--sign']);
+        [$exit, $said] = $this->signed(self::RESET, ['--sign']);
         self::assertSame(0, $exit, $said);
         self::assertFileDoesNotExist($theme);
+
+        // And the one flag it has, typed as anybody types it: the theme that was deleted is there again.
+        [$exit, $said] = $this->signed(self::RESET, ['--previous', '--sign']);
+        self::assertSame(0, $exit, $said);
+        self::assertFileExists($theme);
+    }
+
+    /** With nothing to go back to the command says so, ends in 1 and leaves the theme. */
+    public function testTheFlagOfTheResetIsRefusedWhenThereIsNoEarlierTheme(): void
+    {
+        $theme = $this->theme();
+        unlink($this->root . '/' . ThemeStore::PREVIOUS_PATH);
+
+        [$exit, $said] = $this->signed(self::RESET, ['--previous', '--sign']);
+
+        self::assertSame(1, $exit, $said);
+        self::assertStringContainsString('there is no ' . ThemeStore::PREVIOUS_PATH, $said);
+        self::assertFileExists($theme);
     }
 
     /** No operation of these two providers leaves its input undeclared: the next one is held to it as well. */
@@ -75,6 +96,9 @@ final class AFlagNoScreenOrThemeCommandTakesRunsNothingTest extends TestCase
             self::assertSame('object', $operation->inputSchema['type'] ?? null, $name);
             if (\in_array($name, self::TAKE_NOTHING, true)) {
                 self::assertSame([[], false], [$operation->inputSchema['properties'] ?? null, $operation->inputSchema['additionalProperties'] ?? null], $name);
+            }
+            if ($name === self::RESET) {
+                self::assertSame([['previous'], false], [array_keys($operation->inputSchema['properties']), $operation->inputSchema['additionalProperties'] ?? null]);
             }
         }
     }
