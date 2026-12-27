@@ -165,6 +165,8 @@ final class Foundation
     public static function found(array $input, ?string $root = null): array
     {
         $root ??= Capabilities::raizDeLaApp();
+        // Composer names the house through its own `vendor/`, and every path below is told to a person.
+        $root = realpath($root) ?: $root;
         $file = $root . '/.milpa/foundation.json';
 
         // ONLY absence authorizes the rite (evidence/0009): `unfounded` covers the missing file

@@ -14,8 +14,10 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Operations\Agent;
 
+use Milpa\AppRuntime\Support\AnswersAProgram;
 use Milpa\AppRuntime\Web\PasskeyPlugin;
 use Milpa\AppRuntime\Web\ServeAddress;
+use Milpa\Console\Rendering\JsonCliRenderer;
 
 /**
  * PHP's built-in server over `public/`, with the app's router when it ships one and enough workers that one long
@@ -52,7 +54,9 @@ final readonly class HouseServer
      * Serve, or say why not — or, with `dry_run`, what would run.
      *
      * The server runs IN PLACE of `coa`: the signal that stops `coa` stops the server, where a child left behind by
-     * `passthru` outlived SIGTERM holding the port. Nothing returns once it started — the URL is printed before.
+     * `passthru` outlived SIGTERM holding the port. Nothing returns once it started — the URL is printed before, in
+     * prose or, asked with `--json`, in the one line every command answers a program with. That line says `starting`
+     * and not that it serves: whoever reads it asks the URL. Its `pid` is this process, which is the one to stop.
      *
      * @param array<string, mixed> $input
      *
@@ -86,11 +90,13 @@ final readonly class HouseServer
             . ServeAddress::originAssignment($passkeyOrigins) . implode(' ', $command);
         $url = $address->url();
 
+        $facts = [
+            'command' => $shown, 'url' => $url, 'host' => $address->host, 'port' => $address->port,
+            'router' => $router, 'workers' => $workers, 'passkey_origins' => $passkeyOrigins,
+        ];
+
         if (($input['dry_run'] ?? false) === true) {
-            return [
-                'ok' => true, 'dry_run' => true, 'command' => $shown, 'url' => $url,
-                'router' => $router, 'workers' => $workers, 'passkey_origins' => $passkeyOrigins,
-            ];
+            return ['ok' => true, 'dry_run' => true] + $facts;
         }
 
         $become = $this->become ?? (\function_exists('pcntl_exec') ? pcntl_exec(...) : null);
@@ -100,9 +106,20 @@ final readonly class HouseServer
         if (!@chdir($root)) {
             return ['ok' => false, 'error' => 'could not enter ' . $root];
         }
-        echo 'Serving ' . basename($root) . ' at ' . $url . ($router !== null ? ' (with ' . $router . ')' : '')
-            . ($workers > 1 ? ', ' . $workers . ' workers' : ', one request at a time') . "\n";
-        echo "Press Ctrl+C to stop.\n";
+        // An address that is taken is refused here: the server would say so after the URL was announced, and whoever
+        // had read it would be asking another program.
+        $listens = @stream_socket_server('tcp://' . $address->bind(), $code, $why);
+        if ($listens === false) {
+            return ['ok' => false, 'error' => 'cannot listen on ' . $address->bind() . ': ' . ($why !== '' ? $why : 'the address was refused') . ' — try another --port or --host'];
+        }
+        fclose($listens);
+        if (AnswersAProgram::asked()) {
+            echo (new JsonCliRenderer())->present(['ok' => true, 'state' => 'starting', 'pid' => getmypid()] + $facts)[0] . "\n";
+        } else {
+            echo 'Serving ' . basename($root) . ' at ' . $url . ($router !== null ? ' (with ' . $router . ')' : '')
+                . ($workers > 1 ? ', ' . $workers . ' workers' : ', one request at a time') . "\n";
+            echo "Press Ctrl+C to stop.\n";
+        }
         fflush(\STDOUT);
         // Only returns when the exec itself failed: from here on, this process IS the server.
         $become(\PHP_BINARY, \array_slice($command, 1), self::environment($workers, $passkeyOrigins));
