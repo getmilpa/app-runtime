@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.257.1](https://github.com/getmilpa/app-runtime/compare/v0.257.0...v0.257.1) (2026-12-27)
+
+
+### Code Refactoring
+
+* **complexity:** split methods above 50 complexity and enforce ratchet ([#1033](https://github.com/getmilpa/app-runtime/issues/1033)) ([29d5d0d](https://github.com/getmilpa/app-runtime/commit/29d5d0d13f6e49e89100a2bf1c404b8cc60b0134))
+
 ## [0.257.0](https://github.com/getmilpa/app-runtime/compare/v0.256.3...v0.257.0) (2026-12-27)
 
 
