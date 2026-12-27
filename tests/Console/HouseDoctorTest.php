@@ -165,7 +165,7 @@ final class HouseDoctorTest extends TestCase
         [$exit, $said] = $this->said($this->doctor($house)->report(...));
 
         self::assertSame(0, $exit);
-        self::assertStringEndsWith("\n\n  ? no se pudieron leer las promesas de reversa: no table\n", $said);
+        self::assertStringEndsWith("\n\n  ? no se pudieron leer las promesas de reversa: no table\n\n  ? what works in this house could not be read: no table\n", $said);
     }
 
     /** What nobody wrote is a warning; what the process serving the house adds is a fact, and nothing to mend. */
@@ -301,7 +301,7 @@ final class HouseDoctorTest extends TestCase
         [$exit, $document] = $this->document($this->doctor());
 
         self::assertSame(0, $exit);
-        self::assertSame(['ok', 'ci_ok', 'boots', 'boot_error', 'plugins', 'unreadable', 'missing', 'errors', 'service_issues', 'warnings', 'notes', 'adoption', 'rollback_debt'], array_keys($document));
+        self::assertSame(['ok', 'ci_ok', 'boots', 'boot_error', 'plugins', 'unreadable', 'missing', 'errors', 'service_issues', 'warnings', 'notes', 'adoption', 'rollback_debt', 'readiness'], array_keys($document));
         self::assertSame([true, true, true, null], [$document['ok'], $document['ci_ok'], $document['boots'], $document['boot_error']]);
         self::assertSame(['AShelf'], array_column($document['plugins'], 'name'));
         self::assertSame(['«ai.model» está en config/app.php Y en .milpa/agent.json — gana el segundo'], $document['warnings'], 'without the mark a terminal needs');
@@ -362,7 +362,7 @@ final class HouseDoctorTest extends TestCase
         [$exit, $document] = $this->document($this->doctor($house), ['--ci', '--json']);
         self::assertSame(0, $exit);
         self::assertNull($document['rollback_debt']);
-        self::assertSame(['no se pudieron leer las promesas de reversa: no table'], $document['warnings']);
+        self::assertSame(['no se pudieron leer las promesas de reversa: no table', 'what works in this house could not be read: no table'], $document['warnings']);
     }
 
     public function testAnAppThatDeclaresNoPluginsIsADocumentToo(): void

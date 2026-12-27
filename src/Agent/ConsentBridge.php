@@ -21,6 +21,8 @@ use Milpa\AiGateway\OptionTable;
 use Milpa\Console\McpProjector;
 use Milpa\AppRuntime\Auth\PresentedToken;
 use Milpa\AppRuntime\Config\SecretRedaction;
+use Milpa\AppRuntime\Readiness\HouseReadiness;
+use Milpa\AppRuntime\Readiness\ReadinessState;
 use Milpa\Auth\AuthContext;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 use Milpa\ToolRuntime\Gate\GatedToolCalls;
@@ -150,6 +152,9 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
         private readonly ?\Closure $rehearses = null,
         // Only the agent's door opens onto a conversation. A finite sequence also uses this bridge.
         private readonly bool $chat = false,
+        // WHAT COULD WORK IN THIS HOUSE WHEN THE LEG STARTED (greenhouse decisions/0674), by tool name. Read once, by
+        // whoever opens the door, so the offer does not move while the leg runs. Null: nobody asked, nothing is hidden.
+        private readonly ?HouseReadiness $readiness = null,
     ) {
         // THE DOOR DOES NOT NEED THE MODEL GATEWAY (greenhouse decisions/0225): gate, registry and recorder
         // are milpa/tool-runtime's. The option table is the model loop's own concern and stays optional —
@@ -596,20 +601,31 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
     }
 
     /**
-     * What is left out of the offer: what was withdrawn, and what this caller's scopes can never call.
+     * What is left out of the offer: what was withdrawn, what this caller's scopes can never call, and what was known
+     * not to work here when the leg started (greenhouse decisions/0674). An operation nobody could tell about stays.
      *
      * THE OFFER DOES NOT MOVE INSIDE A LEG (greenhouse decisions/0601, rule D). A stalled session used to be handed
      * a different list — the tools that mutate — until it progressed, and the list it had before when it did: every
      * entry and every exit changed the beginning of the request, and the model read the whole of it again
-     * (evidence/1153). Both things this method combines are fixed while a leg runs: an option an operator or the
-     * house withdrew, and the scopes of whoever runs the leg. What the house has to tell a stalled session it says,
-     * and the gate still refuses the read ({@see SessionToolGate::refuse()}); it no longer changes the tools.
+     * (evidence/1153). All this method combines is fixed while a leg runs: an option an operator or the house
+     * withdrew, the scopes of whoever runs the leg, and one reading of the house. What the house has to tell a
+     * stalled session it says, and the gate still refuses the read ({@see SessionToolGate::refuse()}); it no longer changes the tools.
      *
      * @return list<string>
      */
     protected function hidden(): array
     {
-        return array_values(array_unique([...$this->withdrawn(), ...$this->notOfferedToThisCaller()]));
+        return array_values(array_unique([
+            ...$this->withdrawn(),
+            ...$this->notOfferedToThisCaller(),
+            ...($this->readiness?->in(ReadinessState::Inoperative) ?? []),
+        ]));
+    }
+
+    /** What this leg would be offered if this house had what it lacks — and only that. */
+    public function cannotWorkHere(): HouseReadiness
+    {
+        return $this->readiness?->only(fn (string $tool): bool => $this->whyNotOffered($tool) === 'precondition') ?? new HouseReadiness([]);
     }
 
     /**
@@ -672,6 +688,7 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
         $this->gate->notOffered($tool, $arguments, $because, \sprintf('«%s» was not offered to this session in this step: %s. Nothing ran, and the offer is the same.', $tool, match ($because) {
             'unknown' => 'this house has no tool by that name',
             'withdrawn' => 'it was withdrawn from this session',
+            'precondition' => 'something it needs is missing in this house — ' . implode('; ', array_column($this->readiness?->of($tool)->missing ?? [], 'reason')),
             default => 'whoever runs it holds no scope it declares',
         }));
     }
@@ -691,7 +708,8 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
     /**
      * Why a tool is not on this caller's offer now — or null: it is. `unknown`: this house has no tool by that name.
      * `withdrawn`: it was taken off this session's table. `scope`: whoever runs the session holds no scope it
-     * declares, asked the way {@see notOfferedToThisCaller()} asks — as the caller.
+     * declares, asked the way {@see notOfferedToThisCaller()} asks — as the caller. `precondition`: something it needs
+     * was missing in this house when the leg started.
      */
     public function whyNotOffered(string $tool): ?string
     {
@@ -703,7 +721,11 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
             return 'withdrawn';
         }
 
-        return \in_array($definition->name, $this->notOfferedToThisCaller(), true) ? 'scope' : null;
+        if (\in_array($definition->name, $this->notOfferedToThisCaller(), true)) {
+            return 'scope';
+        }
+
+        return $this->readiness?->of($definition->name)?->state === ReadinessState::Inoperative ? 'precondition' : null;
     }
 
     /**

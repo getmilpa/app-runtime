@@ -18,6 +18,8 @@ use Milpa\AppRuntime\Config\MachineOverlay;
 use Milpa\AppRuntime\Config\SecretFiles;
 use Milpa\AppRuntime\Framework\HttpTemplates;
 use Milpa\AppRuntime\Proposals\ProposalStore;
+use Milpa\AppRuntime\Readiness\HouseReadiness;
+use Milpa\AppRuntime\Readiness\ReadinessState;
 use Milpa\AppRuntime\Standing\StandingLedger;
 use Milpa\AppRuntime\Support\BootProbe;
 use Milpa\AppRuntime\Support\Capabilities;
@@ -133,6 +135,7 @@ final readonly class HouseDoctor
             return ConsoleOutput::refused(['✗ this house does not boot: ' . $why]);
         }
         $this->promises();
+        $this->whatWorks();
 
         return $report->ok() && !($ci && $issues !== []) ? 0 : 1;
     }
@@ -140,8 +143,8 @@ final readonly class HouseDoctor
     /**
      * The same diagnosis for a machine: one JSON document on one line, whatever the exit.
      *
-     * `boots` is null when the graph already said no and nobody was asked, and `rollback_debt` when the promises could not
-     * be read: neither is a `false` or a zero. What the files of the house print while they are read is not the document.
+     * `boots` is null when the graph already said no and nobody was asked, and `rollback_debt` and `readiness` when they
+     * could not be read: none is a `false` or a zero. What the files of the house print while they are read is not the document.
      */
     private function document(string $declared, bool $ci): int
     {
@@ -156,8 +159,12 @@ final readonly class HouseDoctor
             $why = $report->ok() ? $this->probe->whyNot($this->house->root) : null;
             $boots = $report->ok() ? $why === null : null;
             $debt = $boots === true ? $this->debt() : null;
+            $readiness = $boots === true ? $this->readiness() : null;
             if ($debt instanceof \Throwable) {
                 $said[] = '  ! no se pudieron leer las promesas de reversa: ' . $debt->getMessage();
+            }
+            if ($readiness instanceof \Throwable) {
+                $said[] = '  ! what works in this house could not be read: ' . $readiness->getMessage();
             }
             $marked = static fn (string $mark): array => array_values(array_map(
                 static fn (string $line): string => substr($line, \strlen($mark)),
@@ -177,6 +184,7 @@ final readonly class HouseDoctor
                 'notes' => $marked('  · '),
                 'adoption' => HttpTemplates::adoption($this->house->root),
                 'rollback_debt' => \is_array($debt) ? $debt : null,
+                'readiness' => $readiness instanceof HouseReadiness ? $readiness->toArray() : null,
             ]);
         } finally {
             ob_end_clean();
@@ -419,6 +427,48 @@ final readonly class HouseDoctor
         ConsoleOutput::line('  promesas de reversa que esta app no puede cumplir:');
         foreach ($broken as $finding) {
             ConsoleOutput::line('  ✗ ' . $finding);
+        }
+    }
+
+    /**
+     * What this house lists and cannot do now, with what mends it (greenhouse decisions/0674).
+     *
+     * Like the promises: a house that lacks something is not broken, so it fails nothing, it is asked once the house is
+     * known to boot, and it is silent when everything can work — but not when nobody could tell.
+     */
+    private function whatWorks(): void
+    {
+        $readiness = $this->readiness();
+        if ($readiness instanceof \Throwable) {
+            ConsoleOutput::line('');
+            ConsoleOutput::line('  ? what works in this house could not be read: ' . $readiness->getMessage());
+
+            return;
+        }
+        $said = [];
+        foreach ([ReadinessState::Inoperative, ReadinessState::Unknown] as $state) {
+            foreach ($readiness->causes($state) as $cause) {
+                $said[] = '  ! ' . implode(', ', $cause['operations']) . ' — ' . $state->value;
+                $said[] = "      {$cause['condition']}: {$cause['reason']}";
+                if ($cause['remedy'] !== null) {
+                    $said[] = '      remedy: ' . $cause['remedy'];
+                }
+            }
+        }
+        if ($said === []) {
+            return;
+        }
+        $count = array_map(static fn (ReadinessState $state): string => \count($readiness->in($state)) . ' ' . $state->value, ReadinessState::cases());
+        array_map(ConsoleOutput::line(...), ['', '  what this house lists: ' . implode(' · ', $count), ...$said]);
+    }
+
+    /** What each command of this house can do now, or why nobody could tell. */
+    private function readiness(): HouseReadiness|\Throwable
+    {
+        try {
+            return $this->house->readiness();
+        } catch (\Throwable $unasked) {
+            return $unasked;
         }
     }
 

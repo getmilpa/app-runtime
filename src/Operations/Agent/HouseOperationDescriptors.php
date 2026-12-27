@@ -66,7 +66,7 @@ final readonly class HouseOperationDescriptors
         return [
             new Operation(
                 name: 'agent:catalogue',
-                description: 'The catalogue an agent would receive from this app, with each tool\'s inputSchema and declared effects',
+                description: 'The catalogue an agent would receive from this app, with each tool\'s inputSchema, declared effects and availability: one that is inoperante is listed with what it lacks, and is not offered in a turn',
                 handler: fn (array $input): array => ($this->catalogue)($input),
                 inputSchema: [
                     'type' => 'object',

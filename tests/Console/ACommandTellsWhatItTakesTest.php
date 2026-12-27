@@ -224,7 +224,7 @@ final class ACommandTellsWhatItTakesTest extends TestCase
         self::assertSame(['ok', 'read', 'change', 'also'], array_keys($document));
         self::assertTrue($document['ok']);
         $rows = array_column([...$document['read'], ...$document['change']], null, 'command');
-        self::assertSame(['command' => 'serve', 'operation' => 'serve', 'signature' => false], array_diff_key($rows['serve'], ['description' => 0]));
+        self::assertSame(['command' => 'serve', 'operation' => 'serve', 'signature' => false, 'availability' => 'operativa'], array_diff_key($rows['serve'], ['description' => 0]));
         self::assertContains('foundation', array_column($document['read'], 'command'));
         self::assertContains('foundation:found', array_column($document['change'], 'command'));
         self::assertTrue($rows['foundation:found']['signature']);

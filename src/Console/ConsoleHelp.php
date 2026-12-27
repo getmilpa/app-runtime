@@ -14,6 +14,9 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Console;
 
+use Milpa\AppRuntime\Readiness\HouseReadiness;
+use Milpa\AppRuntime\Readiness\ReadinessState;
+
 /**
  * What the terminal tells a person about its commands: all of them, the ones near a name, and the one that is missing.
  *
@@ -53,8 +56,10 @@ final readonly class ConsoleHelp
             $row = [CommandName::of($operation->name), $operation->description, $operation->requiresConfirmation];
             $operation->mutating ? $change[] = $row : $read[] = $row;
         }
-        self::section('They read', $read);
-        self::section('They change something', $change);
+        $readiness = $this->house->readiness();
+        self::section('They read', $read, $readiness);
+        self::section('They change something', $change, $readiness);
+        self::lacking($readiness);
 
         // What is no operation is not in the derived list, so it is enumerated here: the one honest exception. A
         // capability that exists and is not announced is found by nobody — and `doctor` is the one a person needs when
@@ -70,16 +75,18 @@ final readonly class ConsoleHelp
         return 0;
     }
 
-    /** The same catalogue as one document, for a program: every command, and whether it asks for a signature. */
+    /** The same catalogue as one document, for a program: every command, whether it asks for a signature, and whether it can work here. */
     public function document(): int
     {
         $rows = ['read' => [], 'change' => []];
+        $readiness = $this->house->readiness();
         foreach ($this->house->operations() as $operation) {
             $rows[$operation->mutating ? 'change' : 'read'][] = [
                 'command' => CommandName::of($operation->name),
                 'operation' => $operation->name,
                 'description' => $operation->description,
                 'signature' => CommandHelp::signs($operation),
+                ...($readiness->of(CommandName::of($operation->name))?->row() ?? []),
             ];
         }
         $by = static fn (array $a, array $b): int => $a['command'] <=> $b['command'];
@@ -251,8 +258,28 @@ final readonly class ConsoleHelp
         return $closest !== null && $groups[$closest] <= $reach ? $closest : null;
     }
 
+    /**
+     * What the commands that were marked lack, each cause once: a mark alone would send its reader to run them all.
+     */
+    private static function lacking(HouseReadiness $readiness): void
+    {
+        $causes = [...$readiness->causes(ReadinessState::Inoperative), ...$readiness->causes(ReadinessState::Unknown)];
+        if ($causes === []) {
+            return;
+        }
+        ConsoleOutput::line('Listed and not working here now:');
+        foreach ($causes as $cause) {
+            ConsoleOutput::line('  ' . implode(', ', $cause['operations']));
+            ConsoleOutput::line("    {$cause['condition']}: {$cause['reason']}");
+            if ($cause['remedy'] !== null) {
+                ConsoleOutput::line('    remedy: ' . $cause['remedy']);
+            }
+        }
+        ConsoleOutput::line('');
+    }
+
     /** @param list<array{0: string, 1: string, 2: bool}> $rows */
-    private static function section(string $title, array $rows): void
+    private static function section(string $title, array $rows, ?HouseReadiness $readiness = null): void
     {
         if ($rows === []) {
             return;
@@ -262,11 +289,13 @@ final readonly class ConsoleHelp
         $width = max(array_map(static fn (array $row): int => mb_strlen($row[0]), $rows));
         ConsoleOutput::line($title . ':');
         foreach ($rows as [$name, $description, $signed]) {
+            $state = $readiness?->of($name)->state ?? ReadinessState::Operative;
             ConsoleOutput::line(\sprintf(
-                '  %s  %s%s',
+                '  %s  %s%s%s',
                 $name . str_repeat(' ', $width - mb_strlen($name)),
                 $description,
                 $signed ? '  [firma]' : '',
+                $state === ReadinessState::Operative ? '' : "  [{$state->value}]",
             ));
         }
         ConsoleOutput::line('');

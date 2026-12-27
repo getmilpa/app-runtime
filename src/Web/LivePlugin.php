@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Web;
 
 use Milpa\AppRuntime\Agent\HouseRouteObserver;
 use Milpa\AppRuntime\Agent\TrialRunner;
+use Milpa\AppRuntime\Readiness\ReadinessChecks;
 use Milpa\AppRuntime\Support\Capabilities;
 use Milpa\AppRuntime\Web\Controllers\LiveAssetsController;
 use Milpa\AppRuntime\Web\Controllers\LiveComponentPageController;
@@ -168,6 +169,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
      */
     public function boot(): void
     {
+        $this->saysWhetherItMounted();
         if (! class_exists(LiveEndpoint::class)) {
             return; // milpa/live-web is not installed: no live wire, and nothing pretends there is one
         }
@@ -509,6 +511,26 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         }
 
         return null;
+    }
+
+    /**
+     * Register how to tell whether the wire is mounted (greenhouse decisions/0674): the same fact its operations look at,
+     * and the reason and remedy they give. First in {@see self::boot()}, because it matters when the rest does not run.
+     */
+    private function saysWhetherItMounted(): void
+    {
+        $checks = ReadinessChecks::in($this->container);
+        if ($checks->knows(Unmounted::CONDITION)) {
+            return;
+        }
+        $checks->register(Unmounted::CONDITION, function (): ?array {
+            if ($this->container->has(ScreenComponents::class)) {
+                return null;
+            }
+            $because = Unmounted::from($this->whyUnmounted());
+
+            return ['reason' => $because->reason, 'remedy' => $because->remedy];
+        });
     }
 
     /** The key a confined process's wire signs with: its own, random, in memory, never the house's (see the class docblock). */
