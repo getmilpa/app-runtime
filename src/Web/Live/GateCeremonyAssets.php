@@ -15,7 +15,8 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Web\Live;
 
 /**
- * The two client files the ceremony component declares, and the only two it will serve.
+ * The client files of the passkey pages, and the only ones their route will serve: the two the ceremony component
+ * declares, the two of the page that approves one operation, and the sheet of the page a refused passkey sees.
  *
  * A NAMED LIST, not a directory read. The name arrives from a route parameter, so the question is not
  * «is this path safe» but «is this one of the files this package ships» — and answering it from a map
@@ -32,11 +33,19 @@ final class GateCeremonyAssets
 
     public const MODULE = 'gate-ceremony.js';
 
+    /** The page that approves ONE operation ({@see \Milpa\AppRuntime\Web\Controllers\PasskeyIntentController}). */
+    public const INTENT_STYLESHEET = 'passkey-intent.css';
+
+    public const INTENT_MODULE = 'passkey-intent.js';
+
+    /** The page the panel's door answers with when it does not open ({@see \Milpa\AppRuntime\Web\PasskeyGateMiddleware}). */
+    public const REFUSED_STYLESHEET = 'passkey-refused.css';
+
     /** The URL prefix the plugin routes these under; the component's declarations use it verbatim. */
     public const URL_PREFIX = '/webauthn/assets/';
 
     /** @var list<string> */
-    public const FILES = [self::STYLESHEET, self::MODULE];
+    public const FILES = [self::STYLESHEET, self::MODULE, self::INTENT_STYLESHEET, self::INTENT_MODULE, self::REFUSED_STYLESHEET];
 
     /** The file on disk this package ships under that name, or null when it ships none. */
     public static function path(string $name): ?string
@@ -58,6 +67,6 @@ final class GateCeremonyAssets
     /** The content type a host answers with — said here so the route does not have to guess. */
     public static function contentType(string $name): string
     {
-        return $name === self::MODULE ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8';
+        return str_ends_with($name, '.js') ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8';
     }
 }

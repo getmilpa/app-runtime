@@ -14,14 +14,17 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Web\Controllers;
 
+use Milpa\AppRuntime\Web\ComponentFiles;
 use Milpa\AppRuntime\Web\LayoutStateStore;
 use Milpa\AppRuntime\Web\LivePageProvider;
 use Milpa\AppRuntime\Web\LiveRender;
 use Milpa\AppRuntime\Web\InvalidScreenTree;
 use Milpa\AppRuntime\Web\ReadingDenied;
 use Milpa\AppRuntime\Web\ThemeStore;
+use Milpa\AppRuntime\Web\WebAssets;
 use Milpa\Live\Theme\SafeThemeMorph;
 use Milpa\Live\Support\DesignTokens;
+use Milpa\Live\Support\ClientRuntime;
 use Milpa\Live\Support\ComponentStyles;
 use Milpa\Live\Support\Html;
 use Milpa\Live\ValueObjects\ClientAssets;
@@ -47,9 +50,15 @@ use Psr\Http\Message\ServerRequestInterface;
  * props; with no provider, or a provider that declines the component, this answers 404 rather than paint a
  * page with invented data. It embeds the SAME {@see LiveBoot} the endpoint verifies, so the page it returns
  * is immediately actionable over `POST {route}` by — and only by — the actor it was rendered for.
+ *
+ * The page names files under `$assetsRoute` (or `$route`): `/assets/*` and `/components/*`. A host that builds this
+ * controller by hand answers both with {@see LiveAssetsController}, as {@see \Milpa\AppRuntime\Web\LivePlugin} does.
  */
 final class LiveComponentPageController
 {
+    /** Where {@see LiveAssetsController::theme()} is mounted, under the live route. */
+    public const THEME = '/assets/theme.css';
+
     public function __construct(
         private readonly ComponentRegistryInterface $registry,
         private readonly ComponentRendererInterface $renderer,
@@ -134,16 +143,23 @@ final class LiveComponentPageController
         // A composed screen carries the contracts and client files of every descendant (Greenhouse 0326).
         $contracts = $rendered->assets['componentContracts'] ?? [$component::contract()];
         $declared = $this->assets->collect($contracts, $this->locale);
-        $urls = DesignTokens::urls(($this->assetsRoute ?? $this->route) . '/assets');
+        $base = $this->assetsRoute ?? $this->route;
+        $urls = DesignTokens::urls($base . '/assets');
+        $theme = $this->themeStore?->current() ?? SafeThemeMorph::defaults();
+        // NOTHING IS WRITTEN INTO THE PAGE (greenhouse decisions/0675): the theme, the ground and what each component
+        // declares are files the live route serves, in the order the cascade needs.
+        $own = array_diff($rendered->clientAssets()->scripts, array_values(ClientRuntime::defaultUrls()));
         $clientAssets = (new ClientAssets(styles: [
             $urls[DesignTokens::TOKENS],
             $urls[DesignTokens::FONTS],
-            ComponentStyles::url(($this->assetsRoute ?? $this->route) . '/assets'),
-        ]))->merge($rendered->clientAssets());
-        $theme = $this->themeStore?->current() ?? SafeThemeMorph::defaults();
-        $themeStyle = ($this->themeStore !== null && $this->themeStore->isCustomized())
-            ? '<style id="milpa-theme-morph">' . $theme->toCss() . '</style>'
-            : '';
+            ComponentStyles::url($base . '/assets'),
+        ]))
+            ->with(array_values($own), $rendered->clientAssets()->styles)
+            ->with(styles: [
+                ...($this->themeStore?->isCustomized() === true ? [$base . self::THEME . '?v=' . WebAssets::mark($theme->toCss())] : []),
+                WebAssets::url($base . '/assets', WebAssets::LIVE_PAGE),
+            ])
+            ->merge($declared->clientAssets($base . ComponentFiles::SEGMENT));
         $htmlAttrs = Html::attrs(array_merge(
             ['lang' => $this->locale],
             $theme->htmlAttributes(),
@@ -152,11 +168,8 @@ final class LiveComponentPageController
             . '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
             . '<title>' . Html::escape($name) . '</title>'
             . DesignTokens::iconLink($urls[DesignTokens::APP_ICON])
-            . $boot->html(clientAssets: $clientAssets)
-            . $themeStyle
-            . '<style>body{margin:0;padding:var(--space-4);background:var(--bg);color:var(--text);font-family:var(--font-body)}[x-cloak]{display:none!important}</style>'
-            . $declared->styleTag()
-            . '</head><body>' . $rendered->output . "\n" . $declared->messagesTag() . $declared->scriptTag()
+            . $boot->html(WebAssets::runtimeUrls(), $clientAssets)
+            . '</head><body>' . $rendered->output . "\n" . $declared->messagesTag()
             . '</body></html>';
 
         return new Response(

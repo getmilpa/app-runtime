@@ -14,10 +14,10 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Web\Controllers;
 
+use Milpa\AppRuntime\Web\ComponentFiles;
+use Milpa\AppRuntime\Web\ThemeStore;
+use Milpa\AppRuntime\Web\WebAssets;
 use Milpa\Live\Support\ClientRuntime;
-use Milpa\Live\Support\DesignTokens;
-use Milpa\Live\Support\ComponentStyles;
-use Nyholm\Psr7\Response;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
@@ -31,6 +31,32 @@ use Psr\Http\Message\ServerRequestInterface;
  */
 final class LiveAssetsController
 {
+    /**
+     * @param ThemeStore|null     $theme what {@see self::theme()} answers from; null when the house keeps no theme
+     * @param ComponentFiles|null $files what {@see self::component()} answers from; null when it serves none
+     */
+    public function __construct(private readonly ?ThemeStore $theme = null, private readonly ?ComponentFiles $files = null)
+    {
+    }
+
+    /** The stylesheet or script one of the house's components declares. Its name carries its content, so it never changes. */
+    public function component(ServerRequestInterface $request): ResponseInterface
+    {
+        $file = $this->files?->file(basename($request->getUri()->getPath()));
+
+        return $file === null
+            ? WebAssets::missing('no component of this house declares that file')
+            : WebAssets::served($file['type'], 'public, max-age=31536000, immutable', $file['body']);
+    }
+
+    /** The house's theme as the stylesheet a page links when somebody customized it. */
+    public function theme(ServerRequestInterface $request): ResponseInterface
+    {
+        return $this->theme === null
+            ? WebAssets::missing('this house keeps no theme')
+            : WebAssets::served('text/css; charset=utf-8', 'public, max-age=3600', $this->theme->current()->toCss());
+    }
+
     /** `milpa-live.js` — the local runtime (frozen contract: never touches the network). */
     public function local(ServerRequestInterface $request): ResponseInterface
     {
@@ -49,32 +75,18 @@ final class LiveAssetsController
         return $this->file(ClientRuntime::ALPINE);
     }
 
-    /** The host mounts the authoritative design URLs, including the relative font paths. */
+    /** The host mounts the authoritative design URLs, including the relative font paths, and the ground of its pages. */
     public function design(ServerRequestInterface $request): ResponseInterface
     {
-        $name = basename($request->getUri()->getPath());
-        $path = ComponentStyles::path($name) ?? DesignTokens::path($name);
-        if ($path === null) {
-            return new Response(404);
-        }
-
-        return new Response(200, [
-            'Content-Type' => DesignTokens::contentType($name),
-            'Cache-Control' => 'public, max-age=3600',
-        ], (string) file_get_contents($path));
+        return WebAssets::answer($request->getUri()->getPath());
     }
 
     private function file(string $name): ResponseInterface
     {
         $path = ClientRuntime::path($name);
-        if ($path === null) {
-            return new Response(404, ['Content-Type' => 'text/plain; charset=utf-8'], "{$name} is not shipped by the installed milpa/live-web");
-        }
 
-        return new Response(
-            200,
-            ['Content-Type' => ClientRuntime::contentType(), 'Cache-Control' => 'public, max-age=3600'],
-            (string) file_get_contents($path),
-        );
+        return $path === null
+            ? WebAssets::missing('the installed milpa/live-web does not ship that file')
+            : WebAssets::served(ClientRuntime::contentType(), 'public, max-age=3600', (string) file_get_contents($path));
     }
 }

@@ -69,7 +69,10 @@ final class CompositeHtmlRenderer implements ComponentRendererInterface
     {
         $budget->enter($depth, $path !== '' ? rtrim($path, '.') : 'root');
         $contract = $component::contract();
-        $children = ScreenTree::children($contract->name, $request->props, $path);
+        $children = [
+            ...ScreenTree::children($contract->name, $request->props, $path),
+            ...RepeatExpander::expand($contract->name, $request->props, $path),
+        ];
         $layoutState = \is_array($request->props['layoutState'] ?? null) ? $request->props['layoutState'] : [];
         $childrenHtml = '';
         $contracts = [$contract];

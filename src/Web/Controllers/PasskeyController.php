@@ -23,6 +23,7 @@ use Milpa\AppRuntime\Web\LocalPath;
 use Milpa\AppRuntime\Web\PasskeyInvitations;
 use Milpa\AppRuntime\Web\RegisteredCredentialIds;
 use Milpa\AppRuntime\Web\SessionCookie;
+use Milpa\AppRuntime\Web\WebAssets;
 use Milpa\Auth\WebAuthn\ChallengeStore;
 use Milpa\Auth\WebAuthn\PasskeyAuthenticator;
 use Milpa\Auth\WebAuthn\PasskeyCredentialStore;
@@ -31,6 +32,7 @@ use Milpa\Auth\WebAuthn\RelyingParty;
 use Milpa\Auth\WebAuthn\UserVerificationRequirement;
 use Milpa\Auth\WebAuthn\WebAuthnRegistrationVerifier;
 use Milpa\Live\Assets\ComponentAssetOrchestrator;
+use Milpa\Live\Assets\PageAssets;
 use Milpa\Live\Components\BrandMarkComponent;
 use Milpa\Live\Rendering\BrandMarkHtmlRenderer;
 use Milpa\Live\ValueObjects\ComponentContext;
@@ -236,25 +238,28 @@ final class PasskeyController
     }
 
     /**
-     * The house's mark and the stylesheet it declares, both from `milpa/live-web`.
+     * The house's mark, from `milpa/live-web`; {@see self::markAssets()} is the stylesheet it declares.
      *
      * The ceremony writes NO rules for it. That is the whole point of greenhouse `decisions/0246`:
-     * a component carries its own look, so the page embeds what the component asked for and never
+     * a component carries its own look, so the page links what the component asked for and never
      * needs to know what the mark is made of. Before this, the mark's sixty-odd lines of CSS lived
      * in this file — twice, once per page — which is how a design ends up with two versions of
      * itself in one class.
-     *
-     * @return array{0: string, 1: string} The mark's markup, then the `<style>` its contract asked for.
      */
-    private function houseMark(): array
+    private function houseMark(): string
     {
         $component = new BrandMarkComponent();
-        $markup = (new BrandMarkHtmlRenderer())->render($component, new RenderRequest(
+
+        return (new BrandMarkHtmlRenderer())->render($component, new RenderRequest(
             context: new ComponentContext('gate-mark', route: '/webauthn'),
             props: ['state' => 'sown', 'label' => 'Milpa'],
         ))->output;
+    }
 
-        return [$markup, (new ComponentAssetOrchestrator())->collect([BrandMarkComponent::contract()])->styleTag()];
+    /** What the mark's contract declares: the pages link it and {@see self::ceremonyAsset()} serves it. */
+    private static function markAssets(): PageAssets
+    {
+        return (new ComponentAssetOrchestrator())->collect([BrandMarkComponent::contract()]);
     }
 
     /**
@@ -301,19 +306,15 @@ final class PasskeyController
         $name = basename(parse_url((string) $request->getUri()->getPath(), \PHP_URL_PATH) ?: '');
         $file = DesignTokens::path($name === '' ? DesignTokens::TOKENS : $name);
         if ($file === null && $name !== '' && $name !== DesignTokens::TOKENS) {
-            return new Response(404, ['Content-Type' => 'text/plain; charset=utf-8'], 'this package does not ship ' . $name);
+            return WebAssets::missing();
         }
         if ($file === null) {
             // Said, not guessed: a surface that silently serves an empty stylesheet looks styled and
             // is not, and the next person debugs CSS instead of an install.
-            return new Response(500, ['Content-Type' => 'text/plain; charset=utf-8'], 'the design tokens are not installed: milpa/live-web ships them');
+            return WebAssets::missing('the design tokens are not installed: milpa/live-web ships them', 500);
         }
 
-        return new Response(
-            200,
-            ['Content-Type' => DesignTokens::contentType($name), 'Cache-Control' => 'public, max-age=300'],
-            (string) file_get_contents($file),
-        );
+        return WebAssets::served(DesignTokens::contentType($name), 'public, max-age=300', (string) file_get_contents($file));
     }
 
     /**
@@ -361,8 +362,6 @@ final class PasskeyController
         // so a page can never link a URL this plugin does not serve (greenhouse decisions/0308).
         $design = DesignTokens::urls(PasskeyPlugin::designPrefix());
 
-        [$mark, $markStyles] = $this->houseMark();
-
         $component = new GateCeremonyComponent();
         $renderer = new GateCeremonyHtmlRenderer($this->events);
         $context = new ComponentContext('gate-ceremony', route: '/webauthn');
@@ -372,18 +371,19 @@ final class PasskeyController
             'scope' => $this->gateScope,
             'next' => $next,
             'attachment' => $this->authenticatorAttachment,
-            'markHtml' => $mark,
+            'markHtml' => $this->houseMark(),
             'invite' => $invite,
             'invitation' => $invitation,
         ], $context);
         $painted = $renderer->render($component, new RenderRequest(context: $context, state: $state));
 
         $head = '';
-        foreach ($painted->clientAssets()->toArray()['styles'] as $href) {
+        $assets = self::markAssets()->clientAssets(GateCeremonyAssets::URL_PREFIX)->merge($painted->clientAssets())->toArray();
+        foreach ($assets['styles'] as $href) {
             $head .= '<link rel="stylesheet" href="' . self::attr($href) . '">' . "\n";
         }
         $tail = '';
-        foreach ($painted->clientAssets()->toArray()['scripts'] as $src) {
+        foreach ($assets['scripts'] as $src) {
             $tail .= '<script src="' . self::attr($src) . '" defer></script>' . "\n";
         }
 
@@ -399,7 +399,6 @@ final class PasskeyController
             // plugin does not serve (greenhouse decisions/0308).
             . '<link rel="stylesheet" href="' . self::attr($design[DesignTokens::FONTS]) . '">' . "\n"
             . '<link rel="stylesheet" href="' . self::attr($design[DesignTokens::TOKENS]) . '">' . "\n"
-            . $markStyles . "\n"
             . $head
             . '</head>' . "\n"
             . '<body>' . "\n"
@@ -416,7 +415,7 @@ final class PasskeyController
     }
 
     /**
-     * One of the two client files the ceremony component declares, or a 404.
+     * One of the client files the passkey pages name, or a 404.
      *
      * The name arrives from the route, and {@see GateCeremonyAssets::path()} answers from a NAMED
      * LIST — so traversal is unrepresentable rather than filtered, exactly as `tokens()` above reads
@@ -428,14 +427,12 @@ final class PasskeyController
         $name = basename(parse_url((string) $request->getUri()->getPath(), \PHP_URL_PATH) ?: '');
         $file = GateCeremonyAssets::path($name);
         if ($file === null) {
-            return new Response(404, ['Content-Type' => 'text/plain; charset=utf-8'], 'this package does not ship ' . $name);
+            $mark = self::markAssets()->files()[$name] ?? null;
+
+            return $mark === null ? WebAssets::missing() : WebAssets::served($mark['type'], 'no-cache', $mark['body']);
         }
 
-        return new Response(
-            200,
-            ['Content-Type' => GateCeremonyAssets::contentType($name), 'Cache-Control' => 'no-cache'],
-            (string) file_get_contents($file),
-        );
+        return WebAssets::served(GateCeremonyAssets::contentType($name), 'no-cache', (string) file_get_contents($file));
     }
 
     /**

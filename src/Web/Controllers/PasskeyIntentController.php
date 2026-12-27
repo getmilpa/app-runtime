@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Web\Controllers;
 
 use Milpa\AppRuntime\Agent\PasskeyIntentAdmission;
 use Milpa\AppRuntime\Web\RegisteredCredentialIds;
+use Milpa\AppRuntime\Web\Live\GateCeremonyAssets;
 use Milpa\Auth\WebAuthn\RelyingParty;
 use Milpa\Auth\WebAuthn\UserVerificationRequirement;
 use Milpa\Command\Consent\OperationId;
@@ -109,7 +110,7 @@ final class PasskeyIntentController
         ]);
     }
 
-    /** The self-contained ceremony page: shows the operation and runs `navigator.credentials.get`. */
+    /** The ceremony page: shows the operation and runs `navigator.credentials.get`. */
     public function page(ServerRequestInterface $request): ResponseInterface
     {
         return new Response(
@@ -148,84 +149,23 @@ final class PasskeyIntentController
 
     private function html(): string
     {
-        // A single self-contained page. It reads the operation from the query (?operation=&session=),
-        // asks the server for a call-bound challenge, runs the passkey ceremony, and posts the
-        // assertion back. The base64url helpers below are the standard WebAuthn marshalling.
-        return <<<'HTML'
+        // The page is the same for every operation: its script reads which one from the query
+        // (?operation=&session=) and asks the server for a challenge bound to it.
+        $styles = GateCeremonyAssets::url(GateCeremonyAssets::INTENT_STYLESHEET);
+        $script = GateCeremonyAssets::url(GateCeremonyAssets::INTENT_MODULE);
+
+        return <<<HTML
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Approve operation</title>
-<style>
-  body { font: 15px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 4rem auto; padding: 0 1rem; color: #1a1a1a; }
-  .op { background: #f3f4f6; border-radius: 8px; padding: 1rem; font-family: ui-monospace, monospace; word-break: break-all; }
-  button { font: inherit; padding: .7rem 1.2rem; border: 0; border-radius: 8px; background: #111; color: #fff; cursor: pointer; }
-  button:disabled { opacity: .5; cursor: default; }
-  .r { margin-top: 1rem; padding: .8rem 1rem; border-radius: 8px; }
-  .ok { background: #dcfce7; } .no { background: #fee2e2; }
-</style>
+<link rel="stylesheet" href="{$styles}">
 <h1>Approve this operation</h1>
 <p>Your passkey confirms this exact action. Nothing else is authorized by it.</p>
 <div class="op" id="op">…</div>
 <p><button id="go">Approve with passkey</button></p>
 <div id="out"></div>
-<script>
-const q = new URLSearchParams(location.search);
-const operation = q.get('operation') || '';
-const session = q.get('session') || null;
-let args = {};
-try { args = JSON.parse(q.get('arguments') || '{}'); } catch (e) { args = {}; }
-document.getElementById('op').textContent = operation + ' ' + JSON.stringify(args);
-
-const b64uToBuf = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c => c.charCodeAt(0));
-const bufToB64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-
-async function approve() {
-  const btn = document.getElementById('go'); const out = document.getElementById('out');
-  btn.disabled = true; out.textContent = '';
-  try {
-    // Same lesson as the sign-in page (greenhouse evidence/0519): an extension that replaced
-    // navigator.credentials.get can swallow the ceremony without a dialog or an error.
-    if (!/\[native code\]/.test(String(navigator.credentials.get))) {
-      out.className = 'r no';
-      out.textContent = 'A browser extension has replaced navigator.credentials.get on this page. If no passkey dialog opens, retry in a browser profile without that extension.';
-    }
-    const opt = await (await fetch('/webauthn/intent/options', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ operation, arguments: args, session })
-    })).json();
-
-    // Non-discoverable credentials (residentKey: discouraged at enrollment) are only found when the
-    // request names them — that is what allowCredentials is for. User verification is required, as
-    // at enrollment: the human's touch/PIN, not mere presence.
-    const allow = (opt.allowCredentials || []).map(c => ({ type: c.type, id: b64uToBuf(c.id) }));
-    const assertion = await navigator.credentials.get({ publicKey: {
-      challenge: b64uToBuf(opt.challenge),
-      rpId: opt.rpId,
-      allowCredentials: allow,
-      userVerification: 'required',
-      timeout: 60000,
-    }});
-
-    const r = assertion.response;
-    const res = await (await fetch('/webauthn/intent/admit', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({
-        credentialId: bufToB64u(assertion.rawId),
-        clientDataJSON: bufToB64u(r.clientDataJSON),
-        authenticatorData: bufToB64u(r.authenticatorData),
-        signature: bufToB64u(r.signature),
-      })
-    })).json();
-
-    out.className = 'r ' + (res.authorized ? 'ok' : 'no');
-    out.textContent = res.authorized ? ('Authorized: ' + res.operation) : ('Refused: ' + (res.error || 'unknown'));
-  } catch (e) {
-    out.className = 'r no'; out.textContent = 'Ceremony failed: ' + e.message;
-  } finally { btn.disabled = false; }
-}
-document.getElementById('go').addEventListener('click', approve);
-</script>
+<script src="{$script}" defer></script>
 HTML;
     }
 }

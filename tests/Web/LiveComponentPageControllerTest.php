@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Tests\Web;
 
 use Milpa\AppRuntime\Web\Controllers\LiveComponentPageController;
 use Milpa\AppRuntime\Web\Controllers\LiveController;
+use Milpa\AppRuntime\Web\WebAssets;
 use Milpa\AppRuntime\Web\LivePageProvider;
 use Milpa\AppRuntime\Web\LivePlugin;
 use Milpa\Auth\Actor;
@@ -241,10 +242,13 @@ final class LiveComponentPageControllerTest extends TestCase
         self::assertStringContainsString('/live/assets/milpa-fonts.css', $html);
         self::assertStringContainsString('/live/assets/milpa-tokens.css', $html);
         self::assertStringContainsString('rel="icon"', $html);
-        self::assertSame(1, substr_count($html, 'src="/milpa-live.js"'));
-        self::assertSame(1, substr_count($html, 'src="/milpa-live-remote.js"'));
-        self::assertSame(1, substr_count($html, 'src="/vendor/alpine.min.js"'));
-        self::assertLessThan(strpos($html, 'src="/vendor/alpine.min.js"'), strpos($html, 'src="/milpa-live-remote.js"'));
+        // Each runtime file once, in order, and named with its content: an update never meets the copy a browser kept.
+        self::assertGreaterThan(0, preg_match_all('#src="([^"]+)"#', $html, $scripts));
+        self::assertSame(array_values(WebAssets::runtimeUrls()), $scripts[1]);
+        self::assertSame(['/milpa-live.js', '/milpa-live-remote.js', '/vendor/alpine.min.js'], array_map(static fn (string $url): string => (string) parse_url($url, \PHP_URL_PATH), $scripts[1]));
+        foreach ($scripts[1] as $url) {
+            self::assertMatchesRegularExpression('/\?v=[0-9a-f]{12}$/', $url);
+        }
         self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
     }
 

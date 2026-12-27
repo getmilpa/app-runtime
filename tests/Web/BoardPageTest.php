@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Web;
 
 use Milpa\AppRuntime\Web\BoardPage;
+use Milpa\AppRuntime\Web\WebAssets;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -36,7 +37,7 @@ final class BoardPageTest extends TestCase
      */
     public function testTheAnswerControlsAreBornHiddenAndDisarmed(): void
     {
-        $html = (new BoardPage())->render('org-1', '/agent/board', 'https://hub.example/.well-known/mercure');
+        $html = self::whatTheBrowserGets((new BoardPage())->render('org-1', '/agent/board', 'https://hub.example/.well-known/mercure'));
 
         self::assertMatchesRegularExpression('/<section[^>]*id="milpa-answer"[^>]*hidden/', $html);
         self::assertMatchesRegularExpression('/<button[^>]*id="milpa-answer-yes"[^>]*disabled/', $html);
@@ -56,7 +57,7 @@ final class BoardPageTest extends TestCase
      */
     public function testTheTokenTravelsInTheHeaderAndNeverOutlivesThePage(): void
     {
-        $html = (new BoardPage())->render('org-1', '/agent/board', null);
+        $html = self::whatTheBrowserGets((new BoardPage())->render('org-1', '/agent/board', null));
 
         self::assertStringContainsString("'Authorization': 'Bearer ' + tokenField.value", $html);
         // READING NEEDS THE ACTOR TOO (greenhouse decisions/0082): the fold is a session's private facts,
@@ -75,7 +76,7 @@ final class BoardPageTest extends TestCase
     /** The write is a POST to the declared endpoint with the session in the BODY — never a link. */
     public function testTheAnswerGoesToTheDeclaredEndpointWithTheSessionInTheBody(): void
     {
-        $html = (new BoardPage())->render('org-1', '/agent/board', null, '/agent/answer');
+        $html = self::whatTheBrowserGets((new BoardPage())->render('org-1', '/agent/board', null, '/agent/answer'));
 
         self::assertStringContainsString('"/agent/answer"', $html);
         self::assertStringContainsString('JSON.stringify({ session: session, answer: value, question: shownQuestion() })', $html, 'the question the page showed is named (greenhouse decisions/0633)');
@@ -83,25 +84,13 @@ final class BoardPageTest extends TestCase
         self::assertStringContainsString("method: 'POST'", $html);
     }
 
-    /** The one painter ships inside the page: the browser runs exactly what the test suite ran. */
-    public function testThePageEmbedsThePainterAndAsksForTheRightFold(): void
+    /** The one painter ships with the page: the browser runs exactly what the test suite ran. */
+    public function testThePageRunsThePainterAndAsksForTheRightFold(): void
     {
-        $html = (new BoardPage())->render('org-1', '/agent/board', null);
+        $html = self::whatTheBrowserGets((new BoardPage())->render('org-1', '/agent/board', null));
 
         self::assertStringContainsString('MilpaBoard', $html);
         self::assertStringContainsString('/agent/board?session=org-1', $html);
-    }
-
-    /**
-     * The look is `@milpa/design`'s, consumed from the CDN BY A PINNED VERSION — a floating tag
-     * would let the surface change skin without anyone deciding it.
-     */
-    public function testTheDesignSystemComesFromTheCdnPinnedByVersion(): void
-    {
-        $html = (new BoardPage())->render('org-1', '/agent/board', null);
-
-        self::assertStringContainsString('https://unpkg.com/@milpa/design@0.9.0/dist/milpa-tokens.css', $html);
-        self::assertStringNotContainsString('@milpa/design@latest', $html);
     }
 
     /**
@@ -115,6 +104,8 @@ final class BoardPageTest extends TestCase
 
         self::assertStringNotContainsString('<script>alert(1)</script>', $html);
         self::assertStringNotContainsString('"><script>', $html);
+        self::assertSame(1, preg_match('#<script type="application/json" id="milpa-board-config">(.*?)</script>#s', $html, $config));
+        self::assertSame($hostile, json_decode($config[1], true, 512, \JSON_THROW_ON_ERROR)['session'], 'the script reads the id exactly as it was given');
     }
 
     /**
@@ -124,7 +115,7 @@ final class BoardPageTest extends TestCase
      */
     public function testWithoutAHubThePageSaysSoInsteadOfPretending(): void
     {
-        $html = (new BoardPage())->render('org-1', '/agent/board', null);
+        $html = self::whatTheBrowserGets((new BoardPage())->render('org-1', '/agent/board', null));
 
         self::assertStringContainsString('no live push wired', $html);
         self::assertStringNotContainsString('new EventSource(null)', $html);
@@ -139,7 +130,7 @@ final class BoardPageTest extends TestCase
      */
     public function testReconnectionRefetchesTheFoldSoCatchingUpIsIdempotent(): void
     {
-        $html = (new BoardPage())->render('org-1', '/agent/board', 'https://hub.example/.well-known/mercure');
+        $html = self::whatTheBrowserGets((new BoardPage())->render('org-1', '/agent/board', 'https://hub.example/.well-known/mercure'));
 
         self::assertMatchesRegularExpression('/source\.onopen[\s\S]{0,400}scheduleRepaint\(\)/', $html);
         self::assertStringContainsString('reconnecting — the board may be behind', $html);
@@ -163,5 +154,16 @@ final class BoardPageTest extends TestCase
 
         self::assertStringContainsString('<noscript>', $html);
         self::assertStringContainsString('agent:board --session=org-1', $html);
+    }
+
+    /** The page and the board files it names: what a browser ends up with. */
+    private static function whatTheBrowserGets(string $html): string
+    {
+        self::assertSame(3, preg_match_all('#/board/assets/(board[\w-]*\.(?:js|css))#', $html, $files), 'the sheet, the painter and the script');
+        foreach ($files[1] as $name) {
+            $html .= file_get_contents((string) WebAssets::path($name));
+        }
+
+        return $html;
     }
 }

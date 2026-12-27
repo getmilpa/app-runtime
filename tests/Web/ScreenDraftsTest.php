@@ -14,6 +14,10 @@ use Milpa\Runtime\Config;
 use Milpa\Live\Runtime\InMemoryComponentRegistry;
 use Milpa\Live\Rendering\ComponentRendererRegistry;
 use Milpa\Live\Transport\XhtmlStateTransferCodec;
+use Milpa\Live\Components\Primitives\{BadgeComponent,CalloutComponent,StackComponent};
+use Milpa\Live\Contracts\Component\ComponentRegistryInterface;
+use Milpa\Live\Rendering\PrimitivesHtmlRenderer;
+use Milpa\Live\Adapters\Alpine\AlpineRuntimeAdapter;
 use Milpa\Live\Contracts\Component\ComponentDefinitionInterface;
 use Milpa\Live\Contracts\Rendering\ComponentRendererInterface;
 use Milpa\Live\Contracts\Transport\StateTransferCodecInterface;
@@ -298,6 +302,25 @@ final class ScreenDraftsTest extends TestCase
         $cross = array_replace($otherWire, ['state' => $wire['state'],'action' => 'increment','payload' => []]);
         self::assertSame(400, $preview->handle($this->req($otherPath, $cross))->getStatusCode());
     }
+    /** A type may be only in what a list repeats, or only in what stands in for an empty one; the preview has to have it. */
+    public function testAPreviewHasTheComponentsOnlyARepeatNames(): void
+    {
+        $previews = new ScreenPreviewRegistry();
+        foreach (['stack' => new StackComponent(), 'badge' => new BadgeComponent(), 'callout' => new CalloutComponent()] as $type => $component) {
+            $previews->register($type, static function (PreviewEnvironment $env) use ($type, $component): void {
+                $env->components->register($type, $component);
+                $env->renderers->registerFor($type, new PrimitivesHtmlRenderer(new AlpineRuntimeAdapter(), $env->codec));
+            });
+        }
+        $list = static fn (array $repeat): array => ['children' => [['type' => 'stack', 'props' => ['repeat' => $repeat]]]];
+        $build = static fn (array $props): ComponentRegistryInterface => $previews->build('revision', new XhtmlStateTransferCodec(), 'stack', $props)->components;
+
+        $components = $build($list(['items' => [], 'template' => ['type' => 'badge'], 'empty' => ['type' => 'callout']]));
+        self::assertSame([true, true], [$components->has('badge'), $components->has('callout')]);
+        self::assertFalse($build($list(['template' => ['type' => 'badge']]))->has('callout'), 'control: only what is named is built');
+        $this->refuses('preview_not_configured', static fn () => $build($list(['template' => ['type' => 'data-table']])));
+        $this->refuses('preview_not_configured', static fn () => $build($list(['template' => ['type' => 'badge'], 'empty' => ['type' => 'data-table']])));
+    }
     public function testReviewWireSavesSelectsPromotesAndRestoresWithExplicitSelection(): void
     {
         $c = $this->feature();
@@ -317,6 +340,11 @@ final class ScreenDraftsTest extends TestCase
         $id = $draft['data']['selected'];
         self::assertEmpty($draft['errors']);
         self::assertStringContainsString('data-draft-preview', $draft['html']);
+        $button = static fn (string $html, string $action): string => preg_match('#<button[^>]*data-review-action="' . $action . '"[^>]*>#', $html, $found) === 1 ? $found[0] : '';
+        self::assertStringContainsString('data-milpa-payload="' . htmlspecialchars('{"revision":"' . $id . '"}') . '"', $button($draft['html'], 'promote'), 'the button names the revision it activates');
+        self::assertStringContainsString(':disabled="busy"', $button($draft['html'], 'promote'));
+        self::assertMatchesRegularExpression('/\sdisabled(?=[\s>])/', $button($draft['html'], 'rollback'), 'there is nothing to restore yet');
+        self::assertStringNotContainsString(':disabled', $button($draft['html'], 'rollback'), 'and an idle wire does not turn it on');
         self::assertStringContainsString($id, (string) $review->show($this->req('/ui/review?revision=' . $id))->getBody());
         self::assertSame(409, $review->show($this->req('/ui/review?revision=unknown'))->getStatusCode());
         self::assertSame('es', $call('read', ['locale' => 'es'])['data']['locale']);

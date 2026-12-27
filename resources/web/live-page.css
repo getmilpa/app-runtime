@@ -1,0 +1,4 @@
+/* Apache-2.0 · (c) Rodrigo Vicente - TeamX Agency */
+/* The ground a live page stands on. What stands on it carries its own styles. */
+body { margin: 0; padding: var(--space-4); background: var(--bg); color: var(--text); font-family: var(--font-body); }
+[x-cloak] { display: none !important; }

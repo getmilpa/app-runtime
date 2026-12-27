@@ -70,7 +70,7 @@ final class ScreenDraftFeature
         };
         $assets = new ComponentAssetOrchestrator(overrides: $overrideStore);
         $page = new LiveComponentPageController($registry, new RegisteredHtmlRenderer($renderers), $csrf, $wire, $provider, locale:$locale, assets:$assets, assetsRoute:$route, embedAuthorization:$embedAuthorization);
-        $endpoint = new LiveEndpoint($registry, $codec, new ContractInteractionAuthorizer($registry), $csrf, $wire, renderers:$renderers, assetOrchestrator:$assets, locale:$locale);
+        $endpoint = new LiveEndpoint($registry, $codec, new ContractInteractionAuthorizer($registry), $csrf, $wire, renderers:$renderers, assetOrchestrator:$assets, locale:$locale, componentAssetsPrefix:$route . ComponentFiles::SEGMENT);
         $container->registerService(ScreenReviewController::class, new ScreenReviewController($page, new LiveController($endpoint)));
     }
 

@@ -69,6 +69,7 @@ final readonly class ScreenCompiler
         }
 
         $definition = $compilation->written($type, $props, $data);
+        ScreenTree::refuseWhatNothingReads(['type' => $type, 'props' => $props], $compilation->takes(...));
         $ignored = $this->judged($definition, $compilation, array_keys($data));
         $definition['props']['name'] ??= $name;
 
@@ -199,11 +200,13 @@ final readonly class ScreenCompiler
     private function judged(array $definition, ScreenCompilation $compilation, array $given = []): array
     {
         $registry = $this->registered();
+        $components = $registry?->primitives() ?? [];
+        RepeatExpander::refuseWhatIsNeverDone($definition['type'], $definition['props'], array_values(array_diff($registry?->types() ?? [], $components)));
         if ($registry === null) {
             return [];
         }
         $schemas = [];
-        foreach ($registry->primitives() as $component) {
+        foreach ($components as $component) {
             $schemas[$component] = $compilation->declares($component);
         }
 

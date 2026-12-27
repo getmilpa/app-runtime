@@ -14,9 +14,6 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Web;
 
-use Milpa\Live\Expressions\BoundedPredicate;
-use Milpa\Live\Expressions\InvalidPredicateException;
-
 /**
  * One compilation of a screen: the tree somebody wrote, or the one the house kept, for the readers it was asked for
  * (greenhouse decisions/0675). {@see ScreenCompiler} starts each with what the house has at that moment; everything it
@@ -88,12 +85,15 @@ final class ScreenCompilation
             if (\array_key_exists('word', $child)) {
                 throw new InvalidScreenTree($part . 'word', 'a part names a word as its type, and the house writes which version it was compiled with; it is not written by hand');
             }
-            self::judgeWhenItIsSeen($child, $part);
+            ScreenTree::judgeWhenItIsSeen($child, $part);
             $compiled = $this->written($child['type'], $child['props'] ?? [], at: $part, depth: $depth + 1);
             if ($compiled['props'] === [] && !isset($child['props'])) {
                 unset($compiled['props']);
             }
             $props['children'][$index] = $compiled + $child;
+        }
+        if (\array_key_exists('repeat', $props)) {
+            RepeatExpander::validate($type, $props['repeat'], $this->types, $at);
         }
 
         return ['type' => $type, 'props' => $this->bound($type, [...$props, ...$data], $at, strict: $at === '')];
@@ -171,6 +171,16 @@ final class ScreenCompilation
     }
 
     /**
+     * What a type is given by name: the props its contract declares, or the inputs of a word.
+     *
+     * @return array<string, mixed>
+     */
+    public function takes(string $type): array
+    {
+        return isset($this->words[$type]) && !\in_array($type, $this->components, true) ? $this->words[$type]['inputs'] : $this->declares($type);
+    }
+
+    /**
      * The tree a word stands for, with the data of the screen that uses it and the word it came from.
      *
      * @param int|null             $version the one it was kept with; null: somebody just wrote it, so what it is given is judged too
@@ -200,10 +210,20 @@ final class ScreenCompilation
             unset($data['source']);
         }
         $words = [$name => $word] + array_diff_key($this->words, array_flip($this->components));
+        $madeOf = ComponentWordGraph::madeOf($name, $words);
         try {
-            ComponentWordGraph::assertAcyclicAndBounded(ComponentWordGraph::madeOf($name, $words));
+            ComponentWordGraph::assertAcyclicAndBounded($madeOf);
         } catch (InvalidScreenTree $error) {
             throw new InvalidScreenTree($at . 'type', $error->getMessage());
+        }
+        // A word may have been taught before its parts were judged like this.
+        foreach ($version === null ? $madeOf : [] as $part => $taught) {
+            try {
+                ScreenTree::validate($taught['composition']['type'], $taught['composition']['props'] ?? [], [], 'composition.');
+                ScreenTree::refuseWhatNothingReads($taught['composition'], $this->takes(...), 'composition.');
+            } catch (InvalidScreenTree $error) {
+                throw new InvalidScreenTree($at . 'type', "define the word «{$part}» again: {$error->path}: {$error->getMessage()}");
+            }
         }
         $compiled = $this->language?->compileFromGraph($name, $given, $words, $this->scopes, $this->budget, $depth, $at . 'props')
             ?? throw new \LogicException('a word was compiled with no words');
@@ -334,24 +354,6 @@ final class ScreenCompilation
         }
 
         return ['source' => $binding] + $props;
-    }
-
-    /**
-     * A part says when it is seen with a predicate, or is seen by everybody. Anything else would be painted for whoever
-     * was meant not to see it.
-     *
-     * @param array<string, mixed> $child
-     */
-    private static function judgeWhenItIsSeen(array $child, string $at): void
-    {
-        if (!\array_key_exists('visibleWhen', $child)) {
-            return;
-        }
-        try {
-            BoundedPredicate::validate(\is_array($child['visibleWhen']) ? $child['visibleWhen'] : []);
-        } catch (InvalidPredicateException $error) {
-            throw new InvalidScreenTree($at . 'visibleWhen', $error->getMessage());
-        }
     }
 
     /**

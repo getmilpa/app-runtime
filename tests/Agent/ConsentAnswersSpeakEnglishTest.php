@@ -19,7 +19,7 @@ use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\AffirmativeAnswer;
 use Milpa\AppRuntime\Agent\SessionGrants;
 use Milpa\AppRuntime\Operations\SessionOperations;
-use Milpa\AppRuntime\Web\BoardPage;
+use Milpa\AppRuntime\Web\WebAssets;
 use Milpa\Container\DIContainer;
 use Milpa\EventStore\InMemoryEventStore;
 use PHPUnit\Framework\TestCase;
@@ -140,10 +140,10 @@ final class ConsentAnswersSpeakEnglishTest extends TestCase
 
     public function testTheBoardsYesButtonPostsYes(): void
     {
-        $html = (new BoardPage())->render('s');
+        $script = (string) file_get_contents((string) WebAssets::path(WebAssets::BOARD));
 
-        self::assertStringContainsString("answer('yes')", $html);
-        self::assertStringNotContainsString("answer('sí')", $html);
+        self::assertStringContainsString("answer('yes')", $script);
+        self::assertStringNotContainsString("answer('sí')", $script);
     }
 
     /** @param list<string> $options */

@@ -281,6 +281,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
             assetOrchestrator: $assets,
             locale: $locale,
             operationInvoker: new GovernedActionOperationInvoker($this->container),
+            componentAssetsPrefix: $route . ComponentFiles::SEGMENT,
         );
 
         $this->container->registerService(StateTransferCodecInterface::class, $codec);
@@ -291,8 +292,6 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         $this->container->registerService(DashboardHtmlRenderer::class, $dashboard);
         $this->container->registerService(LiveEndpoint::class, $endpoint);
         $this->container->registerService(LiveController::class, new LiveController($endpoint, (bool) ($live['anonymous'] ?? false)));
-        $this->container->registerService(LiveAssetsController::class, new LiveAssetsController());
-
         // The shipped interactive render path: a page that carries ownership by construction (decisions/0092).
         // The app owns DATA via a registered LivePageProvider; the framework owns OWNERSHIP via LiveRender.
         $appProvider = $this->container->has(LivePageProvider::class) ? $this->container->get(LivePageProvider::class) : null;
@@ -341,6 +340,14 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
             $this->container->registerService(MountedScreenController::class, new MountedScreenController($this->screenStore(), $pages));
         }
         ScreenDraftFeature::boot($this->container, $screens, $this->root(), $route, $secret, $this->overrideStore(), $themeStore, $words);
+        $previews = $this->container->get(ScreenPreviewRegistry::class);
+        // Every wire that renders a component of this house: the live one, the review, and the isolated previews.
+        $this->container->registerService(LiveAssetsController::class, new LiveAssetsController($themeStore, new ComponentFiles(
+            $assets,
+            $screens->contracts(...),
+            static fn (): array => [ScreenReviewComponent::contract()],
+            $previews->contracts(...),
+        )));
         $this->route = $route;
     }
 
@@ -378,11 +385,14 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         ];
         $design = DesignTokens::urls($this->route . '/assets');
         $design[ComponentStyles::FILE] = ComponentStyles::url($this->route . '/assets');
+        $design[WebAssets::LIVE_PAGE] = $this->route . '/assets/' . WebAssets::LIVE_PAGE;
         foreach ($design as $name => $url) {
             $routes[] = new Route(path: $url, methods: HttpMethod::GET, name: 'live.design.' . $name, handler: new HandlerReference(LiveAssetsController::class, 'design'));
         }
         // The routes declared screens are mounted at (greenhouse decisions/0567 §3), read when the house boots:
         // a mount lands by promotion, and the next request boots with it.
+        $routes[] = new Route(path: $this->route . LiveComponentPageController::THEME, methods: HttpMethod::GET, name: 'live.theme', handler: new HandlerReference(LiveAssetsController::class, 'theme'));
+        $routes[] = new Route(path: $this->route . ComponentFiles::SEGMENT . '/{file}', methods: HttpMethod::GET, name: 'live.component', handler: new HandlerReference(LiveAssetsController::class, 'component'));
         foreach ($this->screenStore()->mounts() as $path => $screen) {
             $routes[] = new Route(path: $path, methods: HttpMethod::GET, name: ScreenRoute::NAME_PREFIX . $screen, handler: new HandlerReference(MountedScreenController::class, 'show'));
         }
@@ -743,7 +753,8 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
             }
         }
         $children = \is_array($props['children'] ?? null) ? $props['children'] : [];
-        foreach ($children as $child) {
+        $repeat = \is_array($props['repeat'] ?? null) ? $props['repeat'] : [];
+        foreach ([...$children, $repeat['template'] ?? null, $repeat['empty'] ?? null] as $child) {
             if (\is_array($child)) {
                 $childType = \is_string($child['type'] ?? null) ? $child['type'] : '';
                 $childProps = \is_array($child['props'] ?? null) ? $child['props'] : [];

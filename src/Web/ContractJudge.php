@@ -15,13 +15,13 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Web;
 
 /**
- * A screen tree judged against its components' own contracts, root and children alike (greenhouse
+ * A screen tree judged against its components' own contracts, the root, its children and what it repeats alike (greenhouse
  * decisions/0479). One judge for every door that takes a tree — `screen:declare` and `component:define` —
  * so the rule a root obeys is the rule its children obey.
  *
  * A required prop nobody gives is refused by path. An undeclared prop is NAMED, not refused: contracts are not
  * complete (a renderer can read a prop its contract omits — autocomplete's staticItems was one, decisions/0481), so refusing it
- * would break what works. What the house fills is not asked of the caller: `children` and `source` are
+ * would break what works. What the house fills is not asked of the caller: `children`, `repeat` and `source` are
  * structure and `name` is the store's; the root's `filled` list adds what its door fills (a binding's rows or
  * value, the table's top-level columns/rows).
  */
@@ -45,7 +45,10 @@ final class ContractJudge
         $type = \is_string($node['type'] ?? null) ? $node['type'] : '';
         $props = \is_array($node['props'] ?? null) ? $node['props'] : [];
         $schema = $schemas[$type] ?? [];
-        $filled = [...['name', 'children', 'source'], ...$rootFilled];
+        $filled = [...['name', 'children', 'source', 'repeat'], ...$rootFilled];
+        if (isset($props['repeat']) && ! isset($props['repeat']['items'])) {
+            $filled[] = 'rows';
+        }
         $ignored = [];
         if ($schema !== []) {
             foreach (array_keys($props) as $prop) {
@@ -64,6 +67,11 @@ final class ContractJudge
         foreach (\is_array($props['children'] ?? null) ? $props['children'] : [] as $index => $child) {
             if (\is_array($child)) {
                 $ignored = [...$ignored, ...self::judge($child, $schemas, $filledBy === null ? [] : $filledBy($child['props']['source'] ?? null), "{$path}.children.{$index}.props", $filledBy)];
+            }
+        }
+        foreach (['template', 'empty'] as $which) {
+            if (\is_array($props['repeat'][$which] ?? null)) {
+                $ignored = [...$ignored, ...self::judge($props['repeat'][$which], $schemas, path: "{$path}.repeat.{$which}.props")];
             }
         }
 

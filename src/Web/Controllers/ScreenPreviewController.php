@@ -7,7 +7,7 @@ namespace Milpa\AppRuntime\Web\Controllers;
 
 use Milpa\AppRuntime\Auth\LivePrincipal;
 use Milpa\AppRuntime\Live\PresentationOverrideStore;
-use Milpa\AppRuntime\Web\{InvalidScreenTree,ScreenDrafts,ScreenPreviewRegistry,ScreenBuild,CompositeHtmlRenderer,RegisteredHtmlRenderer,LivePageProvider,ThemeStore};
+use Milpa\AppRuntime\Web\{ComponentFiles,InvalidScreenTree,ScreenDrafts,ScreenPreviewRegistry,ScreenBuild,CompositeHtmlRenderer,RegisteredHtmlRenderer,LivePageProvider,ThemeStore};
 use Milpa\Live\Assets\{ComponentAssetOrchestrator,ComponentMessages};
 use Milpa\Live\Security\{SignedXhtmlStateTransferCodec,HmacStateSigner,FileNonceStore,HmacCsrfGuard,ContractInteractionAuthorizer};
 use Milpa\Live\Transport\XhtmlStateTransferCodec;
@@ -55,7 +55,7 @@ final readonly class ScreenPreviewController
                 : $this->locale;
             $assets = new ComponentAssetOrchestrator(overrides: $this->overrides);
             if ($request->getMethod() === 'POST') {
-                $endpoint = new LiveEndpoint($env->components, $codec, new ContractInteractionAuthorizer($env->components), $csrf, $endpointRoute, renderers:$env->renderers, assetOrchestrator:$assets, locale:$locale);
+                $endpoint = new LiveEndpoint($env->components, $codec, new ContractInteractionAuthorizer($env->components), $csrf, $endpointRoute, renderers:$env->renderers, assetOrchestrator:$assets, locale:$locale, componentAssetsPrefix:$this->route . ComponentFiles::SEGMENT);
                 return (new LiveController($endpoint))->handle($request);
             }
             $provider = new class ($draft['name'], $definition['props']) implements LivePageProvider {

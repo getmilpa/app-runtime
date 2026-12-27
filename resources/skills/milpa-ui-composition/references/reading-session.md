@@ -26,11 +26,11 @@ props `{"title":"A chapter before lunch","locale":"en"}`. Keep the app's normal 
 and approval flow. Obtain the exact review URL from the draft result; do not invent one.
 
 For another renderer, keep the pattern but choose its real contract, fields, actions and layout:
-the root's ID, `milpaComponent` configuration and encoded state share one identity; each native
+the root's ID and the encoded state share one identity, which `milpaComponent` reads from the root; each native
 child has a distinct ID; the parent form reads current inputs at submission. A component with
 server-owned form values uses `storage: none` to avoid an old browser value replacing the result.
-The codec's already-encoded envelope goes into the state script unchanged. JSON configuration
-is HTML-escaped once by `Html::attrs`. User text is escaped; child renderer HTML is already HTML.
+The codec's already-encoded envelope goes into the state script unchanged. `AlpineBinding` writes
+configuration and payloads as JSON and `Html::attrs` escapes them once. User text is escaped; child renderer HTML is already HTML.
 
 Build and verify the requested renderer through `implement`/`edit` and promote its successful
 trial. A working sample is a reference, not evidence that the requested application is complete.

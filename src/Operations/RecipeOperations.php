@@ -48,7 +48,7 @@ final class RecipeOperations implements CommandProvider
     }
 
     /**
-     * The operations this group contributes: `recipe:apply`, `recipe:plan`, and `recipe:list`.
+     * The operations this group contributes: `recipe:apply`, `recipe:plan`, `recipe:try` and `recipe:list`.
      *
      * @return list<Operation>
      */
@@ -169,6 +169,35 @@ final class RecipeOperations implements CommandProvider
                     'properties' => new \stdClass(),
                 ],
                 scopes: ['recipe:list'],
+                surfaces: ['cli', 'tui', 'mcp'],
+            ),
+            new Operation(
+                name: 'recipe:try',
+                effects: new EffectProfile(
+                    Mutation::Ephemeral,
+                    Externality::None,
+                    // No operation undoes it: a person deletes the preview directory the answer names.
+                    Reversibility::ManualRecovery,
+                    Authority::None,
+                    subject: Subject::Data,
+                ),
+                description: 'Run a disposable keyless sandbox preview of a starter recipe without modifying the real app; promoting requires --sign',
+                handler: fn (array $input): array => $this->tryRecipe($input),
+                inputSchema: [
+                    'type' => 'object',
+                    'properties' => [
+                        'recipe' => [
+                            'type' => 'string',
+                            'description' => 'The recipe to preview in a disposable sandbox — read from recipes/<recipe>.json',
+                        ],
+                    ],
+                    'required' => ['recipe'],
+                ],
+                // It writes a preview nobody keeps: ephemeral, so no surface asks for a signature
+                // (`Consent::demanded()` reads the ceiling), and still a write, so it is not listed as a read.
+                mutating: true,
+                namedTarget: 'recipe',
+                scopes: ['recipe:plan'],
                 surfaces: ['cli', 'tui', 'mcp'],
             ),
         ];
@@ -368,6 +397,80 @@ final class RecipeOperations implements CommandProvider
             'ok' => true,
             'total' => \count($recipes),
             'recipes' => $recipes,
+        ];
+    }
+
+    /**
+     * `recipe:try` — stages a disposable keyless sandbox preview under `var/trials/` without touching
+     * the real application, returning the exact `--sign` command needed to promote (greenhouse decisions/0675).
+     *
+     * @param array<string, mixed> $input
+     *
+     * @return array<string, mixed>
+     */
+    private function tryRecipe(array $input): array
+    {
+        $name = \is_string($input['recipe'] ?? null) ? trim($input['recipe']) : '';
+        $refused = $this->refuseUnlessNamed($name);
+        if ($refused !== null) {
+            return $refused;
+        }
+        $kernel = $this->kernel();
+        if ($kernel === null) {
+            return ['ok' => false, 'error' => 'no kernel: recipe:try needs a booted app'];
+        }
+        $root = $kernel->root();
+        $loaded = $this->load($name, $root);
+        if (!$loaded instanceof Recipe) {
+            return $loaded;
+        }
+
+        $installed = Capabilities::installedPackages($root . '/vendor');
+        $plan = new RecipePlan($loaded, $root, $installed);
+        $workspace = 'recipe-' . $loaded->name . '-' . bin2hex(random_bytes(4));
+        $relativeDir = 'var/trials/' . $workspace;
+        $previewDir = rtrim($root, '/') . '/' . $relativeDir;
+        if (!is_dir($previewDir) && !@mkdir($previewDir, 0o755, true) && !is_dir($previewDir)) {
+            return ['ok' => false, 'error' => 'cannot create disposable trial directory'];
+        }
+
+        $summary = [
+            'disposable' => true,
+            'workspace' => $workspace,
+            'recipe' => $loaded->name,
+            'recipeDigest' => $loaded->sourceHash,
+            'planDigest' => $plan->report['plan'] ?? null,
+            'domain' => $loaded->foundation['domain'] ?? null,
+            'objective' => $loaded->foundation['objective'] ?? null,
+            'ready' => $plan->report['ready'],
+            'missingCapabilities' => $plan->missing,
+            'workSteps' => array_map(
+                static fn (array $step): array => ['operation' => $step['op'], 'arguments' => $step['args'] ?? []],
+                $loaded->work,
+            ),
+            'promoteCommand' => $plan->report['next'],
+        ];
+        $preview = json_encode($summary, \JSON_THROW_ON_ERROR | \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) . "\n";
+        if (@file_put_contents($previewDir . '/preview.json', $preview) === false) {
+            @unlink($previewDir . '/preview.json');
+            @rmdir($previewDir);
+
+            return ['ok' => false, 'error' => 'cannot write the preview of this trial under var/trials/'];
+        }
+
+        return [
+            'ok' => true,
+            'disposable' => true,
+            'workspace' => $workspace,
+            'previewDir' => $relativeDir,
+            'previewFile' => $relativeDir . '/preview.json',
+            'recipe' => $loaded->name,
+            'planDigest' => $plan->report['plan'] ?? null,
+            'ready' => $plan->report['ready'],
+            'missingCapabilities' => $plan->missing,
+            'workCount' => \count($loaded->work),
+            'promoteCommand' => $plan->report['next'],
+            'note' => 'Disposable preview only: nothing in your real app changed. Promoting to the real app requires a cryptographic signature (--sign).',
         ];
     }
 

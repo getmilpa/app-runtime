@@ -22,6 +22,7 @@ use Milpa\AppRuntime\Tests\Fixtures\ApprovedPromotion;
 use Milpa\AppRuntime\Web\ComponentWordGraph;
 use Milpa\AppRuntime\Web\ComponentWordOperations;
 use Milpa\AppRuntime\Web\ComponentWords;
+use Milpa\AppRuntime\Web\Controllers\LiveAssetsController;
 use Milpa\AppRuntime\Web\Controllers\LiveComponentPageController;
 use Milpa\AppRuntime\Web\DeclaredScreensPageProvider;
 use Milpa\AppRuntime\Web\LivePlugin;
@@ -29,6 +30,7 @@ use Milpa\AppRuntime\Web\RenderBudget;
 use Milpa\AppRuntime\Web\ScreenStore;
 use Milpa\AppRuntime\Web\ThemeOperations;
 use Milpa\AppRuntime\Web\ThemeStore;
+use Milpa\AppRuntime\Web\WebAssets;
 use Milpa\Auth\Actor;
 use Milpa\Auth\ActorType;
 use Milpa\Auth\AuthContext;
@@ -298,7 +300,7 @@ final class DynamicUiV2Test extends TestCase
         self::assertStringContainsString('data-contrast="standard"', $defaultHtml);
         self::assertStringContainsString('data-nav-style="sidebar"', $defaultHtml);
         self::assertStringContainsString('data-reduced-motion="false"', $defaultHtml);
-        self::assertStringNotContainsString('id="milpa-theme-morph"', $defaultHtml);
+        self::assertStringNotContainsString('/theme.css', $defaultHtml);
         self::assertStringContainsString('role="progressbar"', $defaultHtml);
         self::assertStringContainsString('role="tablist"', $defaultHtml);
 
@@ -323,21 +325,24 @@ final class DynamicUiV2Test extends TestCase
         self::assertStringContainsString('data-contrast="high"', $morphedHtml);
         self::assertStringContainsString('data-nav-style="rail"', $morphedHtml);
         self::assertStringContainsString('data-reduced-motion="true"', $morphedHtml);
-        self::assertStringContainsString('<style id="milpa-theme-morph">@layer milpa.tokens {', $morphedHtml);
-        self::assertStringContainsString('--dur-base: 0ms;', $morphedHtml);
-        self::assertStringContainsString('--stagger-base: 0ms;', $morphedHtml);
+        $css = ThemeStore::forRoot($root)->current()->toCss();
+        self::assertStringContainsString('@layer milpa.tokens {', $css);
+        self::assertStringContainsString('--dur-base: 0ms;', $css);
+        self::assertStringContainsString('--stagger-base: 0ms;', $css);
+        self::assertStringContainsString('/live/assets/theme.css?v=' . WebAssets::mark($css) . '"', $morphedHtml, 'a theme that changes is another file to the browser');
+        self::assertSame($css, (string) (new LiveAssetsController(ThemeStore::forRoot($root)))->theme(new ServerRequest('GET', '/live/assets/theme.css'))->getBody());
 
         // Raw CSS injection via unknown key is refused.
         $refused = $this->call($session, 'ui:theme:set', ['rawCss' => 'body{background:red}']);
         self::assertFalse($refused['ok']);
         self::assertSame('invalid_theme', $refused['error']);
 
-        // Reset restores default dark mode and removes style tag.
+        // Reset restores default dark mode and removes the theme's file from the page.
         $reset = $this->call($session, 'ui:theme:reset', []);
         self::assertTrue($reset['ok']);
         self::assertFalse(is_file($root . '/' . ThemeStore::PATH));
         self::assertStringContainsString('data-theme="dark"', $this->html($session, 'showcase'));
-        self::assertStringNotContainsString('id="milpa-theme-morph"', $this->html($session, 'showcase'));
+        self::assertStringNotContainsString('/theme.css', $this->html($session, 'showcase'));
 
         // Trial promotion of config/theme.json enforces milpa:ui:theme scope.
         $trial = TrialWorkspace::materialize($root, 'theme', \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');

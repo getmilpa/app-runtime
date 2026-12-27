@@ -65,7 +65,7 @@ final class BoardPlugin implements PluginInterface, RouteProviderInterface
         }
 
         $board = $this->container->has(Config::class) ? $this->container->get(Config::class)->get('board') : null;
-        $assetBase = \is_array($board) && \is_string($board['assetBase'] ?? null) ? $board['assetBase'] : \Milpa\AppRuntime\Web\BoardPage::DESIGN_BASE;
+        $assetBase = \is_array($board) && \is_string($board['assetBase'] ?? null) ? $board['assetBase'] : null;
         $this->container->registerService(BoardPageController::class, new BoardPageController(RealtimeStreamFactory::publicUrlFromConfig($realtime), $assetBase));
         $this->container->registerService(BoardDataController::class, new BoardDataController($this->container));
     }
@@ -92,7 +92,7 @@ final class BoardPlugin implements PluginInterface, RouteProviderInterface
     }
 
     /**
-     * The board's surface: the page and its data, each bound to a controller.
+     * The board's surface: the page, its data and the files the page names, each bound to a controller.
      *
      * @return list<Route>
      */
@@ -101,6 +101,9 @@ final class BoardPlugin implements PluginInterface, RouteProviderInterface
         return [
             new Route(path: '/board', methods: HttpMethod::GET, name: 'board', handler: new HandlerReference(BoardPageController::class, 'show')),
             new Route(path: '/board/data', methods: HttpMethod::GET, name: 'board.data', handler: new HandlerReference(BoardDataController::class, 'data')),
+            new Route(path: BoardPage::ASSETS . '/{file}', methods: HttpMethod::GET, name: 'board.asset', handler: new HandlerReference(BoardPageController::class, 'asset')),
+            // The faces keep the segment `milpa-fonts.css` names them under.
+            new Route(path: BoardPage::ASSETS . '/fonts/{file}', methods: HttpMethod::GET, name: 'board.face', handler: new HandlerReference(BoardPageController::class, 'asset')),
         ];
     }
 }

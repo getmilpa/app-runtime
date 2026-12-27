@@ -8,6 +8,8 @@ namespace Milpa\AppRuntime\Web;
 use Milpa\Live\Contracts\Transport\StateTransferCodecInterface;
 use Milpa\Live\Runtime\InMemoryComponentRegistry;
 use Milpa\Live\Rendering\ComponentRendererRegistry;
+use Milpa\Live\Transport\XhtmlStateTransferCodec;
+use Milpa\Live\ValueObjects\ComponentContract;
 
 /** Explicit factories for isolated preview definitions AND renderers; never fall back to live collaborators. */
 final class ScreenPreviewRegistry
@@ -28,6 +30,27 @@ final class ScreenPreviewRegistry
     {
         return array_keys($this->factories);
     }
+
+    /**
+     * The contracts the factories register that could own a file whose name starts with `$word`: what a preview's
+     * stylesheet and script are served from. Only those factories run; nothing is mounted and nothing is signed.
+     *
+     * @return iterable<ComponentContract>
+     */
+    public function contracts(string $word): iterable
+    {
+        foreach ($this->factories as $type => $factory) {
+            if (!ComponentFiles::couldBe($type, $word)) {
+                continue;
+            }
+            $env = new PreviewEnvironment('contract', new XhtmlStateTransferCodec(), new InMemoryComponentRegistry(), new ComponentRendererRegistry());
+            $factory($env);
+            if ($env->components->has($type)) {
+                yield $env->components->get($type)::contract();
+            }
+        }
+    }
+
     /**
      * Build a fresh isolated graph for one immutable revision.
      *
@@ -46,7 +69,7 @@ final class ScreenPreviewRegistry
             if (!$env->components->has($type) || $env->components->get($type)::contract()->name !== $type || $env->renderers->resolveFor($type, \Milpa\Live\ValueObjects\RenderTarget::HTML) === null) {
                 throw new \DomainException('preview_not_configured');
             }
-            foreach (ScreenTree::children($type, $props) as $child) {
+            foreach ([...ScreenTree::children($type, $props), ...RepeatExpander::parts($type, $props)] as $child) {
                 $visit($child['type'], $child['props'] ?? []);
             }
         };

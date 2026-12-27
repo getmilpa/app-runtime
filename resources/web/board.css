@@ -1,0 +1,29 @@
+/* Apache-2.0 · (c) Rodrigo Vicente - TeamX Agency */
+/* Structure only. Colors, borders and type come from the design tokens; every var() carries a
+   fallback so the board stays readable when the CDN is out of reach — degraded, not broken. */
+body { font-family: var(--font-body, system-ui, sans-serif); margin: 1.5rem; color: var(--text, #1a1a1a); background: var(--bg, #fafafa); }
+header { display: flex; align-items: baseline; gap: 1rem; margin-bottom: 1rem; }
+h1 { font-family: var(--font-heading, inherit); font-size: 1.1rem; margin: 0; }
+.milpa-board-status { font-size: .85rem; color: var(--text-muted, #666); }
+.milpa-board-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: var(--space-4, 1rem); }
+.milpa-column { padding: var(--space-4, 1rem); }
+.milpa-column-title { display: flex; align-items: baseline; justify-content: space-between; font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; color: var(--text-secondary, #555); margin: 0 0 var(--space-3, .75rem); padding-bottom: var(--space-2, .5rem); border-bottom: 1px solid var(--border-subtle, #e8e8e8); }
+.milpa-column-count { color: var(--text-muted, #999); font-weight: normal; }
+.milpa-column-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2, .5rem); }
+.milpa-card { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .5rem; border: 1px solid var(--border-strong, #c9c9c9); border-radius: var(--radius-md, .375rem); padding: .625rem .75rem; font-size: .9rem; background: var(--surface-raised, #fff); }
+.milpa-card-text { flex: 1 1 auto; min-width: 0; }
+/* A card that appeared already done never crossed the board — it is set apart, not celebrated. */
+.milpa-card[data-crossed="false"] { border-style: dashed; color: var(--text-secondary, #555); }
+.milpa-card-unexplained { margin-left: auto; }
+.milpa-board-waiting { margin-bottom: var(--space-4, 1rem); }
+.milpa-board-waiting-hint { display: block; font-size: .8rem; color: var(--text-muted, #666); margin-top: .25rem; }
+/* flex-direction goes explicit: the design's .mui-card is itself a column flexbox, and without
+   the row here the token and the two buttons stack centered under each other (seen in a real
+   browser at 1440px, 2026-08-06). */
+.milpa-answer { margin-top: var(--space-4, 1rem); padding: var(--space-4, 1rem); display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-3, .75rem); }
+/* display:flex beats the user-agent's [hidden] rule, so hidden must win explicitly — found in a
+   real browser: the bar showed up with no question open, wearing hidden="true" (2026-08-06). */
+.milpa-answer[hidden] { display: none; }
+.milpa-answer-why { flex: 1 1 100%; margin: 0; font-size: .85rem; color: var(--text-secondary, #555); }
+.milpa-answer-token { font-family: var(--font-mono, monospace); }
+.milpa-answer-status { flex: 1 1 100%; margin: 0; font-size: .85rem; color: var(--text-muted, #666); min-height: 1.2em; }
