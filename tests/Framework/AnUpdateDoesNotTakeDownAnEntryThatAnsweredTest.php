@@ -14,8 +14,10 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Framework;
 
+use Milpa\AppRuntime\Framework\FrameworkApply;
 use Milpa\AppRuntime\Framework\HttpTemplates;
 use Milpa\AppRuntime\Support\BootProbe;
+use Milpa\AppRuntime\Support\HouseBootWitness;
 use Milpa\AppRuntime\Tests\Fixtures\TinyHouse;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -37,6 +39,10 @@ $request = (new ServerRequestCreator($psr17, $psr17, $psr17, $psr17))->fromGloba
 // It was (new ServerRequestCreator($psr17, $psr17, $psr17, $psr17))->fromGlobals() before.
 $psr17 = new Psr17Factory();
 $request = IncomingRequestFactory::creator($psr17)->fromGlobals();';
+
+    /** The part of that template that asks the runtime, from AppKernel 0.248 on. */
+    private const string ON_THE_KERNEL = '<?php use App\Http\IncomingRequestFactory; use Milpa\AppRuntime\Support\AppKernel; use Nyholm\Psr7\Factory\Psr17Factory;
+$config = AppKernel::config($root); $kernel = AppKernel::boot($root); $request = IncomingRequestFactory::creator(new Psr17Factory())->fromGlobals();';
 
     private const string FACTORY_060 = '<?php namespace App\Http; use Nyholm\Psr7Server\ServerRequestCreator; final class IncomingRequestFactory {}';
 
@@ -103,7 +109,7 @@ $request = IncomingRequestFactory::creator($psr17)->fromGlobals();';
         $why = (string) (new BootProbe())->whyNot($stage);
 
         self::assertStringContainsString('with milpa/http v0.8.1 every route of public/index.php would answer 404', $why);
-        self::assertStringEndsWith('`php bin/coa update milpa/app-runtime`, `php bin/coa framework:apply --version=0.60.0 --sign`, `php bin/coa update`. If you edited that file: `php bin/coa doctor`', $why, 'the runtimes already published cut a reason at 300 characters: this one arrives whole');
+        self::assertStringEndsWith('`php bin/coa update \'milpa/*\' \'milpa/http:<0.7\'`, `php bin/coa framework:apply --version=0.60.0 --sign`, `php bin/coa update`. If you edited that file: `php bin/coa doctor`', $why, 'the runtimes already published cut a reason at 300 characters: this one arrives whole');
         self::assertNull((new BootProbe())->whyNot($this->root), 'the house itself is never refused: it is what answers');
     }
 
@@ -146,6 +152,99 @@ $request = IncomingRequestFactory::creator($psr17)->fromGlobals();';
 
         self::http($candidate, 'v0.8.1', true);
         self::assertNull((new BootProbe())->whyNot($candidate), 'control: with the package that ships the class it boots');
+    }
+
+    /** The kernel of the runtime installed in a tree, with these methods. */
+    private static function kernel(string $root, string ...$methods): void
+    {
+        self::put($root, 'vendor/milpa/app-runtime/src/Support/AppKernel.php', '<?php namespace Milpa\AppRuntime\Support; final class AppKernel { // function config() came in 0.248
+' . implode("\n", array_map(static fn (string $method): string => "public static function {$method}(string \$root): array { return []; }", $methods)) . ' }');
+    }
+
+    /** What the release would write is booted in a copy, and the boot of a console never runs public/index.php. */
+    private function applying(string $entry): string
+    {
+        $tree = $this->root . '/var/release';
+        self::put($tree, 'public/index.php', $entry);
+        self::put($tree, 'src/Http/IncomingRequestFactory.php', self::FACTORY_060);
+        $before = file_get_contents($this->root . '/public/index.php');
+        $taken = FrameworkApply::takeIfItBoots($tree, $this->root, ['public/index.php', 'src/Http/IncomingRequestFactory.php'], new HouseBootWitness($this->root));
+        if ($taken['refused'] !== null) {
+            self::assertSame([], $taken['applied']);
+            self::assertSame($before, file_get_contents($this->root . '/public/index.php'));
+            self::assertFileDoesNotExist($this->root . '/src/Http/IncomingRequestFactory.php');
+        }
+
+        return (string) $taken['refused'];
+    }
+
+    /** Measured on 0.58.1: `framework:apply --version=0.60.0` said the house boots, and `GET /` went from 200 to 503. */
+    public function testATemplateThatCallsAKernelNewerThanTheInstalledOneWritesNothing(): void
+    {
+        self::put($this->root, 'public/index.php', self::BEFORE);
+        self::http($this->root, 'v0.5.0');
+        self::kernel($this->root, 'boot', 'configure');
+
+        $why = $this->applying(self::ON_THE_KERNEL);
+
+        self::assertStringContainsString('public/index.php calls AppKernel::config(), which the installed milpa/app-runtime does not have', $why);
+        self::assertStringContainsString("First `php bin/coa update 'milpa/*' 'milpa/http:<0.7'`", $why);
+    }
+
+    public function testTheSameTemplateIsTakenOnceTheKernelHasTheMethod(): void
+    {
+        self::put($this->root, 'public/index.php', self::BEFORE);
+        self::http($this->root, 'v0.5.0');
+        self::kernel($this->root, 'boot', 'config');
+
+        self::assertSame('', $this->applying(self::ON_THE_KERNEL));
+        self::assertSame(self::ON_THE_KERNEL, file_get_contents($this->root . '/public/index.php'));
+    }
+
+    /** Holding milpa/http back is for a house that has the old one: on a newer one it would be a downgrade. */
+    public function testAHouseWithACurrentHttpIsSentToAPlainUpdate(): void
+    {
+        self::put($this->root, 'public/index.php', self::AFTER);
+        self::http($this->root, 'v0.8.1', true);
+        self::kernel($this->root, 'boot', 'config');
+
+        $why = $this->applying(self::ON_THE_KERNEL . ' AppKernel::tomorrow($root);');
+
+        self::assertStringContainsString('calls AppKernel::tomorrow()', $why);
+        self::assertStringContainsString('First `php bin/coa update`', $why);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function callsNobodyCanCallMissing(): iterable
+    {
+        yield 'an entry that asks first' => [self::ON_THE_KERNEL . ' if (method_exists(AppKernel::class, "config")) {}'];
+        yield 'an entry that asks with is_callable' => [self::ON_THE_KERNEL . ' if (\is_callable([AppKernel::class, "config"])) {}'];
+        yield 'a kernel of the house' => ['<?php use App\AppKernel; $config = AppKernel::config($root);'];
+        yield 'a comment' => ['<?php use Milpa\AppRuntime\Support\AppKernel; // AppKernel::config($root)
+AppKernel::boot($root);'];
+        yield 'another case of the same name' => ['<?php use Milpa\AppRuntime\Support\AppKernel; AppKernel::BOOT($root);'];
+        yield 'a constant' => ['<?php use Milpa\AppRuntime\Support\AppKernel; $v = AppKernel::VERSION;'];
+    }
+
+    #[DataProvider('callsNobodyCanCallMissing')]
+    public function testACallThatMayWellAnswerIsNeverRefused(string $entry): void
+    {
+        self::put($this->root, 'public/index.php', self::BEFORE);
+        self::http($this->root, 'v0.5.0');
+        self::kernel($this->root, 'boot');
+
+        self::assertSame('', $this->applying($entry));
+    }
+
+    /** With no kernel to read there is nothing to say, and a house already broken has to be able to get out of it. */
+    public function testAKernelNobodyCanReadAndAHouseAlreadyBrokenAreNotRefused(): void
+    {
+        self::put($this->root, 'public/index.php', self::BEFORE);
+        self::http($this->root, 'v0.5.0');
+        self::assertSame('', $this->applying(self::ON_THE_KERNEL));
+
+        self::kernel($this->root, 'boot');
+        self::assertSame('', $this->applying(self::ON_THE_KERNEL . ' // again'));
     }
 
     /** @return iterable<string, array{string}> */
