@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.256.2](https://github.com/getmilpa/app-runtime/compare/v0.256.1...v0.256.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **recipe:** report the plan digest of a trial ([b861d6b](https://github.com/getmilpa/app-runtime/commit/b861d6b3b28b11b260f28c2377f90cdf10cd6706))
+* **recipe:** report the real plan_digest from recipe:try ([f32d614](https://github.com/getmilpa/app-runtime/commit/f32d61465b99f462aae124f568d7590e27d9f980))
+
 ## [0.256.1](https://github.com/getmilpa/app-runtime/compare/v0.256.0...v0.256.1) (2026-12-27)
 
 
