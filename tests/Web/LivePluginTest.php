@@ -88,7 +88,7 @@ final class LivePluginTest extends TestCase
         self::assertSame([
             '/live/review', '/live/preview', '/live', '/live/page', '/milpa-live.js', '/milpa-live-remote.js', '/vendor/alpine.min.js',
             ...array_values(\Milpa\Live\Support\DesignTokens::urls('/live/assets')),
-            '/live/assets/milpa-components.css',
+            '/live/assets/milpa-components.css', '/live/assets/live-page.css', '/live/assets/theme.css', '/live/components/{file}',
         ], $paths);
         self::assertTrue($container->has(LiveEndpoint::class));
         self::assertTrue($container->has(LiveController::class));
@@ -125,7 +125,7 @@ final class LivePluginTest extends TestCase
         ));
         $html = $rendered->output;
         self::assertStringContainsString('data-milpa-state="t1"', $html);
-        self::assertStringContainsString('@click="sort(', $html, 'the server declared the action the runtime will take');
+        self::assertStringContainsString('data-milpa-column="v" @click="sortColumn"', $html, 'the server declared the action the runtime will take');
         preg_match('#<script type="application/milpa\+xhtml" data-milpa-state="t1">(.*?)</script>#s', $html, $m);
         $envelope = html_entity_decode($m[1] ?? '');
         self::assertNotSame('', $envelope);

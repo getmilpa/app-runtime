@@ -91,7 +91,7 @@ final class TheCeremonyLooksLikeTheHouseTest extends TestCase
         self::assertStringNotContainsString('system-ui', $source, 'the house has its own faces');
         self::assertStringContainsString(
             DesignTokens::MARK_GOLD,
-            (string) $this->page('enrollPage')->getBody(),
+            $this->withItsSheets((string) $this->page('enrollPage')->getBody()),
             'the gold must still reach the page — carried by the component, not written here',
         );
     }
@@ -178,11 +178,28 @@ final class TheCeremonyLooksLikeTheHouseTest extends TestCase
             $html = (string) $this->page($handler)->getBody();
 
             self::assertStringContainsString('data-milpa-component="brand-mark"', $html, $handler . ' renders the mark');
+            self::assertStringNotContainsString('<style', $html, $handler . ' links what the mark declares and writes none of it');
+            $html = $this->withItsSheets($html);
             self::assertSame(3, substr_count($html, '@keyframes milpa-mark-'), $handler . ' carries the mark\'s three states');
             self::assertStringContainsString('[data-milpa-component="brand-mark"][data-state="growing"]', $html, $handler . ' carries the scoped state rules');
             self::assertStringContainsString('@media (prefers-reduced-motion: reduce)', $html, $handler . ' still answers reduced motion, from the component');
             self::assertStringContainsString(DesignTokens::MARK_GOLD, $html, $handler . ' carries the brand gold');
         }
+    }
+
+    /** The page followed by every stylesheet it links, each asked of the route that serves it. */
+    private function withItsSheets(string $html): string
+    {
+        $controller = (new \ReflectionClass(PasskeyController::class))->newInstanceWithoutConstructor();
+        self::assertGreaterThan(0, preg_match_all('#<link rel="stylesheet" href="(' . GateCeremonyAssets::URL_PREFIX . '[^"]+)"#', $html, $links));
+        foreach ($links[1] as $href) {
+            $sheet = $controller->ceremonyAsset(new ServerRequest('GET', $href));
+            self::assertSame(200, $sheet->getStatusCode(), $href . ' is linked and does not serve');
+            self::assertSame('text/css; charset=utf-8', $sheet->getHeaderLine('Content-Type'), $href);
+            $html .= $sheet->getBody();
+        }
+
+        return $html;
     }
 
     /**

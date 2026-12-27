@@ -1,0 +1,7 @@
+/* Apache-2.0 · (c) Rodrigo Vicente - TeamX Agency */
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 4rem auto; padding: 0 1rem; color: #1a1a1a; }
+.op { background: #f3f4f6; border-radius: 8px; padding: 1rem; font-family: ui-monospace, monospace; word-break: break-all; }
+button { font: inherit; padding: .7rem 1.2rem; border: 0; border-radius: 8px; background: #111; color: #fff; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+.r { margin-top: 1rem; padding: .8rem 1rem; border-radius: 8px; }
+.ok { background: #dcfce7; } .no { background: #fee2e2; }

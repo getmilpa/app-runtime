@@ -317,6 +317,11 @@ final class ScreenDraftsTest extends TestCase
         $id = $draft['data']['selected'];
         self::assertEmpty($draft['errors']);
         self::assertStringContainsString('data-draft-preview', $draft['html']);
+        $button = static fn (string $html, string $action): string => preg_match('#<button[^>]*data-review-action="' . $action . '"[^>]*>#', $html, $found) === 1 ? $found[0] : '';
+        self::assertStringContainsString('data-milpa-payload="' . htmlspecialchars('{"revision":"' . $id . '"}') . '"', $button($draft['html'], 'promote'), 'the button names the revision it activates');
+        self::assertStringContainsString(':disabled="busy"', $button($draft['html'], 'promote'));
+        self::assertMatchesRegularExpression('/\sdisabled(?=[\s>])/', $button($draft['html'], 'rollback'), 'there is nothing to restore yet');
+        self::assertStringNotContainsString(':disabled', $button($draft['html'], 'rollback'), 'and an idle wire does not turn it on');
         self::assertStringContainsString($id, (string) $review->show($this->req('/ui/review?revision=' . $id))->getBody());
         self::assertSame(409, $review->show($this->req('/ui/review?revision=unknown'))->getStatusCode());
         self::assertSame('es', $call('read', ['locale' => 'es'])['data']['locale']);

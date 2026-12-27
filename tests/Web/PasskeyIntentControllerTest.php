@@ -17,6 +17,7 @@ namespace Milpa\AppRuntime\Tests\Web;
 use Milpa\AppRuntime\Agent\InMemoryIntentChallengeStore;
 use Milpa\AppRuntime\Agent\PasskeyIntentAdmission;
 use Milpa\AppRuntime\Web\Controllers\PasskeyIntentController;
+use Milpa\AppRuntime\Web\Live\GateCeremonyAssets;
 use Milpa\AppRuntime\Web\RegisteredCredentialIds;
 use Milpa\Auth\WebAuthn\FileChallengeStore;
 use Milpa\Auth\WebAuthn\FilePasskeyCredentialStore;
@@ -102,13 +103,15 @@ final class PasskeyIntentControllerTest extends TestCase
 
         self::assertSame(200, $res->getStatusCode());
         self::assertStringContainsString('text/html', $res->getHeaderLine('Content-Type'));
-        self::assertStringContainsString('navigator.credentials.get', (string) $res->getBody());
-        self::assertStringContainsString('/webauthn/intent/admit', (string) $res->getBody());
+        self::assertStringContainsString('src="' . GateCeremonyAssets::url(GateCeremonyAssets::INTENT_MODULE) . '"', (string) $res->getBody());
+        $script = (string) file_get_contents((string) GateCeremonyAssets::path(GateCeremonyAssets::INTENT_MODULE));
+        self::assertStringContainsString('navigator.credentials.get', $script);
+        self::assertStringContainsString('/webauthn/intent/admit', $script);
         // A non-discoverable key answers only a request that names it (greenhouse decisions/0206).
-        self::assertStringContainsString('allowCredentials: allow', (string) $res->getBody());
-        self::assertStringContainsString("userVerification: 'required'", (string) $res->getBody());
+        self::assertStringContainsString('allowCredentials: allow', $script);
+        self::assertStringContainsString("userVerification: 'required'", $script);
         // An extension that replaced the WebAuthn API is named before the ceremony waits on it (greenhouse evidence/0519).
-        self::assertStringContainsString('has replaced navigator.credentials.get', (string) $res->getBody());
+        self::assertStringContainsString('has replaced navigator.credentials.get', $script);
     }
 
     public function testOptionsNameEveryRegisteredCredential(): void

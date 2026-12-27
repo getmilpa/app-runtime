@@ -47,10 +47,11 @@ Check actions, errors, locales, keyboard, narrow layout and child resources. Obt
 the exact review link. Rendering, loading and activation are separate governed steps;
 authoring never grants human approval.
 
-Match the executable consumer's event attribute names exactly. The native pattern is
-`@click="act(...)"` (or `x-on:click`) for buttons and `@submit.prevent` for forms; do
-not add button modifiers unless the installed consumer or acceptance contract names
-them. Use the domain's concrete action names rather than inventing a generic toggle.
+Match the executable consumer's event attribute names exactly. Declare actions with
+`AlpineBinding::action('name', ['key' => $value])` for buttons and `on: 'submit.prevent'`
+for forms, whose fields join the payload. Never write an expression, a `<style>`, a
+`style=` or an inline script: a strict Content-Security-Policy runs none of them, and
+the control does nothing. Use the domain's concrete action names, not a generic toggle.
 When a failed trial returns `summary.complete=true`, act from that bounded summary
 first. Follow its `next` transition and do not page the complete recorded result unless
 the error excerpt is insufficient; never repeat an unchanged `finish` call.
@@ -79,7 +80,7 @@ use Milpa\Live\Contracts\Component\{ComponentDefinitionInterface, ComponentRegis
 use Milpa\Live\Contracts\Rendering\ComponentRendererInterface;
 use Milpa\Live\Contracts\Transport\StateTransferCodecInterface;
 use Milpa\Live\Rendering\ComponentRendererRegistry;
-use Milpa\Live\Support\Html;
+use Milpa\Live\Support\{AlpineBinding, Html};
 use Milpa\Live\ValueObjects\{ComponentContext, RenderRequest, RenderResult, RenderTarget};
 
 final readonly class ReadingSessionRenderer implements ComponentRendererInterface
@@ -102,19 +103,18 @@ final readonly class ReadingSessionRenderer implements ComponentRendererInterfac
                 'label' => $messages['goal'], 'required' => true]));
         $root = Html::attrs(['class' => 'reading-session', 'lang' => $data['locale'],
             'data-milpa-component' => $state->componentName, 'data-milpa-component-id' => $state->componentId,
-            'x-data' => 'milpaComponent(' . json_encode(['componentId' => $state->componentId], JSON_THROW_ON_ERROR) . ')',
-            ':aria-busy' => 'busy']);
+            ':aria-busy' => 'busy'] + AlpineBinding::scope('milpaComponent'));
         $nextLocale = $data['locale'] === 'en' ? 'es' : 'en';
-        $language = Html::attrs(['type' => 'button', '@click' => "act('locale', {locale: '$nextLocale'})", ':disabled' => 'busy']);
-        $form = Html::attrs(['@submit.prevent' => "act('goal', Object.fromEntries(new FormData(\$event.target)))"]);
+        $language = Html::attrs(['type' => 'button', ':disabled' => 'busy'] + AlpineBinding::action('locale', ['locale' => $nextLocale]));
+        $form = Html::attrs(AlpineBinding::action('goal', on: 'submit.prevent'));
+        $act = static fn (string $action): string => '<button ' . Html::attrs(['type' => 'button', ':disabled' => 'busy'] + AlpineBinding::action($action)) . '>' . $text[$action] . '</button>';
         $progress = Html::attrs(['value' => min($data['pages'], $data['goal']), 'max' => $data['goal'], 'aria-label' => $messages['progress']]);
         $html = '<main ' . $root . '><header><h1>' . $text['heading'] . '</h1><button ' . $language . '>'
             . $text['language_' . $nextLocale] . '</button></header><h2>'
             . ($data['title'] === '' ? $text['untitled'] : Html::escape($data['title'])) . '</h2>'
             . '<p class="reading-total" role="status" aria-live="polite">' . $data['pages'] . ' / ' . $data['goal'] . ' ' . $text['pages'] . '</p>'
             . '<progress ' . $progress . '></progress><p>' . $text[$data['pages'] === 0 ? 'empty' : ($data['pages'] >= $data['goal'] ? 'complete' : 'continue')] . '</p>'
-            . '<div class="reading-actions"><button type="button" @click="act(\'advance\', {})" :disabled="busy">' . $text['advance'] . '</button>'
-            . '<button type="button" @click="act(\'reset\', {})" :disabled="busy">' . $text['reset'] . '</button></div>'
+            . '<div class="reading-actions">' . $act('advance') . $act('reset') . '</div>'
             . '<form ' . $form . '>' . $child->output . '<button type="submit" :disabled="busy">' . $text['save'] . '</button></form>'
             . '<p role="alert">' . ($data['notice'] === '' ? '' : $text[$data['notice']]) . '</p><p role="alert" x-text="error"></p>'
             . '<p class="reading-note">' . $text['session_only'] . '</p></main>'

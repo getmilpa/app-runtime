@@ -80,9 +80,9 @@ $container->get(\Milpa\Live\Rendering\ComponentRendererRegistry::class)
 ```
 
 The registration name must match `TaskItem::contract()->name`. Its renderer supplies the component
-HTML and signed state envelope. With live-web 0.29+, `x-data="milpaComponent({componentId: 'task'})"`
-and `@click="act('toggle', {})"` use the existing signed transport and HTML reconciliation. No app
-transport module is required. A declared screen can use this type at its root or inside a supported
+HTML and signed state envelope. `AlpineBinding::scope('milpaComponent')` on the root and
+`AlpineBinding::action('toggle')` on a control use the existing signed transport and HTML
+reconciliation, and run under a strict Content-Security-Policy. No app transport module is required. A declared screen can use this type at its root or inside a supported
 container's `props.children`. Renderer `DeclaresClientAssets` and component presentation resources
 are collected from descendants. Merely advertising a class through `DeclaresComponents` does not
 construct it or register a renderer. An opaque registry must implement `ListsComponents` to offer
@@ -530,7 +530,9 @@ pushes a fact the page repaints the activity line and fetches the fold again, so
 catching up. A card born already done is set apart, never animated as if it had crossed; a card
 held by an open question sits in `blocked` saying why. Serve `agent:board` and `agent:answer` over
 HTTP (`config/http.php`), point the page at your Mercure hub, and with no hub it says so instead
-of pretending to be live.
+of pretending to be live. It wears the design system the house carries, from `/board/assets`; set
+`board.assetBase` to wear another copy. Under `default-src 'self'` a hub on another origin needs its
+own `connect-src` source.
 
 **Steering a session from any of them — `agent:goal`, `agent:mode`, `skill:invoke`**
 
@@ -1382,6 +1384,24 @@ $response = $handler->handle($request);
 ```
 
 ## Upgrading
+
+### After 0.255.0 — every page runs under a strict Content-Security-Policy
+
+No page of this package carries a `<style>`, a `style=`, an executable inline `<script>` or an Alpine expression, so
+`default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'` blocks nothing in it. It
+needs `milpa/live-web` 0.37. The policy lets Alpine run once the house serves its CSP build; see the migration guide of
+`milpa/live-web` for the renderers you wrote.
+
+- **`LivePlugin` answers three more routes under its own**: `/live/assets/live-page.css`, `/live/assets/theme.css` and
+  `/live/components/{file}`. A host that builds `LiveComponentPageController` by hand answers them with
+  `LiveAssetsController`, which takes the theme store and the `ComponentFiles` it serves from.
+- **The theme is a file**, `theme.css?v=<its content>`, and no longer a `<style id="milpa-theme-morph">`.
+- **The three runtime files are linked with `?v=<their content>`**, so an updated house never hands new markup to the
+  runtime a browser kept.
+- **`BoardPlugin` serves the board's look** from `/board/assets` and no longer from the public CDN. A house that wants
+  the CDN sets `board.assetBase` to `BoardPage::DESIGN_BASE` and allows that origin in `style-src`.
+- **A renderer you copied from the composition skill** still works with the standard build of Alpine and does nothing
+  with the CSP one: replace its `@click="act(...)"` with `AlpineBinding::action(...)`.
 
 ### After 0.254.2 — one compiler for every door of a screen, and what cannot work is said
 

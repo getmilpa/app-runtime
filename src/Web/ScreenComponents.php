@@ -18,6 +18,7 @@ use Milpa\Live\Contracts\Component\ComponentDefinitionInterface;
 use Milpa\Live\Contracts\Component\ComponentRegistryInterface;
 use Milpa\Live\Contracts\Component\ListsComponents;
 use Milpa\Live\Rendering\ComponentRendererRegistry;
+use Milpa\Live\ValueObjects\ComponentContract;
 use Milpa\Live\ValueObjects\RenderTarget;
 
 /**
@@ -72,6 +73,22 @@ final readonly class ScreenComponents implements ComponentRegistryInterface, Lis
         $registered = $this->components instanceof ListsComponents ? $this->components->names() : [];
 
         return array_values(array_unique([...$registered, ...array_filter($this->screens->names(), $this->has(...))]));
+    }
+
+    /**
+     * The contracts behind every name, the one called `$first` before the rest: an opaque registry answers for a name it
+     * cannot list.
+     *
+     * @return iterable<ComponentContract>
+     */
+    public function contracts(string $first): iterable
+    {
+        if ($this->has($first)) {
+            yield $this->get($first)::contract();
+        }
+        foreach ($this->names() as $name) {
+            yield $this->get($name)::contract();
+        }
     }
 
     /**

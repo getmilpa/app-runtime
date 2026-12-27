@@ -46,14 +46,16 @@ Use the installed signed-state codec and client action factory. Keep server doma
 server. The root identity, client configuration and envelope must refer to the same component.
 For the web client, read `vendor/milpa/live-web/resources/milpa-live-remote.js` through
 `source_read` or `source_page` and locate the `milpaComponent` factory. Its returned object
-exposes `act(action, payload)`, `busy` and `error`; internal transport functions are not methods
-available to an HTML event expression. Choose action names and payload fields from the owning
+exposes `dispatchAction`, `busy` and `error`; an attribute names one of them and never calls it,
+because a strict Content-Security-Policy evaluates nothing. `Milpa\Live\Support\AlpineBinding`
+writes those attributes: `scope('milpaComponent')` on the root, `action(...)` on a control. Choose action names and payload fields from the owning
 component's contract. For a form, obtain its current values when it is submitted, rather than
 embedding the values from the previous render. A row acting on its parent uses that parent's
 client scope and signed envelope; rendering a native field does not move ownership of the
 parent's actions into the field. Verify these details against the installed version before
 inventing helpers or a second transport.
-Encode JavaScript configuration as JSON, then HTML-escape the attribute once; trusted renderer and
+Pass configuration and payloads to `AlpineBinding`, which encodes them as JSON, and its result to
+`Html::attrs`, which escapes the attribute once; trusted renderer and
 codec output already have their own serialization contract. Escape user values and render messages
 from the locale catalogue. Show busy, empty and error states where the workflow needs them.
 

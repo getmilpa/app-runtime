@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Web;
 
 use Milpa\AppRuntime\Identity\EnrollmentStore;
 use Milpa\Auth\Contracts\SessionStore;
+use Milpa\AppRuntime\Web\Live\GateCeremonyAssets;
 use Milpa\Auth\Http\AuthenticateMiddleware;
 use Milpa\Auth\Http\StartSession;
 use Nyholm\Psr7\Response;
@@ -237,15 +238,7 @@ final class PasskeyGateMiddleware implements MiddlewareInterface
             . '<meta charset="utf-8">'
             . '<meta name="viewport" content="width=device-width, initial-scale=1">'
             . '<title>' . $title . '</title>'
-            . '<style>'
-            . 'body { font: 15px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 4rem auto; padding: 0 1rem; color: #1a1a1a; }'
-            . '.brand { font-weight: 600; letter-spacing: .02em; margin: 0 0 1.5rem; }'
-            . '.badge { display: inline-block; font: 600 12px/1 ui-monospace, monospace; padding: .3rem .5rem; border: 1px solid #b4472e; border-radius: 4px; color: #b4472e; }'
-            . 'h1 { font-size: 1.25rem; margin: .75rem 0 .5rem; }'
-            . 'code { background: #f3f4f6; border-radius: 4px; padding: .1rem .3rem; word-break: break-all; }'
-            . '.principal { color: #4b5563; }'
-            . 'a { color: #111; }'
-            . '</style>'
+            . '<link rel="stylesheet" href="' . GateCeremonyAssets::url(GateCeremonyAssets::REFUSED_STYLESHEET) . '">'
             . '<p class="brand">Milpa Admin</p>'
             . $body;
     }

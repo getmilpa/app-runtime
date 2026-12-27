@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Web\Controllers;
 
 use Milpa\AppRuntime\Web\BoardPage;
+use Milpa\AppRuntime\Web\WebAssets;
 use Nyholm\Psr7\Response;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -22,9 +23,18 @@ use Psr\Http\Message\ServerRequestInterface;
 /** Serves the board page for a session — the real {@see BoardPage}, rendered by the framework's router. */
 final class BoardPageController
 {
-    /** @param string|null $hubUrl the public real-time-stream URL the browser subscribes to, from config; null = a photograph */
-    public function __construct(private readonly ?string $hubUrl = null, private readonly string $assetBase = BoardPage::DESIGN_BASE)
+    /**
+     * @param string|null $hubUrl    the public real-time-stream URL the browser subscribes to, from config; null = a photograph
+     * @param string|null $assetBase where the app serves its own copy of the design system; null = the one the house carries
+     */
+    public function __construct(private readonly ?string $hubUrl = null, private readonly ?string $assetBase = null)
     {
+    }
+
+    /** One of the files the page wears or runs, by name: {@see WebAssets}. */
+    public function asset(ServerRequestInterface $request): ResponseInterface
+    {
+        return WebAssets::answer($request->getUri()->getPath());
     }
 
     /** Render the board for the session named in the query, live if a realtime stream is configured. */

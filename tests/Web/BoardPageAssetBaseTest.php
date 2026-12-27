@@ -18,17 +18,26 @@ use Milpa\AppRuntime\Web\BoardPage;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The board's look comes from @milpa/design. A fresh install points at the versioned CDN (zero-config), but an
- * app may bundle it and point `assetBase` at a local copy — the offline desktop host needs exactly that
- * (greenhouse evidence/0368). Default must stay the CDN (BC); the override must reach every stylesheet link.
+ * The board's look comes from @milpa/design. A fresh install wears the copy the house already carries, so the page
+ * reads nothing from another origin: a strict policy allows no other, and an offline host has no other (greenhouse
+ * decisions/0675, evidence/0368). An app may still name a copy of its own, and the override reaches every link.
  */
 final class BoardPageAssetBaseTest extends TestCase
 {
-    public function testDefaultPointsAtTheVersionedCdn(): void
+    public function testDefaultIsTheCopyTheHouseCarries(): void
     {
         $html = (new BoardPage())->render('s');
-        self::assertStringContainsString(BoardPage::DESIGN_BASE . '/dist/milpa-tokens.css', $html);
-        self::assertStringContainsString('unpkg.com/@milpa/design', $html);
+        foreach (['milpa-tokens.css', 'milpa-fonts.css', 'milpa-components.css'] as $sheet) {
+            self::assertStringContainsString('href="/board/assets/' . $sheet, $html);
+        }
+        self::assertStringNotContainsString('://', $html, 'nothing comes from another origin');
+    }
+
+    public function testAnAppMayStillNameTheCdnPinnedByVersion(): void
+    {
+        $html = (new BoardPage())->render('s', assetBase: BoardPage::DESIGN_BASE);
+        self::assertStringContainsString('https://unpkg.com/@milpa/design@0.9.0/dist/milpa-tokens.css', $html);
+        self::assertStringNotContainsString('href="/board/assets/milpa-tokens.css', $html, 'one look, not two');
     }
 
     public function testAssetBaseOverrideReachesEveryStylesheet(): void

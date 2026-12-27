@@ -136,6 +136,7 @@ final class ScreenRegistryTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
         $html = (string) $response->getBody();
         self::assertSame(1, substr_count($html, 'src="/custom-task.js"'));
+        self::assertSame(1, substr_count($html, 'src="/milpa-live.js'), 'a renderer that declares the runtime does not load it twice');
         self::assertSame(1, substr_count($html, 'href="/custom-task.css"'));
         self::assertSame(1, substr_count($html, 'href="/render-result.css"'));
         self::assertTrue((new \Milpa\AppRuntime\Web\RegisteredHtmlRenderer($renderers))->supportsTarget(RenderTarget::HTML));
@@ -179,7 +180,7 @@ final class AssetTaskRenderer implements ComponentRendererInterface, \Milpa\Live
     }
     public function clientAssets(): \Milpa\Live\ValueObjects\ClientAssets
     {
-        return new \Milpa\Live\ValueObjects\ClientAssets(['/custom-task.js'], ['/custom-task.css']);
+        return new \Milpa\Live\ValueObjects\ClientAssets([...array_values(\Milpa\Live\Support\ClientRuntime::defaultUrls()), '/custom-task.js'], ['/custom-task.css']);
     }
     public function render(ComponentDefinitionInterface $component, RenderRequest $request): RenderResult
     {

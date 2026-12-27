@@ -17,6 +17,7 @@ namespace Milpa\AppRuntime\Tests\Web;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\SurfaceBroadcaster;
 use Milpa\AppRuntime\Web\BoardPlugin;
+use Milpa\AppRuntime\Web\WebAssets;
 use Milpa\AppRuntime\Web\Controllers\BoardDataController;
 use Milpa\AppRuntime\Web\Controllers\BoardPageController;
 use Milpa\Container\DIContainer;
@@ -39,15 +40,29 @@ use PHPUnit\Framework\TestCase;
  */
 final class BoardPluginTest extends TestCase
 {
-    public function testItDeclaresTwoBoundRoutesForTheSurface(): void
+    public function testItDeclaresTheSurfaceAndItsFilesBound(): void
     {
         $routes = (new BoardPlugin(new DIContainer()))->routes();
 
-        self::assertCount(2, $routes);
         $paths = array_map(static fn (Route $r): string => $r->path, $routes);
-        self::assertSame(['/board', '/board/data'], $paths, 'the page and its data');
+        self::assertSame(['/board', '/board/data', '/board/assets/{file}', '/board/assets/fonts/{file}'], $paths, 'the page, its data and the files it names');
         foreach ($routes as $route) {
             self::assertNotNull($route->handler, 'every route is bound — the kernel scans no attributes');
+        }
+    }
+
+    /** The prefix answers the files it names and nothing else, whatever path is asked for. */
+    public function testItsFilesAreANamedListAndNeverAPath(): void
+    {
+        $controller = new BoardPageController();
+        foreach (['board.css' => 'text/css; charset=utf-8', 'board.js' => 'application/javascript; charset=utf-8', 'milpa-tokens.css' => 'text/css; charset=utf-8', 'fonts/space-mono-700-latin.woff2' => 'font/woff2'] as $file => $type) {
+            $served = $controller->asset(new ServerRequest('GET', '/board/assets/' . $file));
+            self::assertSame(200, $served->getStatusCode(), $file);
+            self::assertSame($type, $served->getHeaderLine('Content-Type'), $file);
+            self::assertNotSame('', (string) $served->getBody(), $file);
+        }
+        foreach (['nope.css', '../../composer.json', '..%2f..%2fcomposer.json', 'BoardPage.php', ''] as $file) {
+            self::assertSame(404, $controller->asset(new ServerRequest('GET', '/board/assets/' . $file))->getStatusCode(), $file);
         }
     }
 
@@ -122,9 +137,9 @@ final class BoardPluginTest extends TestCase
             self::assertSame($marked, str_contains($html, 'chat s1'), "{$case}: the session's screen, named");
         }
 
-        $page = (new \ReflectionClass(\Milpa\AppRuntime\Web\BoardPage::class))->getFileName();
-        self::assertIsString($page);
-        self::assertStringContainsString("board.querySelector('.milpa-board-waiting--promotion') !== null", (string) file_get_contents($page), 'the page reads the marker to keep the bar closed');
+        $script = WebAssets::path(WebAssets::BOARD);
+        self::assertIsString($script);
+        self::assertStringContainsString("board.querySelector('.milpa-board-waiting--promotion') !== null", (string) file_get_contents($script), 'the page reads the marker to keep the bar closed');
     }
 
     public function testTheDataControllerReturnsThePolicysRefusalUntouched(): void
