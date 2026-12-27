@@ -69,6 +69,7 @@ final readonly class ScreenCompiler
         }
 
         $definition = $compilation->written($type, $props, $data);
+        ScreenTree::refuseWhatNothingReads(['type' => $type, 'props' => $props], $compilation->takes(...));
         $ignored = $this->judged($definition, $compilation, array_keys($data));
         $definition['props']['name'] ??= $name;
 

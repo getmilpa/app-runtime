@@ -1402,6 +1402,11 @@ needs `milpa/live-web` 0.37. The policy lets Alpine run once the house serves it
   the CDN sets `board.assetBase` to `BoardPage::DESIGN_BASE` and allows that origin in `style-src`.
 - **A renderer you copied from the composition skill** still works with the standard build of Alpine and does nothing
   with the CSP one: replace its `@click="act(...)"` with `AlpineBinding::action(...)`.
+- **A part of a tree takes `type`, `props` and `visibleWhen`, and any other key is refused** by `screen:declare`,
+  `screen:draft` and `component:define`. A `visiblewhen`, or a `visibleWhen` among the props or beside a whole screen, was
+  read by nothing and the part was shown to everybody. The refusal names the key and its `path`. A screen that is already
+  declared goes on being shown as it was: look in `config/screens.json` and `config/components.json` for one of these, and
+  declare it again.
 
 ### After 0.254.2 — one compiler for every door of a screen, and what cannot work is said
 

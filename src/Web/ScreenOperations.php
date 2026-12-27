@@ -345,6 +345,7 @@ final class ScreenOperations implements CommandProvider
         // a key not said.
         $data = array_filter(array_intersect_key($input, array_flip(ScreenCompilation::DATA)), static fn (mixed $value): bool => $value !== null);
         try {
+            ScreenTree::refuseAWholeSeenBySome($input);
             $compiled = $this->compiler->compile(trim((string) ($input['name'] ?? '')), $type, $input['props'] ?? [], $data);
         } catch (InvalidScreenTree $error) {
             $types = $registry?->types() ?? $this->types;

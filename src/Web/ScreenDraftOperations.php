@@ -48,6 +48,9 @@ final readonly class ScreenDraftOperations implements CommandProvider
     private function call(string $verb, array $input): array
     {
         try {
+            if ($verb === 'draft') {
+                ScreenTree::refuseAWholeSeenBySome($input);
+            }
             $id = is_string($input['revision'] ?? null) ? $input['revision'] : '';
             $data = match($verb) {
                 'draft' => $this->drafts->draft(is_string($input['name'] ?? null) ? $input['name'] : '', is_string($input['type'] ?? null) ? $input['type'] : '', is_array($input['props'] ?? null) ? $input['props'] : []),

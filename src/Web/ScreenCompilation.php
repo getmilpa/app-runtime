@@ -171,6 +171,16 @@ final class ScreenCompilation
     }
 
     /**
+     * What a type is given by name: the props its contract declares, or the inputs of a word.
+     *
+     * @return array<string, mixed>
+     */
+    public function takes(string $type): array
+    {
+        return isset($this->words[$type]) && !\in_array($type, $this->components, true) ? $this->words[$type]['inputs'] : $this->declares($type);
+    }
+
+    /**
      * The tree a word stands for, with the data of the screen that uses it and the word it came from.
      *
      * @param int|null             $version the one it was kept with; null: somebody just wrote it, so what it is given is judged too
@@ -200,10 +210,20 @@ final class ScreenCompilation
             unset($data['source']);
         }
         $words = [$name => $word] + array_diff_key($this->words, array_flip($this->components));
+        $madeOf = ComponentWordGraph::madeOf($name, $words);
         try {
-            ComponentWordGraph::assertAcyclicAndBounded(ComponentWordGraph::madeOf($name, $words));
+            ComponentWordGraph::assertAcyclicAndBounded($madeOf);
         } catch (InvalidScreenTree $error) {
             throw new InvalidScreenTree($at . 'type', $error->getMessage());
+        }
+        // A word may have been taught before its parts were judged like this.
+        foreach ($version === null ? $madeOf : [] as $part => $taught) {
+            try {
+                ScreenTree::validate($taught['composition']['type'], $taught['composition']['props'] ?? [], [], 'composition.');
+                ScreenTree::refuseWhatNothingReads($taught['composition'], $this->takes(...), 'composition.');
+            } catch (InvalidScreenTree $error) {
+                throw new InvalidScreenTree($at . 'type', "define the word «{$part}» again: {$error->path}: {$error->getMessage()}");
+            }
         }
         $compiled = $this->language?->compileFromGraph($name, $given, $words, $this->scopes, $this->budget, $depth, $at . 'props')
             ?? throw new \LogicException('a word was compiled with no words');

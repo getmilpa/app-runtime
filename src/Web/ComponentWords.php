@@ -107,7 +107,9 @@ final class ComponentWords
         try {
             $all = $this->all();
             try {
+                ScreenTree::refuseAWholeSeenBySome($input);
                 $word = self::validate($input, $primitives, $schemas, $all);
+                ScreenTree::refuseWhatNothingReads($word['composition'], static fn (string $type): array => $schemas[$type] ?? $all[$type]['inputs'] ?? [], 'composition.');
                 $candidateAll = $all;
                 $candidateAll[$word['name']] = $word + ['version' => (int) ($all[$word['name']]['version'] ?? 0) + 1];
                 $metrics = ComponentWordGraph::assertAcyclicAndBounded($candidateAll);
