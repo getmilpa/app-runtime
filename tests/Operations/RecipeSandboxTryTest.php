@@ -91,6 +91,25 @@ final class RecipeSandboxTryTest extends TestCase
         self::assertFalse($traversal['ok'] ?? true);
     }
 
+    /** Whoever read a trial promotes that plan and no other, so its four mentions are one digest. */
+    public function testTheTrialNamesThePlanThatItsPromotionSigns(): void
+    {
+        $container = new DIContainer();
+        $container->registerService(Kernel::class, Kernel::boot(['root' => $this->root, 'container' => $container, 'plugins' => []]));
+
+        $trial = $this->tryIn($container)(['recipe' => 'notes']);
+        $plan = $this->handler($container, 'recipe:plan')(['recipe' => 'notes']);
+        $preview = json_decode((string) file_get_contents($this->root . '/' . $trial['previewFile']), true, 512, \JSON_THROW_ON_ERROR);
+
+        self::assertMatchesRegularExpression('/\Asha256:[a-f0-9]{64}\z/', $plan['plan_digest'], 'control: the plan has one');
+        self::assertSame($plan['plan_digest'], $trial['planDigest']);
+        self::assertSame($plan['plan_digest'], $preview['planDigest']);
+        foreach ([$trial, $preview] as $said) {
+            self::assertSame(1, preg_match('/ --plan=(\S+) --sign\z/', $said['promoteCommand'], $signed));
+            self::assertSame($plan['plan_digest'], $signed[1]);
+        }
+    }
+
     /** The name is wrong whether or not an app booted, and that is what the caller can correct. */
     public function testANameThatIsAPathIsRefusedBeforeTheKernelIsAsked(): void
     {
@@ -120,11 +139,17 @@ final class RecipeSandboxTryTest extends TestCase
     /** @return \Closure(array<string, mixed>): array<string, mixed> */
     private function tryIn(DIContainer $container): \Closure
     {
+        return $this->handler($container, 'recipe:try');
+    }
+
+    /** @return \Closure(array<string, mixed>): array<string, mixed> */
+    private function handler(DIContainer $container, string $name): \Closure
+    {
         foreach ((new RecipeOperations($container))->operations() as $operation) {
-            if ($operation->name === 'recipe:try') {
+            if ($operation->name === $name) {
                 return ($operation->handler)(...);
             }
         }
-        self::fail('recipe:try is not declared');
+        self::fail($name . ' is not declared');
     }
 }
