@@ -33,6 +33,10 @@ use Milpa\AppRuntime\Support\CapabilityComposerManifest;
  *
  * The order of the way forward was measured, and no other order works: the template of 0.60.0 needs a newer runtime
  * than the house was born with (503 without it), and the one of 0.64 needs milpa/http 0.8 (a fatal without it).
+ *
+ * The first step names the whole family and holds one package back, because a list of names is right for one house and
+ * wrong for the next. On 0.58.1 `milpa/app-runtime` alone stops at 0.242.2. With milpa/tool-runtime and milpa/console it
+ * arrives, unless the house also has milpa/agent or milpa/admin, and on 0.55.3 those three move nothing.
  */
 final class HttpTemplates
 {
@@ -50,6 +54,13 @@ final class HttpTemplates
 
     /** The release whose entry works both before and after milpa/http 0.7. */
     private const string BRIDGE = '0.60.0';
+
+    /** The newest runtime this house can have with the milpa/http its entry still answers with. */
+    private const string RUNTIME_FIRST = "`php bin/coa update 'milpa/*' 'milpa/http:<0.7'`";
+
+    /** The class of the runtime the entries call, and its file in a house. */
+    private const string KERNEL = 'Milpa\AppRuntime\Support\AppKernel';
+    private const string KERNEL_FILE = 'vendor/milpa/app-runtime/src/Support/AppKernel.php';
 
     /**
      * What to know before the next update, one sentence per cause: the file, what is at stake and how it is taken back.
@@ -117,7 +128,7 @@ final class HttpTemplates
         }
     }
 
-    /** Why the entry of the tree at `$root` cannot answer with the milpa/http installed there, or null. */
+    /** Why the entry of the tree at `$root` cannot answer with the packages installed there, or null. */
     private static function mismatch(string $root): ?string
     {
         $http = self::http($root);
@@ -128,12 +139,40 @@ final class HttpTemplates
         foreach (self::ENTRIES as $entry) {
             $code = self::code($root . '/' . $entry);
             if (self::refusesTwoHosts($http) && self::isTheOldTemplate($code)) {
-                return "with milpa/http {$http} every route of {$entry} would answer 404. In this order: `php bin/coa update milpa/app-runtime`, "
+                return "with milpa/http {$http} every route of {$entry} would answer 404. In this order: " . self::RUNTIME_FIRST . ', '
                     . $apply . '. If you edited that file: `php bin/coa doctor`';
+            }
+            $missing = self::missingFromTheKernel($root, $code);
+            if ($missing !== null) {
+                return "{$entry} calls AppKernel::{$missing}(), which the installed milpa/app-runtime does not have: every route would fail. "
+                    . 'First ' . (self::refusesTwoHosts($http) ? '`php bin/coa update`' : self::RUNTIME_FIRST);
             }
             if (self::names($code, 'IncomingRequestFactory') && !self::shipsTheServerFactory($root)
                 && str_contains($code . self::code($root . '/' . self::FACTORY), self::SERVER_FACTORY . ' ')) {
                 return "{$entry} needs milpa/http 0.8, and this house has {$http}: every route would fail. In this order: " . $apply;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The first method of AppKernel an entry calls and the runtime installed in that tree does not have, or null.
+     *
+     * The boot of a console runs neither entry, so it says yes to one that dies on its first line. The file is read, and
+     * the class is not asked: the tree judged may hold another runtime than the one judging. An entry that asks before
+     * calling is not judged, nor is a runtime that cannot be read.
+     */
+    private static function missingFromTheKernel(string $root, string $code): ?string
+    {
+        $kernel = self::code($root . '/' . self::KERNEL_FILE);
+        if (trim($kernel) === '' || !str_contains($code, self::KERNEL . ' ') || self::names($code, 'method_exists') || self::names($code, 'is_callable')) {
+            return null;
+        }
+        preg_match_all('/[ \\\\]AppKernel :: (\w+) \(/', $code, $called);
+        foreach ($called[1] as $method) {
+            if (stripos($kernel, " function {$method} (") === false) {
+                return $method;
             }
         }
 

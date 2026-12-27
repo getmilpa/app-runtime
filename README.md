@@ -1287,13 +1287,21 @@ leaves two `Host` values on it, and `milpa/http` answers 404 to those from 0.7 o
 - **The way forward, in this order**, and `GET /` answers 200 after each step:
 
   ```bash
-  php bin/coa update milpa/app-runtime
+  php bin/coa update 'milpa/*' 'milpa/http:<0.7'
   php bin/coa framework:apply --version=0.60.0 --sign
   php bin/coa update
   php bin/coa framework:apply --sign
   ```
 
-  Without `--version`, the second step is refused while `milpa/http` is older than 0.8, which the newest entry needs.
+  The first step moves the whole family and holds `milpa/http` below 0.7, where the old entry still answers. Naming
+  packages one by one leaves the runtime behind when another one of the house holds it. Without `--version`, the second
+  step is refused while `milpa/http` is older than 0.8, which the newest entry needs.
+- **Take the second step only after the first one ended in 0 and `composer show milpa/app-runtime` says 0.248 or later.**
+  The entry of 0.60.0 calls `AppKernel::config()`, which came in 0.248. The runtime that judges that step is the one the
+  house already has: an older one says `house_boots: yes`, and the next process answers 503. From 0.253.1 on, an entry
+  that calls a method of `AppKernel` the installed runtime does not have is refused, and nothing is written.
+- **A house that requires `milpa/devtools` below 0.44.1 widens that first**, or Composer moves nothing:
+  `composer require --dev --no-update 'milpa/devtools:>=0.44.1 <1.0'`.
 - **`framework:apply` leaves a file the house changed as it is.** `coa doctor` and `coa update` say so before the update
   and give the line to write there. An entry with an adaptation of its own is never refused, only asked about.
 - **They also name `src/Plugins/OperationsHttpPlugin/OperationsHttpPlugin.php` when it is older than 0.64.0**: it builds
