@@ -41,48 +41,12 @@ final class PromotedEvidence
      */
     public static function read(array $rows, string $workspace, array $scope, array $screen): ?array
     {
-        $promotedAt = null;
-        $declaredAt = null;
-        foreach ($rows as $row) {
-            $result = self::result($row, 'sandbox_promote');
-            if ($result !== null && ($result['ok'] ?? null) === true
-                && ($result['evidence']['predicate'] ?? null) === 'promoted'
-                && ($result['evidence']['from']['workspace'] ?? null) === $workspace) {
-                $promotedAt = $row['seq'];
-            }
-            $declared = self::result($row, 'screen_declare');
-            if ($declared !== null && ($declared['ran_in_trial'] ?? null) === true
-                && ($declared['workspace'] ?? null) === $workspace
-                && ($declared['output']['screen'] ?? null) === $screen['name']) {
-                $declaredAt = $row['seq'];
-            }
-        }
+        [$promotedAt, $declaredAt] = self::findPromotion($rows, $workspace, $screen);
         if ($promotedAt === null) {
             return null;
         }
 
-        $test = ['state' => 'missing'];
-        $observed = ['state' => 'missing'];
-        foreach ($rows as $row) {
-            if ($row['seq'] <= $promotedAt) {
-                continue;
-            }
-            $ran = self::result($row, 'test');
-            $arguments = \is_array($row['payload']['arguments'] ?? null) ? $row['payload']['arguments'] : [];
-            if ($ran !== null && ! isset($ran['ran_in_trial'])
-                && trim((string) ($arguments['path'] ?? '')) === $scope['path']
-                && trim((string) ($arguments['filter'] ?? '')) === $scope['filter']) {
-                $passed = ($ran['ok'] ?? null) === true && (int) ($ran['failures'] ?? 1) === 0 && (int) ($ran['errors'] ?? 1) === 0;
-                $test = ['state' => $passed ? 'current' : 'failed', 'environment' => 'house', 'toolCallSeq' => $row['seq'],
-                    'tests' => $ran['tests'] ?? null, 'failures' => $ran['failures'] ?? null, 'errors' => $ran['errors'] ?? null];
-            }
-            $seen = self::result($row, 'screen_observe');
-            if ($seen !== null && ($seen['screen'] ?? null) === $screen['name']) {
-                $observed = ($seen['ok'] ?? null) === true && ($seen['evidence']['environment']['kind'] ?? null) === 'house'
-                    ? ['state' => 'current', 'environment' => 'house', 'toolCallSeq' => $row['seq'], 'status' => $seen['status'] ?? null]
-                    : ['state' => 'not_served', 'environment' => 'house', 'toolCallSeq' => $row['seq'], 'status' => $seen['status'] ?? null];
-            }
-        }
+        [$test, $observed] = self::readPostPromotion($rows, $promotedAt, $scope, $screen);
 
         $missing = [];
         if ($test['state'] === 'missing') {
@@ -104,6 +68,95 @@ final class PromotedEvidence
             'screen' => $observed,
             ...($missing === [] ? [] : ['missing' => $missing]),
         ];
+    }
+
+    /**
+     * @param list<array{seq: int, type: string, payload: array<string, mixed>}> $rows
+     * @param array<string, mixed>                                               $screen
+     *
+     * @return array{?int, ?int}
+     */
+    private static function findPromotion(array $rows, string $workspace, array $screen): array
+    {
+        $promotedAt = null;
+        $declaredAt = null;
+        foreach ($rows as $row) {
+            $result = self::result($row, 'sandbox_promote');
+            if ($result !== null && ($result['ok'] ?? null) === true
+                && ($result['evidence']['predicate'] ?? null) === 'promoted'
+                && ($result['evidence']['from']['workspace'] ?? null) === $workspace) {
+                $promotedAt = $row['seq'];
+            }
+            $declared = self::result($row, 'screen_declare');
+            if ($declared !== null && ($declared['ran_in_trial'] ?? null) === true
+                && ($declared['workspace'] ?? null) === $workspace
+                && ($declared['output']['screen'] ?? null) === $screen['name']) {
+                $declaredAt = $row['seq'];
+            }
+        }
+
+        return [$promotedAt, $declaredAt];
+    }
+
+    /**
+     * @param list<array{seq: int, type: string, payload: array<string, mixed>}> $rows
+     * @param array{path: string, filter: string}                                $scope
+     * @param array<string, mixed>                                               $screen
+     *
+     * @return array{array<string, mixed>, array<string, mixed>}
+     */
+    private static function readPostPromotion(array $rows, int $promotedAt, array $scope, array $screen): array
+    {
+        $test = ['state' => 'missing'];
+        $observed = ['state' => 'missing'];
+        foreach ($rows as $row) {
+            if ($row['seq'] <= $promotedAt) {
+                continue;
+            }
+            $test = self::readHouseTest($row, $scope) ?? $test;
+            $observed = self::readHouseObservation($row, $screen) ?? $observed;
+        }
+
+        return [$test, $observed];
+    }
+
+    /**
+     * @param array{seq: int, type: string, payload: array<string, mixed>} $row
+     * @param array{path: string, filter: string}                          $scope
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function readHouseTest(array $row, array $scope): ?array
+    {
+        $ran = self::result($row, 'test');
+        $arguments = \is_array($row['payload']['arguments'] ?? null) ? $row['payload']['arguments'] : [];
+        if ($ran === null || isset($ran['ran_in_trial'])
+            || trim((string) ($arguments['path'] ?? '')) !== $scope['path']
+            || trim((string) ($arguments['filter'] ?? '')) !== $scope['filter']) {
+            return null;
+        }
+        $passed = ($ran['ok'] ?? null) === true && (int) ($ran['failures'] ?? 1) === 0 && (int) ($ran['errors'] ?? 1) === 0;
+
+        return ['state' => $passed ? 'current' : 'failed', 'environment' => 'house', 'toolCallSeq' => $row['seq'],
+            'tests' => $ran['tests'] ?? null, 'failures' => $ran['failures'] ?? null, 'errors' => $ran['errors'] ?? null];
+    }
+
+    /**
+     * @param array{seq: int, type: string, payload: array<string, mixed>} $row
+     * @param array<string, mixed>                                         $screen
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function readHouseObservation(array $row, array $screen): ?array
+    {
+        $seen = self::result($row, 'screen_observe');
+        if ($seen === null || ($seen['screen'] ?? null) !== $screen['name']) {
+            return null;
+        }
+
+        return ($seen['ok'] ?? null) === true && ($seen['evidence']['environment']['kind'] ?? null) === 'house'
+            ? ['state' => 'current', 'environment' => 'house', 'toolCallSeq' => $row['seq'], 'status' => $seen['status'] ?? null]
+            : ['state' => 'not_served', 'environment' => 'house', 'toolCallSeq' => $row['seq'], 'status' => $seen['status'] ?? null];
     }
 
     /**

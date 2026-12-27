@@ -136,6 +136,8 @@ use Milpa\EventStore\Event;
  * closure, the house runs it again ({@see CapabilityExercise::atTheEnd()}): it ran — the debt is paid and the verdict
  * is the one it was; it threw — that is said of this house; it could not be run — the house learned nothing, and
  * what it last knew still stands. Only what THREW is owed: what ran and was taken back owes nothing.
+ *
+ * @phpstan-type Observation array{subject: string, seq: int, content?: array<string, mixed>|string, surface?: array<string, mixed>, capability?: array{operations: int, exercised: string, calls?: int, answered?: int, refused?: int, behavior?: 'unjudged', why?: string}}
  */
 final class HouseObservedClosure
 {
@@ -184,33 +186,14 @@ final class HouseObservedClosure
         $threwLast = [];
         foreach ($stream as $event) {
             if ($event->type === CapabilityExercise::EVENT) {
-                $ran = $event->payload['subject'] ?? null;
-                if (\is_string($ran) && isset($whole[$ran]) && ($event->payload['observation'] ?? null) === $whole[$ran]) {
-                    $exercises[$ran] = $event->payload;
-                    // WHAT THE HOUSE KNOWS OF IT NOW. It threw: that is the last thing it knows. It ran: it knows
-                    // better. It could not be run: it learned nothing, and what it knew stands.
-                    if (($event->payload['exercised'] ?? null) === 'threw') {
-                        $threwLast[$ran] = ['seq' => $event->seq] + $event->payload;
-                    } elseif (($event->payload['exercised'] ?? null) === 'ran') {
-                        unset($threwLast[$ran]);
-                    }
-                }
+                self::applyExercise($event, $whole, $exercises, $threwLast);
                 continue;
             }
-            if ($event->type !== SessionEvent::ToolCalled->value) {
+            $decoded = self::decodeSuccessfulCall($event);
+            if ($decoded === null) {
                 continue;
             }
-            $payload = $event->payload;
-            $result = json_decode(\is_string($payload['result'] ?? null) ? $payload['result'] : '', true);
-            $readable = \is_array($result);
-            $result = $readable ? $result : [];
-            if (($payload['ok'] ?? true) !== true || ($result['ok'] ?? true) === false) {
-                continue;
-            }
-            $evidence = $result['evidence'] ?? (\is_array($result['output'] ?? null) ? ($result['output']['evidence'] ?? null) : null);
-            $evidence = \is_array($evidence) ? $evidence : [];
-            $environment = \is_array($evidence['environment'] ?? null) ? ($evidence['environment']['kind'] ?? null) : null;
-            $rehearsed = LandedCalls::keptInATrial($result);
+            [$payload, $result, $readable, $evidence, $environment, $rehearsed] = $decoded;
             $generated = null;
 
             if (isset($work[$event->seq])) {
@@ -224,20 +207,7 @@ final class HouseObservedClosure
                 $exercises = [];
                 $generated = $scaffolds->land($payload, $result, $evidence);
             }
-            if (($evidence['predicate'] ?? null) === 'served' && $environment === 'house'
-                && ($evidence['invalidates'] ?? false) !== true && \is_string($evidence['subject'] ?? null)) {
-                // A SCREEN SERVED AT ITS OWN PAGE IS NOT THE ROUTE THE GOAL WRITES (greenhouse decisions/0576 §8).
-                // Measured (evidence/1110): `screen:observe` of a screen named «blog» — a receipt of
-                // `/live/page?component=blog`, which the house does not judge — closed a goal that writes `GET /blog`.
-                // When the goal writes a route, a receipt that says where it was served counts only if it was there.
-                $at = \is_string($evidence['servedAt'] ?? null) ? explode('?', $evidence['servedAt'], 2)[0] : $evidence['subject'];
-                if ($counts($evidence['subject']) && ($written === [] || $counts($at))) {
-                    $observation = ['subject' => $evidence['subject'], 'seq' => $event->seq];
-                } else {
-                    $unnamed = ['subject' => $evidence['subject'], 'seq' => $event->seq]
-                        + ($at === $evidence['subject'] ? [] : ['at' => $evidence['servedAt']]);
-                }
-            }
+            self::observeDirectServed($evidence, $environment, $event->seq, $counts, $written, $observation, $unnamed);
             if ($rehearsed) {
                 $scaffolds->rehearse($payload, $result);
                 continue;
@@ -247,74 +217,235 @@ final class HouseObservedClosure
                 \is_array($result['observed'] ?? null) => null,
                 default => $unobservable,
             };
-            $served = null;
-            foreach (self::houseEntries($result['observed'] ?? null) as $entry) {
-                $subject = $entry['subject'];
-                $status = \is_int($entry['status'] ?? null) ? $entry['status'] : null;
-                $isServed = ($entry['predicate'] ?? null) === 'served' && $status === 200;
-                $prior = $routes[$subject] ?? null;
-                $routes[$subject] = ['seq' => $event->seq, 'status' => $status, 'served' => $isServed,
-                    'everServed' => $isServed || ($prior['everServed'] ?? false)];
-                if (!$isServed) {
-                    continue;
-                }
-                // Learn the bytes even when the route is unnamed. A copy on a named route is still a scaffold.
-                $whose = $scaffolds->body($subject, \is_string($entry['sha256'] ?? null) ? $entry['sha256'] : null, $prior === null ? $generated : null);
-                $receipt = ['subject' => $subject, 'seq' => $event->seq];
-                if (!$counts($subject)) {
-                    $unnamed = $receipt;
-                } elseif ($whose !== null) {
-                    $scaffolded = $receipt + ['whose' => $whose];
-                } else {
-                    // A mounted screen must list precisely the public rows it declares (0576).
-                    // A visual receipt without a reading stays explicitly unjudged (0579).
-                    $content = \is_array($entry['content'] ?? null) ? $entry['content'] : null;
-                    $surface = \is_array($entry['surface'] ?? null) ? $entry['surface'] : null;
-                    $unlisted[$subject] = $content === null ? null : self::doesNotList($content, $subject, $event->seq);
-                    $served ??= $receipt + match (true) {
-                        $content !== null => ['content' => $content],
-                        ($surface['kind'] ?? null) === 'visual' => ['content' => 'unjudged'],
-                        default => [],
-                    } + ($surface === null ? [] : ['surface' => $surface]);
-                }
-            }
-            // WHAT A BUILT CAPABILITY DECLARES (greenhouse decisions/0595). The last thing the house saw of each one
-            // decides; one the goal names counts when it is whole, and is said — and stops the closure — when it is not.
-            $declared = null;
-            foreach (self::houseEntries($result['capabilities'] ?? null) as $entry) {
-                if (($entry['predicate'] ?? null) !== 'declared') {
-                    continue;
-                }
-                // The current goal selects positive evidence. A landed declaration and its
-                // exercise history survive goal changes, even when only a route can close (0555).
-                $eligible = $written === [] && $counts($entry['subject']);
-                if (!$eligible) {
-                    $unnamed = ['subject' => $entry['subject'], 'seq' => $event->seq, 'declared' => true];
-                }
-                // Remember every whole declaration so a recorded exercise can be matched
-                // by subject and sequence after a goal change. A registry sweep on its own
-                // does not make a foreign plugin's incomplete declaration our work.
-                $why = $scaffolds->notWhole($entry, $event->seq);
-                if ($eligible || $scaffolds->touched($entry['subject']) || isset($threwLast[$entry['subject']])) {
-                    $unlisted['capability:' . $entry['subject']] = $why;
-                }
-                if ($why !== null) {
-                    unset($whole[$entry['subject']], $exercises[$entry['subject']]);
-                } else {
-                    $whole[$entry['subject']] = $event->seq;
-                    if (!$eligible) {
-                        continue;
-                    }
-                    $declared = ['subject' => $entry['subject'], 'seq' => $event->seq,
-                        'capability' => ['operations' => \count(\is_array($entry['operations'] ?? null) ? $entry['operations'] : []), 'exercised' => 'unjudged']];
-                }
-            }
+            $served = self::observeRoutes($result['observed'] ?? null, $event->seq, $counts, $scaffolds, $generated, $routes, $unnamed, $scaffolded, $unlisted);
+            $declared = self::observeCapabilities($result['capabilities'] ?? null, $event->seq, $counts, $written, $scaffolds, $threwLast, $whole, $exercises, $unlisted, $unnamed);
             $observation = $served ?? $declared ?? $observation;
         }
 
-        // WHAT THREW IS NOT WHOLE (greenhouse decisions/0605), whatever else answers — and it is said in every form the
-        // verdict takes, as a scaffold left standing is. It is handed over as data too: the leg of the session that
-        // wrote it is told ({@see WhatStandsHalfDone}).
+        $threw = self::collectThrownExercises($exercises, $unlisted);
+        $lastChange = $landed[array_key_last($landed)] ?? null;
+        $owed = self::collectOwed($threwLast, $exercises, $whole, $lastChange);
+        $observation = self::attachExerciseSummary($observation, $exercises);
+        [$failing, $stale] = self::routeProblems($routes);
+        $findings = array_values(array_filter($unlisted));
+        $reason = self::deriveReason($unobservable, $failing, $findings, $stale, $observation, $scaffolded, $unnamed, $written, $lastChange, $lastWork, $routes, $facts, $stream);
+
+        return ['derived' => $reason === null, 'reason' => $reason, 'observation' => $observation, 'lastChangeSeq' => $lastChange, 'landed' => $landed,
+            'unlisted' => $findings,
+            // The files where `make what=operation` landed a scaffold that no later change that landed has written,
+            // in the order they landed: what a leg is told stands half done ({@see WhatStandsHalfDone}).
+            'standing' => $scaffolds->standing(),
+            // Each operation the house ran and that threw, of what it ran on the house as it is now: nothing has
+            // landed since (decisions/0605).
+            'threw' => $threw,
+            // Each capability the house last saw throw and has not seen run since: the declaration to run, and why
+            // it holds the closure. `derived` does not know of it — it is applied to every form by the verdict.
+            'owed' => $owed];
+    }
+
+    /**
+     * @param array<string, int>                  $whole
+     * @param array<string, array<string, mixed>> $exercises
+     * @param array<string, array<string, mixed>> $threwLast
+     */
+    private static function applyExercise(Event $event, array $whole, array &$exercises, array &$threwLast): void
+    {
+        $ran = $event->payload['subject'] ?? null;
+        if (!\is_string($ran) || !isset($whole[$ran]) || ($event->payload['observation'] ?? null) !== $whole[$ran]) {
+            return;
+        }
+        $exercises[$ran] = $event->payload;
+        // WHAT THE HOUSE KNOWS OF IT NOW. It threw: that is the last thing it knows. It ran: it knows
+        // better. It could not be run: it learned nothing, and what it knew stands.
+        if (($event->payload['exercised'] ?? null) === 'threw') {
+            $threwLast[$ran] = ['seq' => $event->seq] + $event->payload;
+        } elseif (($event->payload['exercised'] ?? null) === 'ran') {
+            unset($threwLast[$ran]);
+        }
+    }
+
+    /**
+     * @return array{array<string, mixed>, array<mixed>, bool, array<mixed>, mixed, bool}|null
+     */
+    private static function decodeSuccessfulCall(Event $event): ?array
+    {
+        if ($event->type !== SessionEvent::ToolCalled->value) {
+            return null;
+        }
+        $payload = $event->payload;
+        $result = json_decode(\is_string($payload['result'] ?? null) ? $payload['result'] : '', true);
+        $readable = \is_array($result);
+        $result = $readable ? $result : [];
+        if (($payload['ok'] ?? true) !== true || ($result['ok'] ?? true) === false) {
+            return null;
+        }
+        $evidence = $result['evidence'] ?? (\is_array($result['output'] ?? null) ? ($result['output']['evidence'] ?? null) : null);
+        $evidence = \is_array($evidence) ? $evidence : [];
+        $environment = \is_array($evidence['environment'] ?? null) ? ($evidence['environment']['kind'] ?? null) : null;
+
+        return [$payload, $result, $readable, $evidence, $environment, LandedCalls::keptInATrial($result)];
+    }
+
+    /**
+     * @param array<mixed>                                                       $evidence
+     * @param \Closure(string): bool                                             $counts
+     * @param list<string>                                                       $written
+     * @param Observation|null                                                   $observation
+     * @param array{subject: string, seq: int, declared?: bool, at?: mixed}|null $unnamed
+     */
+    private static function observeDirectServed(
+        array $evidence,
+        mixed $environment,
+        int $seq,
+        \Closure $counts,
+        array $written,
+        ?array &$observation,
+        ?array &$unnamed,
+    ): void {
+        if (($evidence['predicate'] ?? null) !== 'served' || $environment !== 'house'
+            || ($evidence['invalidates'] ?? false) === true || !\is_string($evidence['subject'] ?? null)) {
+            return;
+        }
+        // A SCREEN SERVED AT ITS OWN PAGE IS NOT THE ROUTE THE GOAL WRITES (greenhouse decisions/0576 §8).
+        // Measured (evidence/1110): `screen:observe` of a screen named «blog» — a receipt of
+        // `/live/page?component=blog`, which the house does not judge — closed a goal that writes `GET /blog`.
+        // When the goal writes a route, a receipt that says where it was served counts only if it was there.
+        $at = \is_string($evidence['servedAt'] ?? null) ? explode('?', $evidence['servedAt'], 2)[0] : $evidence['subject'];
+        if ($counts($evidence['subject']) && ($written === [] || $counts($at))) {
+            $observation = ['subject' => $evidence['subject'], 'seq' => $seq];
+        } else {
+            $unnamed = ['subject' => $evidence['subject'], 'seq' => $seq]
+                + ($at === $evidence['subject'] ? [] : ['at' => $evidence['servedAt']]);
+        }
+    }
+
+    /**
+     * @param \Closure(string): bool                                                       $counts
+     * @param array{plugin: ?string}|null                                                  $generated
+     * @param array<string, array{seq: int, status: ?int, served: bool, everServed: bool}> $routes
+     * @param array{subject: string, seq: int, declared?: bool, at?: mixed}|null           $unnamed
+     * @param array{subject: string, seq: int, whose: string}|null                         $scaffolded
+     * @param array<string, ?string>                                                       $unlisted
+     *
+     * @return array{subject: string, seq: int, content?: array<string, mixed>|string, surface?: array<string, mixed>}|null
+     */
+    private static function observeRoutes(
+        mixed $observed,
+        int $seq,
+        \Closure $counts,
+        ObservedScaffolds $scaffolds,
+        ?array $generated,
+        array &$routes,
+        ?array &$unnamed,
+        ?array &$scaffolded,
+        array &$unlisted,
+    ): ?array {
+        $served = null;
+        foreach (self::houseEntries($observed) as $entry) {
+            $subject = $entry['subject'];
+            $status = \is_int($entry['status'] ?? null) ? $entry['status'] : null;
+            $isServed = ($entry['predicate'] ?? null) === 'served' && $status === 200;
+            $prior = $routes[$subject] ?? null;
+            $routes[$subject] = ['seq' => $seq, 'status' => $status, 'served' => $isServed,
+                'everServed' => $isServed || ($prior['everServed'] ?? false)];
+            if (!$isServed) {
+                continue;
+            }
+            // Learn the bytes even when the route is unnamed. A copy on a named route is still a scaffold.
+            $whose = $scaffolds->body($subject, \is_string($entry['sha256'] ?? null) ? $entry['sha256'] : null, $prior === null ? $generated : null);
+            $receipt = ['subject' => $subject, 'seq' => $seq];
+            if (!$counts($subject)) {
+                $unnamed = $receipt;
+            } elseif ($whose !== null) {
+                $scaffolded = $receipt + ['whose' => $whose];
+            } else {
+                // A mounted screen must list precisely the public rows it declares (0576).
+                // A visual receipt without a reading stays explicitly unjudged (0579).
+                $content = \is_array($entry['content'] ?? null) ? $entry['content'] : null;
+                $surface = \is_array($entry['surface'] ?? null) ? $entry['surface'] : null;
+                $unlisted[$subject] = $content === null ? null : self::doesNotList($content, $subject, $seq);
+                $served ??= $receipt + match (true) {
+                    $content !== null => ['content' => $content],
+                    ($surface['kind'] ?? null) === 'visual' => ['content' => 'unjudged'],
+                    default => [],
+                } + ($surface === null ? [] : ['surface' => $surface]);
+            }
+        }
+
+        return $served;
+    }
+
+    /**
+     * WHAT A BUILT CAPABILITY DECLARES (greenhouse decisions/0595). The last thing the house saw of each one
+     * decides; one the goal names counts when it is whole, and is said — and stops the closure — when it is not.
+     *
+     * @param \Closure(string): bool                                             $counts
+     * @param list<string>                                                       $written
+     * @param array<string, array<string, mixed>>                                $threwLast
+     * @param array<string, int>                                                 $whole
+     * @param array<string, array<string, mixed>>                                $exercises
+     * @param array<string, ?string>                                             $unlisted
+     * @param array{subject: string, seq: int, declared?: bool, at?: mixed}|null $unnamed
+     *
+     * @return array{subject: string, seq: int, capability: array{operations: int, exercised: string}}|null
+     */
+    private static function observeCapabilities(
+        mixed $capabilities,
+        int $seq,
+        \Closure $counts,
+        array $written,
+        ObservedScaffolds $scaffolds,
+        array $threwLast,
+        array &$whole,
+        array &$exercises,
+        array &$unlisted,
+        ?array &$unnamed,
+    ): ?array {
+        $declared = null;
+        foreach (self::houseEntries($capabilities) as $entry) {
+            if (($entry['predicate'] ?? null) !== 'declared') {
+                continue;
+            }
+            // The current goal selects positive evidence. A landed declaration and its
+            // exercise history survive goal changes, even when only a route can close (0555).
+            $eligible = $written === [] && $counts($entry['subject']);
+            if (!$eligible) {
+                $unnamed = ['subject' => $entry['subject'], 'seq' => $seq, 'declared' => true];
+            }
+            // Remember every whole declaration so a recorded exercise can be matched
+            // by subject and sequence after a goal change. A registry sweep on its own
+            // does not make a foreign plugin's incomplete declaration our work.
+            $why = $scaffolds->notWhole($entry, $seq);
+            if ($eligible || $scaffolds->touched($entry['subject']) || isset($threwLast[$entry['subject']])) {
+                $unlisted['capability:' . $entry['subject']] = $why;
+            }
+            if ($why !== null) {
+                unset($whole[$entry['subject']], $exercises[$entry['subject']]);
+            } else {
+                $whole[$entry['subject']] = $seq;
+                if (!$eligible) {
+                    continue;
+                }
+                $declared = ['subject' => $entry['subject'], 'seq' => $seq,
+                    'capability' => ['operations' => \count(\is_array($entry['operations'] ?? null) ? $entry['operations'] : []), 'exercised' => 'unjudged']];
+            }
+        }
+
+        return $declared;
+    }
+
+    /**
+     * WHAT THREW IS NOT WHOLE (greenhouse decisions/0605), whatever else answers — and it is said in every form the
+     * verdict takes, as a scaffold left standing is. It is handed over as data too: the leg of the session that
+     * wrote it is told ({@see WhatStandsHalfDone}).
+     *
+     * @param array<string, array<string, mixed>> $exercises
+     * @param array<string, ?string>              $unlisted
+     *
+     * @return list<array{capability: string, operation: string, class: string, line: string}>
+     */
+    private static function collectThrownExercises(array $exercises, array &$unlisted): array
+    {
         $threw = [];
         foreach ($exercises as $subject => $receipt) {
             if (($receipt['exercised'] ?? null) === 'threw') {
@@ -329,47 +460,111 @@ final class HouseObservedClosure
                 $unlisted['capability:' . $subject] = CapabilityExercise::whyAllMutatingRefused($receipt);
             }
         }
-        // WHAT THE HOUSE LAST SAW THROW AND HAS NOT SEEN RUN SINCE (decided 2026-10-09). Not said while a receipt says
-        // it threw on the house as it is — that is said above — nor while the capability is not whole, which is said
-        // too and leaves nothing to run. Otherwise it is owed: a change took the receipt back, or the house tried
-        // again after it and could not run it.
-        $lastChange = $landed[array_key_last($landed)] ?? null;
+
+        return $threw;
+    }
+
+    /**
+     * WHAT THE HOUSE LAST SAW THROW AND HAS NOT SEEN RUN SINCE (decided 2026-10-09).
+     *
+     * @param array<string, array<string, mixed>> $threwLast
+     * @param array<string, array<string, mixed>> $exercises
+     * @param array<string, int>                  $whole
+     *
+     * @return list<array{subject: string, seq: int, threwAt: int, changedAt: ?int, tried: bool, why: string}>
+     */
+    private static function collectOwed(array $threwLast, array $exercises, array $whole, ?int $lastChange): array
+    {
         $owed = [];
         foreach ($threwLast as $subject => $last) {
             $now = $exercises[$subject] ?? null;
-            if (! isset($whole[$subject]) || ($now['exercised'] ?? null) === 'threw') {
+            if (!isset($whole[$subject]) || ($now['exercised'] ?? null) === 'threw') {
                 continue;
             }
             $couldNot = $now === null ? null : (\is_string($now['why'] ?? null) && $now['why'] !== '' ? $now['why'] : 'it does not say why');
             $owed[] = ['subject' => (string) $subject, 'seq' => $whole[$subject], 'threwAt' => $last['seq'], 'changedAt' => $lastChange, 'tried' => $now !== null,
                 'why' => CapabilityExercise::whyOwed((string) $subject, $last, $lastChange, $couldNot)];
         }
-        // WHAT THE HOUSE FOUND WHEN IT RAN THE CAPABILITY IT CLOSES ON: it ran, with its counts — never «correct»; or the
-        // house tried and says what stopped it.
-        $ran = isset($observation['capability']) ? ($exercises[$observation['subject']] ?? null) : null;
-        if ($ran !== null) {
-            $count = static fn (string $key): int => \is_int($ran[$key] ?? null) ? $ran[$key] : 0;
-            $observation['capability'] = ['operations' => $observation['capability']['operations']] + match ($ran['exercised'] ?? null) {
-                'ran' => ['exercised' => 'ran', 'calls' => $count('calls'), 'answered' => $count('answered'), 'refused' => $count('refused'), 'behavior' => 'unjudged'],
-                'threw' => ['exercised' => 'threw'],
-                default => ['exercised' => 'unjudged'] + (\is_string($ran['why'] ?? null) ? ['why' => $ran['why']] : []),
-            };
-        }
 
-        // A route the house answered with a server error, or with nothing, is not served — and one it served
-        // before and no longer answers 200 went stale, whatever else was observed since.
+        return $owed;
+    }
+
+    /**
+     * WHAT THE HOUSE FOUND WHEN IT RAN THE CAPABILITY IT CLOSES ON: it ran, with its counts — never «correct»; or the
+     * house tried and says what stopped it.
+     *
+     * @param Observation|null                    $observation
+     * @param array<string, array<string, mixed>> $exercises
+     *
+     * @return Observation|null
+     */
+    private static function attachExerciseSummary(?array $observation, array $exercises): ?array
+    {
+        $ran = isset($observation['capability']) ? ($exercises[$observation['subject']] ?? null) : null;
+        if ($ran === null) {
+            return $observation;
+        }
+        $count = static fn (string $key): int => \is_int($ran[$key] ?? null) ? $ran[$key] : 0;
+        $observation['capability'] = ['operations' => $observation['capability']['operations']] + match ($ran['exercised'] ?? null) {
+            'ran' => ['exercised' => 'ran', 'calls' => $count('calls'), 'answered' => $count('answered'), 'refused' => $count('refused'), 'behavior' => 'unjudged'],
+            'threw' => ['exercised' => 'threw'],
+            default => ['exercised' => 'unjudged'] + (\is_string($ran['why'] ?? null) ? ['why' => $ran['why']] : []),
+        };
+
+        return $observation;
+    }
+
+    /**
+     * A route the house answered with a server error, or with nothing, is not served — and one it served
+     * before and no longer answers 200 went stale, whatever else was observed since.
+     *
+     * @param array<string, array{seq: int, status: ?int, served: bool, everServed: bool}> $routes
+     *
+     * @return array{list<string>, list<string>}
+     */
+    private static function routeProblems(array $routes): array
+    {
         $failing = [];
         $stale = [];
         foreach ($routes as $route => $answer) {
             if ($answer['status'] === null || $answer['status'] >= 500) {
                 $failing[] = "the house answered «{$route}» with " . ($answer['status'] === null ? 'nothing' : "HTTP {$answer['status']}") . " at seq {$answer['seq']}";
-            } elseif (! $answer['served'] && $answer['everServed']) {
+            } elseif (!$answer['served'] && $answer['everServed']) {
                 $stale[] = "the house observation of «{$route}» went stale: it answered HTTP {$answer['status']} at seq {$answer['seq']}";
             }
         }
 
-        $findings = array_values(array_filter($unlisted));
-        $reason = match (true) {
+        return [$failing, $stale];
+    }
+
+    /**
+     * @param array{seq: int, error: string}|null                                          $unobservable
+     * @param list<string>                                                                 $failing
+     * @param list<string>                                                                 $findings
+     * @param list<string>                                                                 $stale
+     * @param Observation|null                                                             $observation
+     * @param array{subject: string, seq: int, whose: string}|null                         $scaffolded
+     * @param array{subject: string, seq: int, declared?: bool, at?: mixed}|null           $unnamed
+     * @param list<string>                                                                 $written
+     * @param array<string, array{seq: int, status: ?int, served: bool, everServed: bool}> $routes
+     * @param list<Event>                                                                  $stream
+     */
+    private static function deriveReason(
+        ?array $unobservable,
+        array $failing,
+        array $findings,
+        array $stale,
+        ?array $observation,
+        ?array $scaffolded,
+        ?array $unnamed,
+        array $written,
+        ?int $lastChange,
+        ?int $lastWork,
+        array $routes,
+        SessionFacts $facts,
+        array $stream,
+    ): ?string {
+        return match (true) {
             $unobservable !== null => "the house could not be observed after the change at seq {$unobservable['seq']}: {$unobservable['error']}",
             $failing !== [] => implode('; ', $failing),
             $findings !== [] => implode('; ', $findings),
@@ -384,18 +579,6 @@ final class HouseObservedClosure
                 "the house observation of «{$observation['subject']}» went stale",
             default => self::newRequestAfter($stream, $observation['seq']),
         };
-
-        return ['derived' => $reason === null, 'reason' => $reason, 'observation' => $observation, 'lastChangeSeq' => $lastChange, 'landed' => $landed,
-            'unlisted' => $findings,
-            // The files where `make what=operation` landed a scaffold that no later change that landed has written,
-            // in the order they landed: what a leg is told stands half done ({@see WhatStandsHalfDone}).
-            'standing' => $scaffolds->standing(),
-            // Each operation the house ran and that threw, of what it ran on the house as it is now: nothing has
-            // landed since (decisions/0605).
-            'threw' => $threw,
-            // Each capability the house last saw throw and has not seen run since: the declaration to run, and why
-            // it holds the closure. `derived` does not know of it — it is applied to every form by the verdict.
-            'owed' => $owed];
     }
 
     /**

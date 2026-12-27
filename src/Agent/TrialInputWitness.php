@@ -37,14 +37,7 @@ abstract readonly class TrialInputWitness
      */
     public static function fromObservation(TrialInputAttempt $attempt, array $record): static
     {
-        if (!static::supports($attempt)
-            || ($record['id'] ?? null) !== $attempt->id
-            || ($record['copy'] ?? null) !== $attempt->copy
-            || ($record['operation'] ?? null) !== $attempt->operation
-            || ($record['arguments'] ?? null) !== $attempt->arguments
-            || ($record['scope'] ?? null) !== self::SCOPE
-            || ($record['complete_execution_inputs'] ?? null) !== false
-        ) {
+        if (!static::supports($attempt) || !self::matchesRecord($attempt, $record)) {
             return static::unknown($attempt);
         }
         if (($record['status'] ?? null) === 'partial') {
@@ -55,51 +48,96 @@ abstract readonly class TrialInputWitness
             || count($inputs) > 4096 || !static::covers($attempt, $inputs)) {
             return static::unknown($attempt);
         }
-        foreach ($inputs as $path => &$entry) {
-            if (!is_string($path) || !self::validPath($path) || !is_array($entry)) {
+        $normalized = [];
+        foreach ($inputs as $path => $entry) {
+            if (!is_string($path) || !self::validPath($path)) {
                 return static::unknown($attempt);
             }
-            $facets = $entry['facets'] ?? null;
-            $before = $entry['before'] ?? null;
-            if (!is_array($facets) || !array_is_list($facets) || $facets === [] || !is_array($before)) {
+            $clean = self::normalizeEntry($entry);
+            if ($clean === null) {
                 return static::unknown($attempt);
             }
-            foreach ($facets as $facet) {
-                if (!in_array($facet, ['content', 'presence', 'members'], true)) {
-                    return static::unknown($attempt);
-                }
-            }
-            $kind = $before['kind'] ?? null;
-            if (!in_array($kind, ['file', 'directory', 'missing'], true)) {
-                return static::unknown($attempt);
-            }
-            $state = ['kind' => $kind];
-            if ($kind === 'file' && in_array('content', $facets, true)) {
-                if (!is_string($before['sha256'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $before['sha256'])) {
-                    return static::unknown($attempt);
-                }
-                $state['sha256'] = $before['sha256'];
-            }
-            if ($kind === 'directory' && in_array('members', $facets, true)) {
-                $members = $before['members'] ?? null;
-                if (!is_array($members) || !array_is_list($members)) {
-                    return static::unknown($attempt);
-                }
-                foreach ($members as $member) {
-                    if (!is_string($member) || !preg_match('~^[^/\\\\\x00-\x1f]+$~D', $member) || in_array($member, ['.', '..'], true)) {
-                        return static::unknown($attempt);
-                    }
-                }
-                sort($members);
-                $state['members'] = $members;
-            }
-            sort($facets);
-            $entry = ['facets' => array_values(array_unique($facets)), 'before' => $state];
+            $normalized[$path] = $clean;
         }
-        unset($entry);
-        ksort($inputs);
+        ksort($normalized);
 
-        return new static($attempt, 'known', $inputs);
+        return new static($attempt, 'known', $normalized);
+    }
+
+    /** @param array<string, mixed> $record */
+    private static function matchesRecord(TrialInputAttempt $attempt, array $record): bool
+    {
+        return ($record['id'] ?? null) === $attempt->id
+            && ($record['copy'] ?? null) === $attempt->copy
+            && ($record['operation'] ?? null) === $attempt->operation
+            && ($record['arguments'] ?? null) === $attempt->arguments
+            && ($record['scope'] ?? null) === self::SCOPE
+            && ($record['complete_execution_inputs'] ?? null) === false;
+    }
+
+    /**
+     * @return array{facets: list<string>, before: array<string, mixed>}|null
+     */
+    private static function normalizeEntry(mixed $entry): ?array
+    {
+        if (!is_array($entry)) {
+            return null;
+        }
+        $facets = $entry['facets'] ?? null;
+        $before = $entry['before'] ?? null;
+        if (!is_array($facets) || !array_is_list($facets) || $facets === [] || !is_array($before)) {
+            return null;
+        }
+        $validFacets = [];
+        foreach ($facets as $facet) {
+            if (!in_array($facet, ['content', 'presence', 'members'], true)) {
+                return null;
+            }
+            $validFacets[] = $facet;
+        }
+        $state = self::normalizeBeforeState($before, $validFacets);
+        if ($state === null) {
+            return null;
+        }
+        sort($validFacets);
+
+        return ['facets' => array_values(array_unique($validFacets)), 'before' => $state];
+    }
+
+    /**
+     * @param array<array-key, mixed> $before
+     * @param list<string>            $facets
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function normalizeBeforeState(array $before, array $facets): ?array
+    {
+        $kind = $before['kind'] ?? null;
+        if (!in_array($kind, ['file', 'directory', 'missing'], true)) {
+            return null;
+        }
+        $state = ['kind' => $kind];
+        if ($kind === 'file' && in_array('content', $facets, true)) {
+            if (!is_string($before['sha256'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $before['sha256'])) {
+                return null;
+            }
+            $state['sha256'] = $before['sha256'];
+        }
+        if ($kind === 'directory' && in_array('members', $facets, true)) {
+            $members = $before['members'] ?? null;
+            if (!is_array($members) || !array_is_list($members)) {
+                return null;
+            }
+            foreach ($members as $member) {
+                if (!is_string($member) || !preg_match('~^[^/\\\\\x00-\x1f]+$~D', $member) || in_array($member, ['.', '..'], true)) {
+                    return null;
+                }
+            }
+            sort($members);
+            $state['members'] = $members;
+        }
+
+        return $state;
     }
 
     /** Whether this operation belongs to the witness contract. */

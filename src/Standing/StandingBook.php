@@ -55,6 +55,9 @@ use Milpa\ToolRuntime\Identity\VerifiedSigner;
  * WHO IS «A PERSON» HERE — and what this cannot know. The house does not know whether a key is held by
  * a person. It knows the key holds `identity:enroll` now, answers for every seat the grant lends to, and
  * is none of them: the same test greenhouse decisions/0586 uses, and no more than that.
+ *
+ * @phpstan-type LedgerEntry array{type: string, at: string, prev: ?string, hash: string, data: array<string, mixed>}
+ * @phpstan-type GrantAccum array{grant: StandingGrant, entry: string, at: string, by: string, fault: ?string, state: GrantState, because: ?string, suspension: ?string, signal: ?\DateTimeImmutable, operations: array<string, string>, instruments: array<string, string>, stopped: bool, stoppers: list<string>, stops: int, first: ?string}
  */
 final class StandingBook
 {
@@ -231,198 +234,34 @@ final class StandingBook
      * Asked of what a reading of the book keeps ({@see StandingLedger::kept()}) — and it answers the same of every
      * line of the book: what a reading lets go of is nothing this reads.
      *
-     * @param list<array{type: string, at: string, prev: ?string, hash: string, data: array<string, mixed>}> $entries
+     * @param list<LedgerEntry> $entries
      *
      * @return list<GrantRecord>
      */
     private function derived(array $entries, ?string $broken): array
     {
-        /** @var array<string, array{grant: StandingGrant, entry: string, at: string, by: string, fault: ?string, state: GrantState, because: ?string, suspension: ?string, signal: ?\DateTimeImmutable, operations: array<string, string>, instruments: array<string, string>, stopped: bool, stoppers: list<string>}> $grants */
+        /** @var array<string, GrantAccum> $grants */
         $grants = [];
 
         foreach ($entries as $entry) {
-            $data = $entry['data'];
-            $id = \is_string($data['grant'] ?? null) ? $data['grant'] : null;
-
             if ($entry['type'] === StandingLedger::GRANTED) {
-                $read = $this->grantOf($data);
-                if ($read === null) {
-                    // Not a grant anyone can read. The ledger already says so — such a line is a FAULT of the book
-                    // ({@see StandingLedger}), so every grant read here carries it and nothing is lent on any.
-                    continue;
-                }
-                [$grant, $fault] = $read;
-                if (isset($grants[$grant->id])) {
-                    continue; // a second line under an id already taken is not that grant
-                }
-                $pins = ['operations' => [], 'instruments' => []];
-                foreach (array_keys($pins) as $kind) {
-                    foreach (\is_array($data[$kind] ?? null) ? $data[$kind] : [] as $operation => $digest) {
-                        if (\is_string($operation) && \is_string($digest)) {
-                            $pins[$kind][$operation] = $digest;
-                        }
-                    }
-                }
-                $grants[$grant->id] = [
-                    'grant' => $grant, 'entry' => $entry['hash'], 'at' => $entry['at'],
-                    'by' => 'key:' . (\is_string($data['fingerprint'] ?? null) ? $data['fingerprint'] : 'unknown'),
-                    'fault' => $broken === null ? $fault : 'the book of standing grants does not verify (' . $broken . ')',
-                    'state' => GrantState::InForce, 'because' => null, 'suspension' => null, 'signal' => null,
-                    'operations' => $pins['operations'], 'instruments' => $pins['instruments'], 'stopped' => false, 'stoppers' => [], 'stops' => 0, 'first' => null,
-                ];
-                // TAKING ANOTHER GRANT OUT OF THE WAY IS HELD TO THE STANDARD OF REINSTATING IT (greenhouse
-                // decisions/0615, «Lo que la revisión encontró», 6). The grant that supersedes holds; whoever signed it
-                // answers for the seats of the grant it replaces, not only for its own; and when that grant is
-                // SUSPENDED it names the very suspension it lifts — so a signature made before the suspension, or one
-                // that never saw it, lifts nothing. Anything less leaves the older grant exactly where it stood.
-                //
-                // …AND A REPLACEMENT THAT DOES NOT HOLD STOPS WHAT IT NAMES; IT NEVER RESTORES IT («Lo que la segunda
-                // revisión encontró», 2). All of this is read against who everyone is TODAY, so a replacement that held
-                // yesterday can stop holding — the person who signed it is no longer one, a seat it lends to left the
-                // house — with no act that names either grant. The older grant must not come back in force for that:
-                // a line that took authority away is at least a stop. AND NOT ONE A PERSON LIFTS BY NAME (decided by
-                // Rod, 2026-10-12): lifting it would bring back what a signed act replaced, on a signature that says
-                // «reinstate». Only a new grant takes it out of the way — one that supersedes this grant and names
-                // this stop in `lifts`, which is the branch right above.
-                $older = $grant->supersedes;
-                if ($older !== null && isset($grants[$older])
-                    && !\in_array($grants[$older]['state'], [GrantState::Revoked, GrantState::Superseded], true)) {
-                    $notTheirs = $fault ?? $this->notAPersonFor((string) ($data['fingerprint'] ?? ''), $grants[$older]['grant']->to);
-                    if ($notTheirs === null && $grant->lifts === $grants[$older]['suspension']) {
-                        $grants[$older]['state'] = GrantState::Superseded;
-                        $grants[$older]['because'] = \sprintf('«%s» replaced it at %s', $grant->id, $entry['at']);
-                        $grants[$older]['suspension'] = null;
-                    } elseif ($notTheirs !== null) {
-                        // In force or already stopped: this one is now the stop that stands.
-                        $grants[$older]['state'] = GrantState::Suspended;
-                        $grants[$older]['suspension'] = $entry['hash'];
-                        $grants[$older]['signal'] = null;
-                        $grants[$older]['stopped'] = true;
-                        $grants[$older]['because'] = \sprintf(
-                            '«%s» names it as replaced, at %s, and that replacement does not hold today (%s) — which stops this grant; it does not bring it back. %s',
-                            $grant->id,
-                            $entry['at'],
-                            $notTheirs,
-                            self::onlyAGrantLifts($older, $entry['hash']),
-                        );
-                    }
-                }
-
+                $this->applyGranted($entry, $broken, $grants);
                 continue;
             }
-
             if ($entry['type'] === StandingLedger::WATCHED) {
-                // WHAT SPEAKS FOR A GRANT IS READ CLOSED, AND WHAT STOPS IT IS READ OPEN (third review, M2; decided by
-                // Rod 2026-10-12). A quiet sign keeps a grant alive, so it counts only from a run that is exactly the
-                // one the falsifier describes — an argument nobody described is not this falsifier being watched —
-                // AND made by the very operation the grant was given over (M1): a sign carries the pin of what
-                // produced it. «It fired» only narrows: it stops every grant in force whose falsifier names that
-                // operation, whatever arguments the run carried — one more, the fixed one missing or at another value
-                // — and whoever answered. («Always», as it was completed for a red receipt: from any run.)
-                $at = date_create_immutable($entry['at']);
-                $fired = $data['fired'] ?? null;
-                $watcher = (string) ($data['watcher'] ?? '');
-                $arguments = \is_array($data['arguments'] ?? null) ? $data['arguments'] : [];
-                foreach ($grants as $key => $known) {
-                    $named = $known['grant']->falsifier->watcher;
-                    // THE STOP THAT STANDS IS THE LAST ONE WRITTEN (the sixth review, 6-L1; it replaces «a fired takes
-                    // the place of a pause and a pause does not take the place of a fired», which left a stop the door
-                    // had named as written standing for nothing). A «fired» stops a grant in force, and one written
-                    // over a stop a person could lift is now the stop that stands. Whoever lifts names the last one —
-                    // and every line of this book names all the lines before it.
-                    $standsIn = $known['state'] === GrantState::InForce || ($fired === true && $known['state'] === GrantState::Suspended && !$known['stopped']);
-                    if (!\is_bool($fired) || $at === false || !$standsIn || !$named->operation->is($watcher)) {
-                        continue;
-                    }
-                    if ($fired === false) {
-                        $pinned = $known['instruments'][$named->operation->canonical] ?? null;
-                        if ($pinned !== null && ($data['pin'] ?? null) === $pinned && $named->matchesExactly($watcher, $arguments)) {
-                            $grants[$key]['signal'] = $at;
-                        }
-
-                        continue;
-                    }
-                    // THE LINE THAT SAYS THE FALSIFIER FIRED IS THE SUSPENSION. Nothing else has to be written for it
-                    // to stand: a second line that failed to land would have left the grant in force.
-                    $grants[$key] = self::stoppedBy($grants[$key], $entry['hash'], \sprintf(
-                        'its falsifier «%s» fired: `%s` reported it, at %s, run by %s (suspension %s)',
-                        $known['grant']->falsifier->name,
-                        $known['grant']->falsifier->watcher->operation->forCli(),
-                        $entry['at'],
-                        self::said($data['who'] ?? null, 'someone'),
-                        $entry['hash'],
-                    ));
-                }
-
+                self::applyWatched($entry, $grants);
                 continue;
             }
-
+            $id = \is_string($entry['data']['grant'] ?? null) ? $entry['data']['grant'] : null;
             if ($id === null || !isset($grants[$id]) || \in_array($grants[$id]['state'], [GrantState::Superseded, GrantState::Revoked], true)) {
                 continue;
             }
-
             if ($entry['type'] === StandingLedger::SUSPENDED) {
-                if ($grants[$id]['stopped']) {
-                    // Already stopped by what only a new grant lifts. A suspension written on top of it is one a
-                    // person could lift by name — and it must not take the place of the stop that stands.
-                    continue;
-                }
-                $grants[$id]['stoppers'][] = \is_string($data['by'] ?? null) ? $data['by'] : '';
-                $grants[$id] = self::stoppedBy($grants[$id], $entry['hash'], \sprintf(
-                    '%s, at %s, by %s (suspension %s)',
-                    self::said($data['reason'] ?? null, 'no reason was given'),
-                    $entry['at'],
-                    self::said($data['by'] ?? null, 'someone'),
-                    $entry['hash'],
-                ));
+                $grants[$id] = self::applySuspended($entry, $grants[$id]);
             } elseif ($entry['type'] === StandingLedger::REINSTATED) {
-                // A REINSTATEMENT HOLDS ONLY WHILE THE RECOGNITION OF WHOEVER SIGNED IT STANDS (fourth review, M2 —
-                // what Rod decided on 2026-10-12 for a grant's own line, applied to the line that lifts a stop). It was
-                // read against who its signer is TODAY and nothing else: a second person lifted a suspension, left the
-                // house — the grant was stopped again, the safe way — and was recognized again, which names no grant,
-                // and the grant was in force with no signature that named it written since. So the line says which
-                // recognition of its signer it was signed over, as a `granted` line does, and one that is not that
-                // recognition any more — or that does not say — lifts nothing: a person lifts the suspension again.
-                //
-                // AND WHOEVER STOPPED IT BEFORE A LIFT WAS WRITTEN HAS NOT «ALREADY STOPPED» IT, WHETHER OR NOT THAT
-                // LIFT HOLDS TODAY (the fifth review, 5-M1). A key's second stop of what it already stopped writes no
-                // line (D15) — and «already» was read from this very derivation, which depends on today's
-                // identities: while a grant was stopped only because its lift did not hold, a second fault a seat
-                // saw left nothing in the book.
-                $lifts = $grants[$id]['state'] === GrantState::Suspended && !$grants[$id]['stopped']
-                    && $this->personSigned($data, 'standing:reinstate', $grants[$id]['grant'], ['grant' => $id, 'suspension' => $grants[$id]['suspension']])
-                    && $this->isTheRecognitionItWasSignedOver($data);
-                $grants[$id]['stoppers'] = [];
-                if ($lifts) {
-                    // In force again, and unwatched: the watcher's sign was forgotten when the suspension was written,
-                    // and none is taken while a grant is suspended. It has to speak again.
-                    $grants[$id]['state'] = GrantState::InForce;
-                    $grants[$id]['because'] = null;
-                    $grants[$id]['suspension'] = null;
-                    $grants[$id]['stops'] = 0;
-                }
+                $grants[$id] = $this->applyReinstated($entry, $id, $grants[$id]);
             } elseif ($entry['type'] === StandingLedger::REVOKED) {
-                if ($this->personSigned($data, 'standing:revoke', $grants[$id]['grant'], ['grant' => $id])) {
-                    $grants[$id]['state'] = GrantState::Revoked;
-                    $grants[$id]['suspension'] = null;
-                    $grants[$id]['because'] = \sprintf('withdrawn at %s by key:%s', $entry['at'], (string) $data['fingerprint']);
-                } else {
-                    // A WITHDRAWAL THAT IS NOT A PERSON'S TODAY IS STILL A STOP (review, second, 2). Whoever signed it
-                    // may have left the house since, or their key may no longer verify here: that is no reason for
-                    // what they took back to return. Stopping is open to anyone, so a withdrawal the house cannot
-                    // read as a person's stops the grant — AND NO REINSTATEMENT LIFTS IT (decided by Rod, 2026-10-12):
-                    // one did, and a grant that had read «withdrawn — nothing brings it back» was in force again by one
-                    // person's comings and goings. Only a new grant that names this stop takes it out of the way.
-                    $grants[$id]['state'] = GrantState::Suspended;
-                    $grants[$id]['suspension'] = $entry['hash'];
-                    $grants[$id]['signal'] = null;
-                    $grants[$id]['stopped'] = true;
-                    $grants[$id]['because'] = \sprintf(
-                        'a withdrawal was written at %s that this house cannot read today as a person\'s — which stops this grant; it does not bring it back. %s',
-                        $entry['at'],
-                        self::onlyAGrantLifts($id, $entry['hash']),
-                    );
-                }
+                $grants[$id] = $this->applyRevoked($entry, $id, $grants[$id]);
             }
         }
 
@@ -444,13 +283,199 @@ final class StandingBook
     }
 
     /**
+     * @param LedgerEntry               $entry
+     * @param array<string, GrantAccum> $grants
+     */
+    private function applyGranted(array $entry, ?string $broken, array &$grants): void
+    {
+        $data = $entry['data'];
+        $read = $this->grantOf($data);
+        if ($read === null) {
+            // Not a grant anyone can read. The ledger already says so — such a line is a FAULT of the book
+            // ({@see StandingLedger}), so every grant read here carries it and nothing is lent on any.
+            return;
+        }
+        [$grant, $fault] = $read;
+        if (isset($grants[$grant->id])) {
+            return; // a second line under an id already taken is not that grant
+        }
+        $pins = ['operations' => [], 'instruments' => []];
+        foreach (array_keys($pins) as $kind) {
+            foreach (\is_array($data[$kind] ?? null) ? $data[$kind] : [] as $operation => $digest) {
+                if (\is_string($operation) && \is_string($digest)) {
+                    $pins[$kind][$operation] = $digest;
+                }
+            }
+        }
+        $grants[$grant->id] = [
+            'grant' => $grant, 'entry' => $entry['hash'], 'at' => $entry['at'],
+            'by' => 'key:' . (\is_string($data['fingerprint'] ?? null) ? $data['fingerprint'] : 'unknown'),
+            'fault' => $broken === null ? $fault : 'the book of standing grants does not verify (' . $broken . ')',
+            'state' => GrantState::InForce, 'because' => null, 'suspension' => null, 'signal' => null,
+            'operations' => $pins['operations'], 'instruments' => $pins['instruments'], 'stopped' => false, 'stoppers' => [], 'stops' => 0, 'first' => null,
+        ];
+        // TAKING ANOTHER GRANT OUT OF THE WAY IS HELD TO THE STANDARD OF REINSTATING IT (greenhouse
+        // decisions/0615, «Lo que la revisión encontró», 6). A replacement that does not hold stops what it
+        // names; it never restores it — and only a new grant lifts that stop (decided by Rod, 2026-10-12).
+        $older = $grant->supersedes;
+        if ($older === null || !isset($grants[$older])
+            || \in_array($grants[$older]['state'], [GrantState::Revoked, GrantState::Superseded], true)) {
+            return;
+        }
+        $notTheirs = $fault ?? $this->notAPersonFor((string) ($data['fingerprint'] ?? ''), $grants[$older]['grant']->to);
+        if ($notTheirs === null && $grant->lifts === $grants[$older]['suspension']) {
+            $grants[$older]['state'] = GrantState::Superseded;
+            $grants[$older]['because'] = \sprintf('«%s» replaced it at %s', $grant->id, $entry['at']);
+            $grants[$older]['suspension'] = null;
+        } elseif ($notTheirs !== null) {
+            // In force or already stopped: this one is now the stop that stands.
+            $grants[$older]['state'] = GrantState::Suspended;
+            $grants[$older]['suspension'] = $entry['hash'];
+            $grants[$older]['signal'] = null;
+            $grants[$older]['stopped'] = true;
+            $grants[$older]['because'] = \sprintf(
+                '«%s» names it as replaced, at %s, and that replacement does not hold today (%s) — which stops this grant; it does not bring it back. %s',
+                $grant->id,
+                $entry['at'],
+                $notTheirs,
+                self::onlyAGrantLifts($older, $entry['hash']),
+            );
+        }
+    }
+
+    /**
+     * WHAT SPEAKS FOR A GRANT IS READ CLOSED, AND WHAT STOPS IT IS READ OPEN (third review, M2; decided by
+     * Rod 2026-10-12). The stop that stands is the last one written (sixth review, 6-L1).
+     *
+     * @param LedgerEntry               $entry
+     * @param array<string, GrantAccum> $grants
+     */
+    private static function applyWatched(array $entry, array &$grants): void
+    {
+        $data = $entry['data'];
+        $at = date_create_immutable($entry['at']);
+        $fired = $data['fired'] ?? null;
+        $watcher = (string) ($data['watcher'] ?? '');
+        $arguments = \is_array($data['arguments'] ?? null) ? $data['arguments'] : [];
+        foreach ($grants as $key => $known) {
+            $named = $known['grant']->falsifier->watcher;
+            $standsIn = $known['state'] === GrantState::InForce || ($fired === true && $known['state'] === GrantState::Suspended && !$known['stopped']);
+            if (!\is_bool($fired) || $at === false || !$standsIn || !$named->operation->is($watcher)) {
+                continue;
+            }
+            if ($fired === false) {
+                $pinned = $known['instruments'][$named->operation->canonical] ?? null;
+                if ($pinned !== null && ($data['pin'] ?? null) === $pinned && $named->matchesExactly($watcher, $arguments)) {
+                    $grants[$key]['signal'] = $at;
+                }
+
+                continue;
+            }
+            // THE LINE THAT SAYS THE FALSIFIER FIRED IS THE SUSPENSION. Nothing else has to be written for it
+            // to stand: a second line that failed to land would have left the grant in force.
+            $grants[$key] = self::stoppedBy($grants[$key], $entry['hash'], \sprintf(
+                'its falsifier «%s» fired: `%s` reported it, at %s, run by %s (suspension %s)',
+                $known['grant']->falsifier->name,
+                $known['grant']->falsifier->watcher->operation->forCli(),
+                $entry['at'],
+                self::said($data['who'] ?? null, 'someone'),
+                $entry['hash'],
+            ));
+        }
+    }
+
+    /**
+     * @param LedgerEntry $entry
+     * @param GrantAccum  $known
+     *
+     * @return GrantAccum
+     */
+    private static function applySuspended(array $entry, array $known): array
+    {
+        if ($known['stopped']) {
+            // Already stopped by what only a new grant lifts. A suspension written on top of it is one a
+            // person could lift by name — and it must not take the place of the stop that stands.
+            return $known;
+        }
+        $data = $entry['data'];
+        $known['stoppers'][] = \is_string($data['by'] ?? null) ? $data['by'] : '';
+
+        return self::stoppedBy($known, $entry['hash'], \sprintf(
+            '%s, at %s, by %s (suspension %s)',
+            self::said($data['reason'] ?? null, 'no reason was given'),
+            $entry['at'],
+            self::said($data['by'] ?? null, 'someone'),
+            $entry['hash'],
+        ));
+    }
+
+    /**
+     * A REINSTATEMENT HOLDS ONLY WHILE THE RECOGNITION OF WHOEVER SIGNED IT STANDS (fourth review, M2).
+     * Whoever stopped it before a lift was written has not «already stopped» it, whether or not that lift holds today (5-M1).
+     *
+     * @param LedgerEntry $entry
+     * @param GrantAccum  $known
+     *
+     * @return GrantAccum
+     */
+    private function applyReinstated(array $entry, string $id, array $known): array
+    {
+        $data = $entry['data'];
+        $lifts = $known['state'] === GrantState::Suspended && !$known['stopped']
+            && $this->personSigned($data, 'standing:reinstate', $known['grant'], ['grant' => $id, 'suspension' => $known['suspension']])
+            && $this->isTheRecognitionItWasSignedOver($data);
+        $known['stoppers'] = [];
+        if ($lifts) {
+            // In force again, and unwatched: the watcher's sign was forgotten when the suspension was written,
+            // and none is taken while a grant is suspended. It has to speak again.
+            $known['state'] = GrantState::InForce;
+            $known['because'] = null;
+            $known['suspension'] = null;
+            $known['stops'] = 0;
+        }
+
+        return $known;
+    }
+
+    /**
+     * A WITHDRAWAL THAT IS NOT A PERSON'S TODAY IS STILL A STOP (second review, 2; decided by Rod, 2026-10-12).
+     *
+     * @param LedgerEntry $entry
+     * @param GrantAccum  $known
+     *
+     * @return GrantAccum
+     */
+    private function applyRevoked(array $entry, string $id, array $known): array
+    {
+        $data = $entry['data'];
+        if ($this->personSigned($data, 'standing:revoke', $known['grant'], ['grant' => $id])) {
+            $known['state'] = GrantState::Revoked;
+            $known['suspension'] = null;
+            $known['because'] = \sprintf('withdrawn at %s by key:%s', $entry['at'], (string) $data['fingerprint']);
+
+            return $known;
+        }
+        $known['state'] = GrantState::Suspended;
+        $known['suspension'] = $entry['hash'];
+        $known['signal'] = null;
+        $known['stopped'] = true;
+        $known['because'] = \sprintf(
+            'a withdrawal was written at %s that this house cannot read today as a person\'s — which stops this grant; it does not bring it back. %s',
+            $entry['at'],
+            self::onlyAGrantLifts($id, $entry['hash']),
+        );
+
+        return $known;
+    }
+
+    /**
      * A grant a person could still lift, stopped by one more line: that line is now the stop that stands, and what
      * is said of the grant says how many were written since it was last in force, and the first of them — a person
      * who lifts the last one is shown what it was written over.
      *
-     * @param array<string, mixed> $known
+     * @param GrantAccum $known
      *
-     * @return array<string, mixed>
+     * @return GrantAccum
      */
     private static function stoppedBy(array $known, string $line, string $because): array
     {

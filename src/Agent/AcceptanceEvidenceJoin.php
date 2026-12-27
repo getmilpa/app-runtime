@@ -129,6 +129,46 @@ final class AcceptanceEvidenceJoin
             return ['state' => 'missing'];
         }
         $call = end($calls);
+        [$args, $actual] = self::parseTestArguments($call);
+        $digest = EffectObservation::argumentsDigest($args);
+        $previous = count($calls) > 1 ? $calls[count($calls) - 2]['seq'] : 0;
+        $run = self::findTestAttempt($events, $call, $previous, $digest);
+        if ($run === null) {
+            return ['state' => 'indeterminate', 'meaning' => 'failed_call_without_trial_receipt',
+                'scope' => $actual, 'toolCallSeq' => $call['seq'], 'diagnostic' => $call['payload']['result']];
+        }
+        [$result, $failed, $exit, $id] = self::decodeTestEnvelope($call, $run);
+        $out = $result['output'];
+        [$outcome, $counts] = self::parseTestOutcome($out, $run, $failed, $exit);
+        $ws = self::requirePreservedWorkspace($observation, $id, $run);
+        [$effectSeq, $expected] = self::verifyTestEffect($events, $call, $run, $args, $ws['copyState'], $out, $failed, $digest);
+        $artifact = self::verifyTestCandidate($observation, $ws, $run);
+        $base = ['workspace' => $id, 'trialRunSeq' => $run['seq'], 'toolCallSeq' => $call['seq'],
+            'scope' => $actual, 'coversRequestedScope' => $actual === $scope, 'exit' => $exit,
+            'output' => $out, 'outcome' => $outcome, 'effectSeq' => $effectSeq, 'candidate' => $artifact] + $counts;
+        if (isset($observation['members'])) {
+            $base['members'] = $observation['members'];
+        }
+        if ($failed) {
+            $base['stderr'] = $result['stderr'];
+        }
+        if ($expected !== []) {
+            $base['evidenceDigest'] = $expected[0];
+        }
+        if (!$ws['hasCurrentInputs']) {
+            return $base + ['state' => 'stale'];
+        }
+
+        return $base + ['state' => $failed ? 'failed' : ($actual === $scope ? 'current' : 'partial')];
+    }
+
+    /**
+     * @param array<string,mixed> $call
+     *
+     * @return array{array<string,mixed>, array{path: string, filter: string}}
+     */
+    private static function parseTestArguments(array $call): array
+    {
         $args = $call['payload']['arguments'] ?? null;
         if (!is_array($args)) {
             throw new RuntimeException('test_arguments_missing');
@@ -138,23 +178,42 @@ final class AcceptanceEvidenceJoin
                 throw new RuntimeException('invalid_test_scope');
             }
         }
-        $actual = ['path' => trim($args['path'] ?? ''), 'filter' => trim($args['filter'] ?? '')];
-        $digest = EffectObservation::argumentsDigest($args);
-        $previous = count($calls) > 1 ? $calls[count($calls) - 2]['seq'] : 0;
+
+        return [$args, ['path' => trim($args['path'] ?? ''), 'filter' => trim($args['filter'] ?? '')]];
+    }
+
+    /**
+     * @param list<array<string,mixed>> $events
+     * @param array<string,mixed>       $call
+     *
+     * @return array<string,mixed>|null null when a failed test call has no trial receipt
+     */
+    private static function findTestAttempt(array $events, array $call, int $previous, string $digest): ?array
+    {
         $attempts = array_values(array_filter($events, static fn ($e) => $e['type'] === 'session.trial_run_recorded'
             && ($e['payload']['operation'] ?? null) === 'test' && $e['seq'] > $previous && $e['seq'] < $call['seq']));
         if ($attempts === [] && ($call['payload']['ok'] ?? null) === false
             && is_string($call['payload']['result'] ?? null)
             && ($call['payload']['resultChars'] ?? null) === mb_strlen($call['payload']['result'])
             && ($call['payload']['awaitingConfirmation'] ?? null) === false) {
-            return ['state' => 'indeterminate', 'meaning' => 'failed_call_without_trial_receipt',
-                'scope' => $actual, 'toolCallSeq' => $call['seq'], 'diagnostic' => $call['payload']['result']];
+            return null;
         }
         if (count($attempts) !== 1 || ($attempts[0]['payload']['arguments_digest'] ?? null) !== $digest) {
             throw new RuntimeException('test_attempt_missing_or_ambiguous');
         }
+
+        return $attempts[0];
+    }
+
+    /**
+     * @param array<string,mixed> $call
+     * @param array<string,mixed> $run
+     *
+     * @return array{array<string,mixed>, bool, int, string}
+     */
+    private static function decodeTestEnvelope(array $call, array $run): array
+    {
         $p = $call['payload'];
-        $run = $attempts[0];
         if (!is_bool($p['ok'] ?? null) || !is_string($p['result'] ?? null)
             || ($p['resultChars'] ?? null) !== mb_strlen($p['result'])
             || ($p['awaitingConfirmation'] ?? null) !== false) {
@@ -162,8 +221,22 @@ final class AcceptanceEvidenceJoin
         }
         $result = json_decode($p['result'], true, flags: JSON_THROW_ON_ERROR);
         $failed = !$p['ok'];
+        [$exit, $id] = self::assertTestEnvelope($result, $run, $failed);
+
+        return [$result, $failed, $exit, $id];
+    }
+
+    /**
+     * @param array<string,mixed> $run
+     *
+     * @phpstan-assert array<string,mixed> $result
+     *
+     * @return array{int, string}
+     */
+    private static function assertTestEnvelope(mixed $result, array $run, bool $failed): array
+    {
         $exit = $run['payload']['exit'] ?? null;
-        $id = $result['workspace'] ?? null;
+        $id = is_array($result) ? ($result['workspace'] ?? null) : null;
         if (!is_array($result) || !is_string($id) || $id !== ($run['payload']['workspace'] ?? null)
             || !is_int($exit) || ($result['ran_in_trial'] ?? null) !== true
             || ($result['applied'] ?? null) !== false || array_key_exists('to_apply', $result)
@@ -178,7 +251,17 @@ final class AcceptanceEvidenceJoin
         if (!$failed && (isset($result['schema']) || ($result['changed'] ?? null) !== [])) {
             throw new RuntimeException('native_success_envelope_mismatch');
         }
-        $out = $result['output'];
+
+        return [$exit, $id];
+    }
+
+    /**
+     * @param array<string,mixed> $run
+     *
+     * @return array{string, array<string, int|null>}
+     */
+    private static function parseTestOutcome(mixed $out, array $run, bool $failed, int $exit): array
+    {
         if ($out !== null && !is_array($out)) {
             throw new RuntimeException('invalid_test_output');
         }
@@ -191,37 +274,82 @@ final class AcceptanceEvidenceJoin
         if ($failed !== ($exit !== 0 || (is_array($out) && array_key_exists('error', $out)))) {
             throw new RuntimeException('native_test_exit_mismatch');
         }
-        $outcome = 'unavailable';
-        $counts = [];
-        if (is_array($out) && array_key_exists('ran', $out)) {
-            if (!is_bool($out['ran']) || ($out['ok'] ?? null) !== !$failed) {
-                throw new RuntimeException('test_verdict_contradiction');
-            }
-            foreach (['tests', 'assertions', 'failures', 'errors'] as $key) {
-                if (!array_key_exists($key, $out) || ($out[$key] !== null && (!is_int($out[$key]) || $out[$key] < 0))
-                    || (!$out['ran'] && $out[$key] !== null)) {
-                    throw new RuntimeException('invalid_test_counts');
-                }
-                $counts[$key] = $out[$key];
-            }
-            $outcome = $out['ran'] ? ($failed ? 'failed' : 'passed') : 'not_run';
-        }
+        [$outcome, $counts] = is_array($out) && array_key_exists('ran', $out)
+            ? self::parseTestCounts($out, $failed)
+            : ['unavailable', []];
         if (!$failed && ($outcome !== 'passed' || ($counts['tests'] ?? 0) < 1
             || ($counts['assertions'] ?? 0) < 1 || $counts['failures'] !== 0 || $counts['errors'] !== 0)) {
             throw new RuntimeException('test_verdict_missing');
         }
+
+        return [$outcome, $counts];
+    }
+
+    /**
+     * @param array<string,mixed> $out
+     *
+     * @return array{string, array<string, int|null>}
+     */
+    private static function parseTestCounts(array $out, bool $failed): array
+    {
+        if (!is_bool($out['ran']) || ($out['ok'] ?? null) !== !$failed) {
+            throw new RuntimeException('test_verdict_contradiction');
+        }
+        $counts = [];
+        foreach (['tests', 'assertions', 'failures', 'errors'] as $key) {
+            if (!array_key_exists($key, $out) || ($out[$key] !== null && (!is_int($out[$key]) || $out[$key] < 0))
+                || (!$out['ran'] && $out[$key] !== null)) {
+                throw new RuntimeException('invalid_test_counts');
+            }
+            $counts[$key] = $out[$key];
+        }
+
+        return [$out['ran'] ? ($failed ? 'failed' : 'passed') : 'not_run', $counts];
+    }
+
+    /**
+     * @param array<string,mixed> $observation
+     * @param array<string,mixed> $run
+     *
+     * @return array<string,mixed>
+     */
+    private static function requirePreservedWorkspace(array $observation, string $id, array $run): array
+    {
         $ws = $observation['workspaces'][$id] ?? null;
         if (!is_array($ws) || !is_array($ws['copyState'] ?? null) || !is_array($ws['manifest'] ?? null)
             || $ws['copyState'] !== $ws['manifest'] || ($run['payload']['report'] ?? null) !== []) {
             throw new RuntimeException('test_inputs_not_preserved');
         }
+
+        return $ws;
+    }
+
+    /**
+     * @param list<array<string,mixed>> $events
+     * @param array<string,mixed>       $call
+     * @param array<string,mixed>       $run
+     * @param array<string,mixed>       $args
+     * @param array<string,string>      $copyState
+     *
+     * @return array{int, list<string>}
+     */
+    private static function verifyTestEffect(
+        array $events,
+        array $call,
+        array $run,
+        array $args,
+        array $copyState,
+        mixed $out,
+        bool $failed,
+        string $digest,
+    ): array {
         $effects = array_values(array_filter($events, static fn ($e) => $e['type'] === 'session.effect_observed'
             && ($e['payload']['tool'] ?? null) === 'test' && $e['seq'] > $run['seq'] && $e['seq'] < $call['seq']));
         if (count($effects) !== 1) {
             throw new RuntimeException('test_effect_ambiguous');
         }
         $effect = $effects[0]['payload'];
-        $expected = FileEffectObserver::testEvidence('test', $args, $ws['copyState'], $out);
+        $expected = FileEffectObserver::testEvidence('test', $args, $copyState, $out);
         if ((!$failed && $expected === []) || ($failed && $expected !== []) || ($effect['argumentsDigest'] ?? null) !== $digest
             || ($call['payload']['effectObservationSeq'] ?? null) !== $effects[0]['seq']
             || ($effect['observation']['producer'] ?? null) !== 'app-runtime/file-effects/v1'
@@ -231,6 +359,19 @@ final class AcceptanceEvidenceJoin
             || ($effect['observation']['artifacts'] ?? null) !== []) {
             throw new RuntimeException('test_input_digest_mismatch');
         }
+
+        return [$effects[0]['seq'], $expected];
+    }
+
+    /**
+     * @param array<string,mixed> $observation
+     * @param array<string,mixed> $ws
+     * @param array<string,mixed> $run
+     *
+     * @return array<string,mixed>
+     */
+    private static function verifyTestCandidate(array $observation, array $ws, array $run): array
+    {
         $artifact = $observation['candidate']['artifact'] ?? null;
         if (!is_array($artifact) || !is_string($artifact['path'] ?? null) || !is_string($artifact['sha256'] ?? null)
             || ($ws['manifest'][$artifact['path']] ?? null) !== $artifact['sha256']) {
@@ -239,9 +380,6 @@ final class AcceptanceEvidenceJoin
         if (!is_bool($ws['hasCurrentInputs'] ?? null)) {
             throw new RuntimeException('test_freshness_unknown');
         }
-        $base = ['workspace' => $id, 'trialRunSeq' => $run['seq'], 'toolCallSeq' => $call['seq'],
-            'scope' => $actual, 'coversRequestedScope' => $actual === $scope, 'exit' => $exit,
-            'output' => $out, 'outcome' => $outcome, 'effectSeq' => $effects[0]['seq'], 'candidate' => $artifact] + $counts;
         if (isset($observation['members'])) {
             foreach ($observation['members'] as $member) {
                 if (($ws['manifest'][$member['artifact']['path']] ?? null) !== $member['artifact']['sha256']
@@ -249,18 +387,9 @@ final class AcceptanceEvidenceJoin
                     throw new RuntimeException('test_member_mismatch');
                 }
             }
-            $base['members'] = $observation['members'];
         }
-        if ($failed) {
-            $base['stderr'] = $result['stderr'];
-        }
-        if ($expected !== []) {
-            $base['evidenceDigest'] = $expected[0];
-        }
-        if (!$ws['hasCurrentInputs']) {
-            return $base + ['state' => 'stale'];
-        }
-        return $base + ['state' => $failed ? 'failed' : ($actual === $scope ? 'current' : 'partial')];
+
+        return $artifact;
     }
 
     /**

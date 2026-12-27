@@ -206,138 +206,25 @@ final class StandingOperations implements CommandProvider
                 return self::no('write each seat\'s key as the house shows it — ' . IdentityKey::normalize($seat) . ' — nothing was granted');
             }
         }
-        // TAKING A GRANT OUT OF THE WAY IS HELD TO THE STANDARD OF REINSTATING IT (greenhouse decisions/0615, «Lo que la
-        // revisión encontró», 6): whoever supersedes answers for the seats of the grant it replaces, and when that
-        // grant is suspended the new one names the very suspension it lifts.
         if ($older !== null) {
-            if (\in_array($older->state, [GrantState::Revoked, GrantState::Superseded], true)) {
-                return self::no(\sprintf('«%s» is already %s: there is nothing to supersede — give «%s» without «supersedes» — nothing was granted', $older->grant->id, $older->state->value, $grant->id));
-            }
-            $notTheirs = $book->notAPersonFor($granted->signer->fingerprint, $older->grant->to);
-            if ($notTheirs !== null) {
-                return self::no("«{$grant->id}» supersedes «{$older->grant->id}», and {$notTheirs} — nothing was granted");
-            }
-            if ($older->state === GrantState::Suspended && $grant->lifts !== $older->suspension) {
-                return self::no(\sprintf(
-                    '«%1$s» is %4$s (%2$s). A grant that supersedes it takes that stop out of the way, which is growing back: it names the stop it lifts — add "lifts": "%2$s" to «%3$s»%5$s — nothing was granted',
-                    $older->grant->id,
-                    (string) $older->suspension,
-                    $grant->id,
-                    $older->stopped ? 'stopped' : 'suspended',
-                    $older->stopped ? '' : ' — or a person lifts it first',
-                ));
-            }
-            if ($older->state !== GrantState::Suspended && $grant->lifts !== null) {
-                return self::no("«{$grant->id}» says it lifts a suspension of «{$older->grant->id}», and no suspension stands on it — nothing was granted");
+            $supersedeError = StandingGrantChecks::checkSupersedes($grant, $older, $book, $granted->signer->fingerprint);
+            if ($supersedeError !== null) {
+                return self::no($supersedeError);
             }
         }
 
         $enrollments = new FileEnrollmentStore($root . '/storage/identity/enrollments.json');
-        $warnings = [];
-        $operations = [];
-        foreach ($grant->covers as $act) {
-            $operation = $policy->operationNamed($act->operation);
-            if ($operation === null) {
-                return self::no('this house has no operation `' . $act->operation->forCli() . '` to grant — nothing was granted');
-            }
-            $twice = $policy->answeredTwice($act->operation);
-            if ($twice !== null) {
-                return self::no($twice . '. One of them takes another name first — nothing was granted');
-            }
-            // A VERB OF A CAPABILITY BUILT IN THIS HOUSE IS NOT GRANTED (decided by Rod, 2026-10-12). What opens such
-            // a verb to a seat is a person's admission of that verb (greenhouse decisions/0590), asked before any
-            // grant is: a grant over it would be signed, written and listed, and would never lend — measured on a
-            // real leg, where the seat was told to ask for the admission.
-            $built = $policy->admissions()?->verb($operation->name);
-            if ($built !== null) {
-                return self::no(\sprintf(
-                    '`%s` is a verb of «%s», a capability built in this house. What opens it to a seat is a person admitting that verb, not a standing grant: one over it would never lend — nothing was granted',
-                    $act->operation->forCli(),
-                    $built->capability,
-                ));
-            }
-            $refusal = GrantableOperation::refusal($operation);
-            if ($refusal !== null) {
-                return self::no($refusal . ' — nothing was granted');
-            }
-            // What the operation IS today, written beside the grant: the day it is something else — an update, a
-            // plugin registered again under the same name — it is not the operation a person granted.
-            $pin = OperationPin::of($operation, $root);
-            if ($pin === null) {
-                return self::no(\sprintf('`%s` cannot be pinned: %s. A grant is given over what an operation is — nothing was granted', $act->operation->forCli(), (string) OperationPin::whyNot($operation, $root)));
-            }
-            $operations[$act->operation->canonical] = $pin;
-            if (!$operation->effectCeiling()->isNoWiderThan($grant->ceiling)) {
-                $warnings[] = \sprintf('`%s` can do more than this grant\'s ceiling allows: only calls whose arguments bring its effect under the ceiling will pass', $act->operation->forCli());
-            }
-            foreach ($grant->to as $seat) {
-                $held = array_values(array_intersect($enrollments->scopesFor($seat) ?? [], $operation->scopes));
-                if ($held !== []) {
-                    $warnings[] = \sprintf('seat …%s already holds «%s» on its own: from now on this grant governs its calls to `%s` that the grant names', substr($seat, -16), implode('», «', $held), $act->operation->forCli());
-                }
-            }
+        $covered = StandingGrantChecks::pinCoveredOperations($grant, $policy, $enrollments, $root);
+        if (\is_string($covered)) {
+            return self::no($covered);
         }
-        // THE INSTRUMENTS AND THE WATCHER ARE WRITTEN DOWN TOO (greenhouse decisions/0615, «Lo que la segunda revisión
-        // encontró», 4). A grant asks that something be MEASURED by an operation and WATCHED by another; under their
-        // names alone, a softer one registered later measures green what the first measured red. So what each of them
-        // is today is kept beside the grant, like the operations it covers.
-        $instruments = [];
-        foreach ([...array_map(static fn (GrantCondition $condition): array => [$condition->by->operation, \sprintf('condition «%s» is measured by', $condition->name)], $grant->conditions), [$grant->falsifier->watcher->operation, \sprintf('falsifier «%s» is watched by', $grant->falsifier->name)]] as [$named, $role]) {
-            // WHAT MEASURES AND WHAT WATCHES IS ONE OPERATION, AND NOT A VERB BUILT IN THIS HOUSE (fourth review: M4, and
-            // what it noted of this door — the second one is a PROPOSAL, not decided). Two operations under the name
-            // are not one instrument. And a verb a seat's session built is run, before a person admits it, by
-            // rehearsing it in a copy with no caller and no judge: what such a watcher says there, the house does not
-            // hear — so a grant is not measured or watched by one, as it is not given over one.
-            $twice = $policy->answeredTwice($named);
-            if ($twice !== null) {
-                return self::no(\sprintf('%s `%s`, and %s. One of them takes another name first — nothing was granted', $role, $named->forCli(), $twice));
-            }
-            $speaker = $policy->operationNamed($named);
-            $built = $speaker === null ? null : $policy->admissions()?->verb($speaker->name);
-            if ($built !== null) {
-                return self::no(\sprintf('%s `%s`, a verb of «%s», a capability built in this house. Before a person admits it a seat only rehearses such a verb, in a copy where this house hears nothing: it does not measure or watch a standing grant — nothing was granted', $role, $named->forCli(), $built->capability));
-            }
-            // …NOR AN AUTHORING CALL. `make`, `implement`, `edit` and `test` run in a trial whose answer comes back
-            // wrapped in the trial's own: what such a call says of a falsifier or of a candidate is not read there.
-            if ($speaker !== null && \in_array(\Milpa\Console\McpProjector::toolName($speaker->name), PluginAuthoringPolicy::BUILD, true)) {
-                return self::no(\sprintf('%s `%s`, an authoring call: it runs in a trial, and what it answers there is not read as a measurement or as a watcher\'s sign — nothing was granted', $role, $named->forCli()));
-            }
+        $pinnedInstruments = StandingGrantChecks::pinInstrumentsAndWatcher($grant, $policy, $root);
+        if (\is_string($pinnedInstruments)) {
+            return self::no($pinnedInstruments);
         }
-        foreach ($grant->conditions as $condition) {
-            $instrument = $policy->operationNamed($condition->by->operation);
-            $pin = $instrument?->instrumentDigest() === null ? null : OperationPin::of($instrument, $root);
-            if ($pin === null) {
-                return self::no(\sprintf(
-                    'condition «%s» is measured by `%s`, and this house cannot use it as an instrument: %s. A condition nothing can measure does not fit in a grant — nothing was granted',
-                    $condition->name,
-                    $condition->by->operation->forCli(),
-                    $instrument === null ? 'it does not exist here' : ($instrument->instrumentDigest() === null ? 'it does not say what it acts on, or its handler cannot be read' : (string) OperationPin::whyNot($instrument, $root)),
-                ));
-            }
-            $instruments[$condition->by->operation->canonical] = $pin;
-        }
-        $watcher = $policy->operationNamed($grant->falsifier->watcher->operation);
-        if ($watcher === null) {
-            return self::no(\sprintf('falsifier «%s» is watched by `%s`, which this house does not have. A position nothing watches is not granted — nothing was granted', $grant->falsifier->name, $grant->falsifier->watcher->operation->forCli()));
-        }
-        $pin = OperationPin::of($watcher, $root);
-        if ($pin === null) {
-            return self::no(\sprintf('falsifier «%s» is watched by `%s`, which this house cannot pin: %s. It could not tell the day another watcher took its name — nothing was granted', $grant->falsifier->name, $grant->falsifier->watcher->operation->forCli(), (string) OperationPin::whyNot($watcher, $root)));
-        }
-        $instruments[$grant->falsifier->watcher->operation->canonical] = $pin;
-        // WHERE A LEG RUNS WHAT SPEAKS FOR THIS GRANT IS SAID WHEN IT IS GIVEN (fourth review, H1; decided by Rod,
-        // 2026-10-12: D14). An operation that mutates and lets nothing out of the house is run by a leg with trials on in
-        // another process — confined in the house, or rehearsed in a copy — and from there this house takes only what
-        // narrows. A person who names such an operation to measure or to watch is told what that means.
-        foreach ($grant->conditions as $condition) {
-            $instrument = $policy->operationNamed($condition->by->operation);
-            if ($instrument !== null && $policy->runsElsewhereOnALeg($instrument)) {
-                $warnings[] = \sprintf('`%s`, which measures condition «%s», is an operation a leg with trials on runs outside its own process: from such a run this house hears a no, and never a yes. A yes that counts for this grant is measured in the house\'s own process — at a terminal', $condition->by->operation->forCli(), $condition->name);
-            }
-        }
-        if ($policy->runsElsewhereOnALeg($watcher)) {
-            $warnings[] = \sprintf('`%s`, which watches falsifier «%s», is an operation a leg with trials on runs outside its own process: from such a run this house hears «fired», and never a sign of life. This grant lends only while its watcher is run in the house\'s own process — at a terminal — every %d s at most', $grant->falsifier->watcher->operation->forCli(), $grant->falsifier->name, $grant->falsifier->withinSeconds);
-        }
+        $operations = $covered['operations'];
+        $instruments = $pinnedInstruments['instruments'];
+        $warnings = [...$covered['warnings'], ...$pinnedInstruments['warnings']];
 
         $line = [
             'grant' => $grant->id,
@@ -715,30 +602,7 @@ final class StandingOperations implements CommandProvider
             if ($only !== null && $only !== '' && $record->grant->id !== $only) {
                 continue;
             }
-            // WHAT IS SHOWN IS WHAT THE JUDGE HONOURS (third review, L3). The book says where a grant stands; whether
-            // the operations it was given over are still those is the judge's question — and a grant the book has in
-            // force under which nothing runs was shown as «in force», with nothing to look at.
-            $stands = $record->standsAs($now);
-            $unhonoured = $stands === 'in force' && $policy !== null ? $policy->standing()->notHonoured($record, $policy->operationNamed(...), $policy->answeredTwice(...)) : [];
-            $nothingRuns = $unhonoured !== [] && \count($unhonoured) === \count(array_unique(array_map(static fn (NamedCall $act): string => $act->operation->canonical, $record->grant->covers)));
-            $grants[] = [
-                'grant' => $record->grant->id,
-                'stands_as' => $nothingRuns ? 'not honoured' : $stands,
-                'because' => $record->why() ?? ($nothingRuns ? implode(' · ', array_values(array_unique($unhonoured))) : null),
-                'not_honoured_for' => $unhonoured === [] || $nothingRuns ? null : $unhonoured,
-                'suspension' => $record->suspension,
-                'granted_by' => $record->grantedBy,
-                'granted_at' => $record->grantedAt,
-                'lends_to' => $record->grant->to,
-                'covers' => array_map(static fn (NamedCall $act): string => self::spelled($act), $record->grant->covers),
-                'ceiling' => $record->grant->toArray()['ceiling'],
-                'conditions' => array_map(static fn (GrantCondition $condition): string => $condition->name . ' — ' . $condition->statement . ' — measured by ' . self::spelled($condition->by), $record->grant->conditions),
-                'undo' => $record->grant->undo,
-                'falsifier' => $record->grant->falsifier->name . ' — ' . $record->grant->falsifier->statement,
-                'watched_by' => self::spelled($record->grant->falsifier->watcher) . ', every ' . $record->grant->falsifier->withinSeconds . ' s at most',
-                'watcher_last_sign' => $record->watcherSignalAt?->format(\DATE_ATOM),
-                'expires_at' => $record->grant->expiresAt?->format(\DATE_ATOM),
-            ];
+            $grants[] = self::describeGrant($record, $now, $policy);
         }
 
         $recent = [];
@@ -746,21 +610,7 @@ final class StandingOperations implements CommandProvider
             if ($only !== null && $only !== '' && isset($entry['data']['grant']) && $entry['data']['grant'] !== $only) {
                 continue;
             }
-            $data = $entry['data'];
-            $recent[] = trim(\sprintf(
-                '%s  %s  %s',
-                $entry['at'],
-                $entry['type'],
-                match ($entry['type']) {
-                    // Every text of a line is said as it is spelled when it is not one line of plain text.
-                    StandingLedger::MEASURED => \sprintf('%s on %s: %s', StandingBook::said($data['by'] ?? null), StandingBook::said($data['subject'] ?? null), ($data['ok'] ?? false) === true ? 'green' : 'red'),
-                    StandingLedger::WATCHED => \sprintf('%s: %s', StandingBook::said($data['watcher'] ?? null), ($data['fired'] ?? null) === true ? 'FIRED' : 'quiet'),
-                    StandingLedger::ABSORBED => \sprintf('«%s» %s on %s', StandingBook::said($data['grant'] ?? null), StandingBook::said($data['operation'] ?? null), StandingBook::said($data['subject'] ?? null)),
-                    StandingLedger::REFUSED => \sprintf('«%s» %s: %s%s', StandingBook::said($data['grant'] ?? null), StandingBook::said($data['operation'] ?? null), StandingBook::said($data['reason'] ?? null), \is_string($data['then'] ?? null) ? ' — ' . StandingBook::said($data['then']) : ''),
-                    StandingLedger::SUSPENDED => \sprintf('«%s» by %s: %s', StandingBook::said($data['grant'] ?? null), StandingBook::said($data['by'] ?? null), StandingBook::said($data['reason'] ?? null)),
-                    default => '«' . StandingBook::said($data['grant'] ?? null) . '»',
-                },
-            ));
+            $recent[] = self::describeRecent($entry);
         }
 
         return [
@@ -770,6 +620,60 @@ final class StandingOperations implements CommandProvider
         ] + ($book->ledger()->fault() === null
             ? ($book->ledger()->nearlyFull() === null ? [] : ['book' => $book->ledger()->nearlyFull()])
             : ['book' => 'DOES NOT VERIFY: ' . $book->ledger()->fault() . '. No grant in it is honoured until a person has looked.']);
+    }
+
+    /**
+     * WHAT IS SHOWN IS WHAT THE JUDGE HONOURS (third review, L3).
+     *
+     * @return array<string, mixed>
+     */
+    private static function describeGrant(GrantRecord $record, \DateTimeImmutable $now, ?PluginAuthoringPolicy $policy): array
+    {
+        $stands = $record->standsAs($now);
+        $unhonoured = $stands === 'in force' && $policy !== null ? $policy->standing()->notHonoured($record, $policy->operationNamed(...), $policy->answeredTwice(...)) : [];
+        $nothingRuns = $unhonoured !== [] && \count($unhonoured) === \count(array_unique(array_map(static fn (NamedCall $act): string => $act->operation->canonical, $record->grant->covers)));
+
+        return [
+            'grant' => $record->grant->id,
+            'stands_as' => $nothingRuns ? 'not honoured' : $stands,
+            'because' => $record->why() ?? ($nothingRuns ? implode(' · ', array_values(array_unique($unhonoured))) : null),
+            'not_honoured_for' => $unhonoured === [] || $nothingRuns ? null : $unhonoured,
+            'suspension' => $record->suspension,
+            'granted_by' => $record->grantedBy,
+            'granted_at' => $record->grantedAt,
+            'lends_to' => $record->grant->to,
+            'covers' => array_map(static fn (NamedCall $act): string => self::spelled($act), $record->grant->covers),
+            'ceiling' => $record->grant->toArray()['ceiling'],
+            'conditions' => array_map(static fn (GrantCondition $condition): string => $condition->name . ' — ' . $condition->statement . ' — measured by ' . self::spelled($condition->by), $record->grant->conditions),
+            'undo' => $record->grant->undo,
+            'falsifier' => $record->grant->falsifier->name . ' — ' . $record->grant->falsifier->statement,
+            'watched_by' => self::spelled($record->grant->falsifier->watcher) . ', every ' . $record->grant->falsifier->withinSeconds . ' s at most',
+            'watcher_last_sign' => $record->watcherSignalAt?->format(\DATE_ATOM),
+            'expires_at' => $record->grant->expiresAt?->format(\DATE_ATOM),
+        ];
+    }
+
+    /**
+     * @param array{type: string, at: string, prev: ?string, hash: string, data: array<string, mixed>} $entry
+     */
+    private static function describeRecent(array $entry): string
+    {
+        $data = $entry['data'];
+
+        return trim(\sprintf(
+            '%s  %s  %s',
+            $entry['at'],
+            $entry['type'],
+            match ($entry['type']) {
+                // Every text of a line is said as it is spelled when it is not one line of plain text.
+                StandingLedger::MEASURED => \sprintf('%s on %s: %s', StandingBook::said($data['by'] ?? null), StandingBook::said($data['subject'] ?? null), ($data['ok'] ?? false) === true ? 'green' : 'red'),
+                StandingLedger::WATCHED => \sprintf('%s: %s', StandingBook::said($data['watcher'] ?? null), ($data['fired'] ?? null) === true ? 'FIRED' : 'quiet'),
+                StandingLedger::ABSORBED => \sprintf('«%s» %s on %s', StandingBook::said($data['grant'] ?? null), StandingBook::said($data['operation'] ?? null), StandingBook::said($data['subject'] ?? null)),
+                StandingLedger::REFUSED => \sprintf('«%s» %s: %s%s', StandingBook::said($data['grant'] ?? null), StandingBook::said($data['operation'] ?? null), StandingBook::said($data['reason'] ?? null), \is_string($data['then'] ?? null) ? ' — ' . StandingBook::said($data['then']) : ''),
+                StandingLedger::SUSPENDED => \sprintf('«%s» by %s: %s', StandingBook::said($data['grant'] ?? null), StandingBook::said($data['by'] ?? null), StandingBook::said($data['reason'] ?? null)),
+                default => '«' . StandingBook::said($data['grant'] ?? null) . '»',
+            },
+        ));
     }
 
     /**
