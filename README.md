@@ -43,6 +43,11 @@ names with an HTML renderer and explains unavailable registrations. The declarat
 references that operation with `x-milpa-source`; validation reads the registry when called, including
 plugins that boot after `LivePlugin`.
 
+A word of the house says what a screen looks like; its `route`, `columns`, `rows` and `source` are
+still the screen's, and a screen declared with a word keeps them. `columns` or `rows` that the word
+already gives are refused by name, and a word taught again leaves the screen mounted: it answers 422
+at its route until it is declared again.
+
 A plugin can extend the live door with an object that already has its collaborators:
 
 ```php
@@ -1687,6 +1692,15 @@ buttons enforce the corresponding action scopes. The component wildcard `:*`
 grants all four in the component UI; assign the explicit scopes above to operation
 callers. A shareable review URL is `/live/review?revision=<id>` under the
 configured live route. Identity and scopes are still required.
+
+`type` may be a word of the house (`component:define`), with its inputs as `props`. The
+revision keeps the tree the word stands for and the word itself, so an activated screen
+still follows its word, and restoring the baseline brings back the word it had. The
+preview compiles the word for whoever looks at it, as the page does. Every part of a word
+needs a preview, also a part only some readers see: otherwise the draft is refused with
+`preview_not_configured`. Teaching a word again changes the app's configuration, so its
+earlier revisions answer `build_changed`. Where a screen is mounted is not part of a
+proposal: activation and restoration leave its route as it is.
 
 The resident agent creates revisions in the host's review store. These three
 revision mutations use their own lifecycle instead of the generic file trial;

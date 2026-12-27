@@ -8,12 +8,18 @@ namespace Milpa\AppRuntime\Web;
 /**
  * Immutable screen revisions and compare-and-swap activation. Application records never move.
  *
- * @phpstan-type Definition array{type: string, props: array<string, mixed>}
+ * @phpstan-type Definition array{type: string, props: array<string, mixed>, word?: array{name: string, version: int, inputs?: array<string, mixed>}}
  */
 final readonly class ScreenDrafts
 {
-    /** @param \Closure(string,string,array<string,mixed>):void $validate */
-    public function __construct(private ScreenStore $active, private string $directory, private \Closure $validate, private \Closure $build)
+    /**
+     * `$compile` answers what a word of the house stands for — given a screen's name, the word, its inputs and the
+     * scopes of a reader — or null when the type is no word.
+     *
+     * @param \Closure(string,string,array<string,mixed>):void                            $validate
+     * @param (\Closure(string,string,array<string,mixed>,list<string>):?Definition)|null $compile
+     */
+    public function __construct(private ScreenStore $active, private string $directory, private \Closure $validate, private \Closure $build, private ?\Closure $compile = null)
     {
     }
 
@@ -29,7 +35,7 @@ final readonly class ScreenDrafts
             $record = $this->load(basename($path, '.json'));
             $drafts[] = $record;
         }
-        $screens = array_map(fn (array $screen): array => $screen + ['definition' => $this->active->screen($screen['name'])], $this->active->catalogue());
+        $screens = array_map(fn (array $screen): array => $screen + ['definition' => $this->active->definition($screen['name'])], $this->active->catalogue());
         return ['screens' => $screens,'drafts' => $drafts];
     }
 
@@ -45,10 +51,42 @@ final readonly class ScreenDrafts
         if (!preg_match('/\A[a-z][a-z0-9-]{0,40}\z/', $name)) {
             throw new \DomainException('invalid_name');
         }
-        ($this->validate)($name, $type, $props);
-        $props['name'] ??= $name;
-        return $this->save(['kind' => 'draft','name' => $name,'before' => $this->active->screen($name),
-            'definition' => ['type' => $type,'props' => $props],'build' => ($this->build)()]);
+        $definition = $this->definitionFor($name, $type, $props);
+        $this->admit($name, $definition);
+        return $this->save(['kind' => 'draft','name' => $name,'before' => $this->active->definition($name),
+            'definition' => $definition,'build' => ($this->build)()]);
+    }
+
+    /**
+     * What a type and its props propose for a screen: that component, or the tree a word of the house stands for —
+     * and the word, so what is activated keeps following it.
+     *
+     * @param array<string,mixed> $props
+     * @param list<string>        $scopes the scopes of who will read it: a word may have parts that ask for one
+     *
+     * @return Definition
+     */
+    public function definitionFor(string $name, string $type, array $props, array $scopes = []): array
+    {
+        $definition = ($this->compile === null ? null : ($this->compile)($name, $type, $props, $scopes)) ?? ['type' => $type,'props' => $props];
+        $definition['props']['name'] ??= $name;
+
+        return $definition;
+    }
+
+    /**
+     * Refuse what cannot be shown. A part of a word that only some readers see is proposed too: whoever reviews may
+     * not hold its scope, so it is asked for here and not left for them to miss.
+     *
+     * @param Definition $definition
+     */
+    private function admit(string $name, array $definition): void
+    {
+        ($this->validate)($name, $definition['type'], $definition['props']);
+        if (isset($definition['word'])) {
+            $whole = $this->definitionFor($name, $definition['word']['name'], $definition['word']['inputs'] ?? [], ['*']);
+            ($this->validate)($name, $whole['type'], $whole['props']);
+        }
     }
 
     /**
@@ -92,11 +130,24 @@ final readonly class ScreenDrafts
     private static function definition(mixed $value): array
     {
         if (!is_array($value) || !is_string($value['type'] ?? null) || !is_array($value['props'] ?? null)
-            || array_diff(array_keys($value), ['type', 'props']) !== []) {
+            || array_diff(array_keys($value), ['type', 'props', 'word']) !== []) {
             throw new \DomainException('revision_changed');
         }
 
-        return ['type' => $value['type'], 'props' => $value['props']];
+        // A revision of a component, and every one written before words were kept, says no word at all.
+        return ['type' => $value['type'], 'props' => $value['props']] + (array_key_exists('word', $value) ? ['word' => self::word($value['word'])] : []);
+    }
+
+    /** @return array{name: string, version: int, inputs?: array<string, mixed>} */
+    private static function word(mixed $value): array
+    {
+        if (!is_array($value) || !is_string($value['name'] ?? null) || !is_int($value['version'] ?? null)
+            || (array_key_exists('inputs', $value) && !is_array($value['inputs']))
+            || array_diff(array_keys($value), ['name', 'version', 'inputs']) !== []) {
+            throw new \DomainException('revision_changed');
+        }
+
+        return ['name' => $value['name'], 'version' => $value['version']] + (array_key_exists('inputs', $value) ? ['inputs' => $value['inputs']] : []);
     }
 
     /**
@@ -107,7 +158,7 @@ final readonly class ScreenDrafts
     public function review(string $id): array
     {
         $d = $this->load($id);
-        $d['current'] = $this->active->screen($d['name']);
+        $d['current'] = $this->active->definition($d['name']);
         $d['restorable'] = $d['build'] === ($this->build)() && self::hash($d['definition']) === self::hash($d['current']);
         $d['fresh'] = $d['build'] === ($this->build)() && self::hash($d['before']) === self::hash($d['current']);
         return $d;
@@ -155,7 +206,7 @@ final readonly class ScreenDrafts
         }
         // Restoring the recorded baseline does not require that older type to offer a preview factory.
         if ($after !== null && $action === 'promotion') {
-            ($this->validate)($source['name'], $after['type'], $after['props']);
+            $this->admit($source['name'], $after);
         }
         if (!$this->active->compareAndSwap($source['name'], self::hash($before), $after)) {
             throw new \DomainException('base_changed');

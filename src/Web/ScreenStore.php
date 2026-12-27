@@ -124,6 +124,20 @@ final class ScreenStore
     }
 
     /**
+     * All a declaration says of a screen but where it is mounted: its type, its props and, when a word of the house
+     * produced it, that word. It is what a draft proposes, compares and restores (greenhouse decisions/0567).
+     *
+     * @return array{type: string, props: array<string, mixed>, word?: array{name: string, version: int, inputs?: array<string, mixed>}}|null
+     */
+    public function definition(string $name): ?array
+    {
+        $screen = $this->screen($name);
+        $word = $this->wordBinding($name);
+
+        return $screen === null || $word === null ? $screen : $screen + ['word' => $word];
+    }
+
+    /**
      * @param array<array-key, mixed> $entry
      *
      * @return array{name: string, version: int, inputs?: array<string, mixed>}|null
@@ -328,15 +342,16 @@ final class ScreenStore
     }
 
     /**
-     * Replace one declaration atomically against its reviewed base, preserving other screens.
+     * Replace one declaration atomically against its reviewed base, preserving other screens. `$expected` is the hash
+     * of its {@see definition()}: a screen that has since become a word's, or stopped being one, is another base.
      *
-     * @param array{type:string,props:array<string,mixed>}|null $next
+     * @param array{type:string,props:array<string,mixed>,word?:array{name:string,version:int,inputs?:array<string,mixed>}}|null $next
      */
     public function compareAndSwap(string $name, string $expected, ?array $next): bool
     {
         $lock = $this->lock();
         try {
-            if (!hash_equals($expected, ScreenDrafts::hash($this->screen($name)))) {
+            if (!hash_equals($expected, ScreenDrafts::hash($this->definition($name)))) {
                 return false;
             }
             $all = $this->all();

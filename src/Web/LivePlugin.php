@@ -338,7 +338,7 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
         if ($pages instanceof LiveComponentPageController) {
             $this->container->registerService(MountedScreenController::class, new MountedScreenController($this->screenStore(), $pages));
         }
-        ScreenDraftFeature::boot($this->container, $screens, $this->root(), $route, $secret, $this->overrideStore(), $themeStore);
+        ScreenDraftFeature::boot($this->container, $screens, $this->root(), $route, $secret, $this->overrideStore(), $themeStore, $words);
         $this->route = $route;
     }
 

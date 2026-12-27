@@ -243,6 +243,42 @@ final class AcceptanceEvidenceTest extends TestCase
         }
     }
 
+    /** @return iterable<string, array{array<string, mixed>, string}> */
+    public static function whatAWordIsAskedFor(): iterable
+    {
+        $tree = ['type' => 'badge', 'props' => ['label' => 'Ready', 'name' => 'state']];
+        $word = ['name' => 'pill', 'version' => 3, 'inputs' => ['label' => 'Ready']];
+
+        yield 'the word' => [['type' => 'pill'], 'current_evidence'];
+        yield 'what it stands for' => [['type' => 'badge'], 'current_evidence'];
+        yield 'another type' => [['type' => 'callout'], 'indeterminate'];
+        yield 'exactly this' => [['type' => 'pill', 'definition' => $tree + ['word' => $word]], 'current_evidence'];
+        yield 'the same tree of another version' => [['type' => 'pill', 'definition' => $tree + ['word' => ['version' => 2] + $word]], 'indeterminate'];
+        yield 'the same tree of no word' => [['type' => 'badge', 'definition' => $tree], 'indeterminate'];
+    }
+
+    /** @param array<string, mixed> $asked */
+    #[DataProvider('whatAWordIsAskedFor')]
+    public function testAScreenDraftedWithAWordIsEvidenceOfWhatWasAskedFor(array $asked, string $state): void
+    {
+        $this->drafts = new ScreenDrafts(
+            new ScreenStore($this->root . '/var/screens.json'),
+            $this->root . '/var/screen-drafts',
+            static function (): void {
+            },
+            (new ScreenBuild($this->root))->fingerprint(...),
+            static fn (string $name, string $type, array $props): array => ['type' => 'badge', 'props' => $props, 'word' => ['name' => $type, 'version' => 3, 'inputs' => $props]],
+        );
+        $draft = $this->drafts->draft('state', 'pill', ['label' => 'Ready']);
+        $this->call('screen_draft', ['name' => 'state', 'type' => 'pill', 'props' => ['label' => 'Ready']], ['ok' => true, 'result' => $draft]);
+        $this->call('screen_review', ['revision' => $draft['id']], ['ok' => true, 'result' => $this->drafts->review($draft['id'])]);
+        $events = array_map(static fn (array $row, int $i): Event => new Event('s1', $row['type'], $row['payload'], $i + 1, null), $this->rows, array_keys($this->rows));
+
+        $read = AcceptanceEvidence::read($this->root, $events, $this->candidate, $this->scope, ['name' => 'state'] + $asked, $this->drafts);
+
+        self::assertSame($state, $read['state'], (string) json_encode($read));
+    }
+
     /** @return iterable<string, array{string, string}> */
     public static function reviewSelections(): iterable
     {
