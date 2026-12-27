@@ -36,6 +36,9 @@ final class ThemeOperations implements CommandProvider
     /** Scope required to mutate or reset a house's visual theme configuration. */
     public const SCOPE = 'milpa:ui:theme';
 
+    /** The call that undoes a change of the theme, as it is made: its argument is what tells it from a reset. */
+    private const UNDO = ['operation' => 'ui:theme:reset', 'arguments' => ['previous' => true]];
+
     /** A command that takes nothing says so. Left undeclared, `ui:theme:reset --dry-run --sign` deleted the theme. */
     private const NO_INPUT = ['type' => 'object', 'properties' => [], 'required' => [], 'additionalProperties' => false];
 
@@ -61,7 +64,7 @@ final class ThemeOperations implements CommandProvider
             ),
             new Operation(
                 name: 'ui:theme:set',
-                description: 'Morph the house visual theme across six closed parametric axes (mode, density, contrast, palette, geometry, typography, chrome). Unknown keys and raw CSS are refused; WCAG 2.1 contrast ratios are verified and adjusted deterministically before saving config/theme.json.',
+                description: 'Morph the house visual theme across six closed parametric axes (mode, density, contrast, palette, geometry, typography, chrome). Unknown keys and raw CSS are refused; WCAG 2.1 contrast ratios are verified and adjusted deterministically before saving config/theme.json. The theme that was there is kept: ui:theme:reset --previous brings it back.',
                 handler: fn (array $input): array => $this->set($input),
                 inputSchema: [
                     'type' => 'object',
@@ -111,14 +114,18 @@ final class ThemeOperations implements CommandProvider
                     Externality::None,
                     Reversibility::Guaranteed,
                     subject: Subject::Configuration,
+                    // A contract names an operation and has no place for its arguments (milpa/command, `EffectProfile`):
+                    // alone, this one goes to Milpa's look. The answer of the call says the whole of it, in `undo`.
                     rollbackContract: 'ui:theme:reset',
                 ),
             ),
             new Operation(
                 name: 'ui:theme:reset',
-                description: 'Reset the house visual theme back to Milpa defaults by removing config/theme.json.',
-                handler: fn (array $input): array => $this->reset(),
-                inputSchema: self::NO_INPUT,
+                description: 'Reset the house visual theme back to Milpa defaults by removing config/theme.json. With --previous, put back the theme that was there before the last change instead; run twice, it alternates.',
+                handler: fn (array $input): array => $this->reset($input),
+                inputSchema: ['type' => 'object', 'properties' => [
+                    'previous' => ['type' => 'boolean', 'description' => 'Put back the theme that was there before the last change, instead of Milpa defaults. Refused when there is none.'],
+                ], 'required' => [], 'additionalProperties' => false],
                 mutating: true,
                 scopes: [self::SCOPE],
                 effects: new EffectProfile(
@@ -126,7 +133,7 @@ final class ThemeOperations implements CommandProvider
                     Externality::None,
                     Reversibility::Compensatable,
                     subject: Subject::Configuration,
-                    rollbackContract: 'apply the prior theme specification again with ui:theme:set',
+                    rollbackContract: 'ui:theme:reset --previous puts back the theme that was there',
                 ),
             ),
         ];
@@ -137,10 +144,19 @@ final class ThemeOperations implements CommandProvider
      */
     private function get(): array
     {
+        return $this->unreadable() ?? ['ok' => true] + $this->standing();
+    }
+
+    /**
+     * The theme this house has now, whole.
+     *
+     * @return array<string, mixed>
+     */
+    private function standing(): array
+    {
         $theme = $this->store->current();
 
         return [
-            'ok' => true,
             'customized' => $this->store->isCustomized(),
             'theme' => $theme->toArray(),
             'contrastReport' => $theme->contrastReport(),
@@ -156,6 +172,11 @@ final class ThemeOperations implements CommandProvider
      */
     private function set(array $input): array
     {
+        // A patch goes over what is stored. Over a file nobody can read it went over Milpa's defaults, and that file was lost.
+        $unreadable = $this->unreadable();
+        if ($unreadable !== null) {
+            return $unreadable;
+        }
         try {
             $merged = self::mergePatch($this->store->current()->toArray(), $input);
             $theme = SafeThemeMorph::fromArray($merged);
@@ -177,14 +198,29 @@ final class ThemeOperations implements CommandProvider
             'contrastReport' => $theme->contrastReport(),
             'css' => $theme->toCss(),
             'tuiPalette' => $theme->toTuiPalette(),
+            'undo' => self::UNDO,
         ];
     }
 
     /**
+     * @param array<string, mixed> $input
+     *
      * @return array<string, mixed>
      */
-    private function reset(): array
+    private function reset(array $input): array
     {
+        $previous = $input['previous'] ?? false;
+        if (!\is_bool($previous)) {
+            return ['ok' => false, 'error' => 'invalid_input', 'path' => 'previous', 'reason' => 'previous is true or false'];
+        }
+        if ($previous) {
+            $refused = $this->store->restorePrevious();
+
+            return $refused === null
+                ? ['ok' => true, 'restored' => true] + $this->standing() + ['undo' => self::UNDO]
+                : ['ok' => false, 'error' => 'no_previous_theme', 'reason' => $refused . '. The theme stays as it is.'];
+        }
+
         $removed = $this->store->reset();
         $defaults = SafeThemeMorph::defaults();
 
@@ -194,6 +230,24 @@ final class ThemeOperations implements CommandProvider
             'customized' => false,
             'theme' => $defaults->toArray(),
             'contrastReport' => $defaults->contrastReport(),
+            ...($removed ? ['undo' => self::UNDO] : []),
+        ];
+    }
+
+    /**
+     * What to answer instead when the stored theme cannot be read, or null when it can.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function unreadable(): ?array
+    {
+        $problem = $this->store->problem();
+
+        return $problem === null ? null : [
+            'ok' => false,
+            'error' => 'stored_theme_unreadable',
+            'reason' => ThemeStore::PATH . ' ' . $problem,
+            'remedy' => 'mend that file, or go to Milpa defaults with ui:theme:reset, which keeps its bytes in ' . ThemeStore::PREVIOUS_PATH,
         ];
     }
 

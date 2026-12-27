@@ -308,6 +308,24 @@ final class TrialWorkspace
         return $decoded;
     }
 
+    /**
+     * What a trial's copy held when it was made, path → sha256, asked from inside that copy — or null when `$tree` is not one.
+     *
+     * For whoever writes in the copy and must know what the trial started from. The host never judges by it: {@see manifest()}.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function baselineOf(string $tree): ?array
+    {
+        $file = \dirname($tree) . '/manifest.json';
+        if (preg_match('~/var/(?:trials|exercises)/[^/]+/copy$~D', $tree) !== 1 || !is_file($file)) {
+            return null;
+        }
+        $baseline = json_decode((string) file_get_contents($file), true);
+
+        return \is_array($baseline) ? $baseline : null;
+    }
+
     /** The trial's own directory, where a promotion keeps its pre-image: the one its copy lives in. */
     public function baseDirectory(): string
     {

@@ -200,7 +200,7 @@ final class AuthoringWriteSetPolicy
 
                 continue;
             }
-            if ($path === ThemeStore::PATH) {
+            if ($path === ThemeStore::PATH || $path === ThemeStore::PREVIOUS_PATH) {
                 if (!$context->hasScope(ThemeOperations::SCOPE)) {
                     throw new MissingPermission(ThemeOperations::SCOPE, "Missing required permission '" . ThemeOperations::SCOPE . "' for the house's visual theme.");
                 }
