@@ -88,6 +88,34 @@ final class RepeatExpander
     }
 
     /**
+     * Refuse, in everything a judged tree repeats, what would be declared and then not work: a repeated part is painted as
+     * it is written, so no word is compiled there and no binding is read. A `source` that is a name is the component's own
+     * prop, and stays (greenhouse decisions/0464, 0674).
+     *
+     * @param array<string, mixed> $props
+     * @param list<string>         $words the types that are words of the house, and not components
+     *
+     * @throws InvalidScreenTree
+     */
+    public static function refuseWhatIsNeverDone(string $type, array $props, array $words, string $path = '', bool $repeated = false): void
+    {
+        if ($repeated && \in_array($type, $words, true)) {
+            throw new InvalidScreenTree($path . 'type', "«{$type}» is a word of this house, and a word is not compiled where it is repeated; write there the components it is made of");
+        }
+        if ($repeated && \is_array($props['source'] ?? null)) {
+            throw new InvalidScreenTree($path . 'props.source', 'nothing reads the source of a part that is repeated; put its values in repeat.items, or the part outside the repeat');
+        }
+        foreach (ScreenTree::children($type, $props, $path) as $index => $child) {
+            self::refuseWhatIsNeverDone($child['type'], $child['props'] ?? [], $words, $path . 'props.children.' . $index . '.', $repeated);
+        }
+        foreach (['template', 'empty'] as $which) {
+            if (isset($props['repeat'][$which])) {
+                self::refuseWhatIsNeverDone($props['repeat'][$which]['type'], $props['repeat'][$which]['props'] ?? [], $words, $path . 'props.repeat.' . $which . '.', true);
+            }
+        }
+    }
+
+    /**
      * The components a `repeat` may paint, whatever its data turns out to be: what it repeats, and what stands in for an
      * empty list.
      *

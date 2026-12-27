@@ -456,6 +456,8 @@ final class ComponentWords
         }
         ScreenTree::validate($composition['type'], \is_array($composition['props'] ?? null) ? $composition['props'] : [], $allowedTypes, 'composition.');
         self::validateBindingsAndPredicates($composition, 'composition');
+        // An input may fill the name of a source, so what is judged is the tree with its bindings resolved.
+        RepeatExpander::refuseWhatIsNeverDone($composition['type'], self::substitute($composition, [])['props'] ?? [], array_values(array_diff([...$knownWordNames, $name], $primitives)), 'composition.');
 
         // Merge primitive schemas with existing word input schemas so nested word usages are also judged.
         $allSchemas = $schemas;

@@ -199,11 +199,13 @@ final readonly class ScreenCompiler
     private function judged(array $definition, ScreenCompilation $compilation, array $given = []): array
     {
         $registry = $this->registered();
+        $components = $registry?->primitives() ?? [];
+        RepeatExpander::refuseWhatIsNeverDone($definition['type'], $definition['props'], array_values(array_diff($registry?->types() ?? [], $components)));
         if ($registry === null) {
             return [];
         }
         $schemas = [];
-        foreach ($registry->primitives() as $component) {
+        foreach ($components as $component) {
             $schemas[$component] = $compilation->declares($component);
         }
 

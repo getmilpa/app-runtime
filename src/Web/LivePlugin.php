@@ -753,7 +753,8 @@ final class LivePlugin implements PluginInterface, RouteProviderInterface, Comma
             }
         }
         $children = \is_array($props['children'] ?? null) ? $props['children'] : [];
-        foreach ($children as $child) {
+        $repeat = \is_array($props['repeat'] ?? null) ? $props['repeat'] : [];
+        foreach ([...$children, $repeat['template'] ?? null, $repeat['empty'] ?? null] as $child) {
             if (\is_array($child)) {
                 $childType = \is_string($child['type'] ?? null) ? $child['type'] : '';
                 $childProps = \is_array($child['props'] ?? null) ? $child['props'] : [];

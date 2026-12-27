@@ -19,6 +19,7 @@ use Milpa\AppRuntime\Web\InvalidScreenTree;
 use Milpa\AppRuntime\Web\LivePlugin;
 use Milpa\AppRuntime\Web\RegisteredHtmlRenderer;
 use Milpa\AppRuntime\Web\RepeatExpander;
+use Milpa\AppRuntime\Web\ScreenStore;
 use Milpa\AppRuntime\Web\ScreenTree;
 use Milpa\Container\DIContainer;
 use Milpa\Live\Components\Primitives\StackComponent;
@@ -201,6 +202,8 @@ final class RepeatListPrimitiveTest extends TestCase
             'who sees it' => [['type' => 'badge', 'props' => ['label' => 'x'], 'visibleWhen' => 'hasScope: orders:read'], 'visibleWhen'],
             'what it is' => [['type' => 'nobody-has-this', 'props' => []], 'type'],
             'what is inside' => [['type' => 'stack', 'props' => ['children' => [['type' => 'nobody-has-this']]]], 'props.children.0.type'],
+            'what it needs' => [['type' => 'badge', 'props' => []], 'props.label'],
+            'what the one inside needs' => [['type' => 'stack', 'props' => ['children' => [['type' => 'badge']]]], 'props.children.0.props.label'],
         ];
         foreach ($wrong as $which => [$part, $at]) {
             $places = [
@@ -214,11 +217,11 @@ final class RepeatListPrimitiveTest extends TestCase
                 self::assertSame([false, $place . $at], [$answer['ok'] ?? null, $answer['path'] ?? null], $which);
             }
         }
-        self::assertSame([], glob($this->root . '/var/*screens*') ?: [], 'nothing was kept');
+        self::assertFileDoesNotExist($this->root . '/' . ScreenStore::DEFAULT_PATH, 'nothing was kept');
 
         $fine = ['type' => 'badge', 'props' => ['label' => '$item.id'], 'visibleWhen' => ['hasScope' => 'orders:read']];
         self::assertTrue($declare(['name' => 'orders', 'type' => 'stack', 'props' => ['repeat' => ['items' => [['id' => '1']], 'template' => $fine]]])['ok'] ?? null, 'control');
-        self::assertNotSame([], glob($this->root . '/var/*screens*') ?: [], 'control: this is where a screen is kept');
+        self::assertFileExists($this->root . '/' . ScreenStore::DEFAULT_PATH, 'control: this is where a screen is kept');
     }
 
     /** @return \Closure(array<string, mixed>): array<string, mixed> */
