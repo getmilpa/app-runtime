@@ -211,6 +211,22 @@ final class FoundationOperationsTest extends TestCase
         );
     }
 
+    /** Composer names the house through its own `vendor/`; whoever reads the report is told where the file is. */
+    public function testEveryPathItReportsIsTheOneAPersonWouldType(): void
+    {
+        mkdir($this->root . '/vendor/composer', 0o777, true);
+        $composers = $this->root . '/vendor/composer/../..';
+        $house = (string) realpath($this->root);
+        $input = ['domain' => 'bakery', 'objective' => 'Sell bread to the neighbours'];
+
+        $rehearsal = Foundation::found($input + ['dry_run' => true], $composers);
+        self::assertSame($house . '/.milpa/decisions/0001-fundacion.md', $rehearsal['would_write']['acta'] ?? null);
+
+        $founded = Foundation::found($input, $composers);
+        self::assertSame([$house . '/.milpa/foundation.json', $rehearsal['would_write']['acta']], $founded['wrote'] ?? null);
+        self::assertFileExists($founded['wrote'][1], 'and it is where it says');
+    }
+
     /** Consent must be given to something legible: dry_run shows the writes without writing. */
     public function testDryRunShowsTheWritesWithoutWriting(): void
     {
