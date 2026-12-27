@@ -23,7 +23,7 @@ use Milpa\Support\ShellArgument;
  */
 final readonly class ServeAddress
 {
-    private function __construct(private string $host, private int $port)
+    private function __construct(public string $host, public int $port)
     {
     }
 
@@ -73,6 +73,12 @@ final readonly class ServeAddress
         return preg_match('/\A[A-Za-z0-9][A-Za-z0-9.-]{0,63}\z/', $host) === 1;
     }
 
+    /** What the server is told to listen on. */
+    public function bind(): string
+    {
+        return $this->host . ':' . $this->port;
+    }
+
     /**
      * Build the server argument vector, including the router only when the house supplies one.
      *
@@ -86,7 +92,7 @@ final readonly class ServeAddress
         // (the resident's `coa`), the server answered with the OLD code for ~2.35 s (evidence/1038, o4). At 0
         // it stats each file per request instead; a file younger than `file_update_protection` (2 s) is never
         // cached at all, so a same-second rewrite is not kept either.
-        $command = [\PHP_BINARY, '-d', 'opcache.revalidate_freq=0', '-S', $this->host . ':' . $this->port, '-t', 'public'];
+        $command = [\PHP_BINARY, '-d', 'opcache.revalidate_freq=0', '-S', $this->bind(), '-t', 'public'];
         if ($router !== null) {
             $command[] = $router;
         }

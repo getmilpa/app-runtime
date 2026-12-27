@@ -255,7 +255,7 @@ final readonly class HouseOperationDescriptors
             // with PHP_CLI_SERVER_WORKERS so one long request does not hold every other (greenhouse decisions/0504).
             new Operation(
                 name: 'serve',
-                description: 'Start the development server on this app and print the URL — PHP\'s built-in server over public/ with several workers, so a long agent turn does not block the panel, and with the app\'s router when it ships one',
+                description: 'Start the development server on this app and print the URL — PHP\'s built-in server over public/ with several workers, so a long agent turn does not block the panel, and with the app\'s router when it ships one. It holds the terminal until it stops: with --json its one line, with the URL and the pid, comes first and then it serves; --dry-run --json answers and ends',
                 handler: fn (array $input): array => ($this->serve)($input),
                 inputSchema: [
                     'type' => 'object',

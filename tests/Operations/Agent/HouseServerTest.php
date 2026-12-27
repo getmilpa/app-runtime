@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Operations\Agent;
 
 use Milpa\AppRuntime\Operations\Agent\HouseServer;
+use Milpa\AppRuntime\Support\AnswersAProgram;
 use Milpa\AppRuntime\Tests\Fixtures\AgentHouse;
 use Milpa\AppRuntime\Tests\Fixtures\AgentToolsPlugin;
 use Milpa\AppRuntime\Web\PasskeyPlugin;
@@ -50,7 +51,7 @@ final class HouseServerTest extends TestCase
         $house = $this->house(files: ['public/index.php' => '<?php', 'public/router.php' => '<?php']);
         $binary = $from = null;
         $given = $inherited = [];
-        [$said, $printed] = $this->serve($house, ['port' => 8099, 'workers' => 3], static function (string $php, array $arguments, array $env) use (&$binary, &$given, &$inherited, &$from): bool {
+        [$said, $printed] = $this->serve($house, ['port' => self::freePort(), 'workers' => 3], static function (string $php, array $arguments, array $env) use (&$binary, &$given, &$inherited, &$from): bool {
             [$binary, $given, $inherited, $from] = [$php, $arguments, $env, getcwd()];
 
             return false;
@@ -70,7 +71,7 @@ final class HouseServerTest extends TestCase
     {
         putenv(HouseServer::WORKERS_ENV . '=6');
         $environment = null;
-        [, $printed] = $this->serve($this->house(files: ['public/index.php' => '<?php']), ['workers' => 1], static function (string $php, array $arguments, array $env) use (&$environment): void {
+        [, $printed] = $this->serve($this->house(files: ['public/index.php' => '<?php']), ['port' => self::freePort(), 'workers' => 1], static function (string $php, array $arguments, array $env) use (&$environment): void {
             $environment = $env;
         });
 
@@ -112,6 +113,48 @@ final class HouseServerTest extends TestCase
         self::assertTrue($said['ok']);
         self::assertNull($said['router']);
         self::assertSame($said['passkey_origins'] !== null, str_contains($said['command'], PasskeyPlugin::SERVED_ORIGINS_ENV));
+    }
+
+    /** Nothing is served and nothing is announced where another program already listens. */
+    public function testAnAddressThatIsTakenIsRefusedBeforeItIsAnnounced(): void
+    {
+        $other = stream_socket_server('tcp://127.0.0.1:0');
+        self::assertIsResource($other);
+        $taken = (int) substr((string) strrchr((string) stream_socket_get_name($other, false), ':'), 1);
+        foreach ([false, true] as $json) {
+            [$said, $printed] = AnswersAProgram::during($json, fn (): array => $this->serve(
+                $this->house(files: ['public/index.php' => '<?php']),
+                ['port' => $taken],
+                static fn (): never => throw new \LogicException('nothing was to start'),
+            ));
+            self::assertSame([false, ''], [$said['ok'], $printed]);
+            self::assertMatchesRegularExpression('/\Acannot listen on 127\.0\.0\.1:' . $taken . ': .+ — try another --port or --host\z/', $said['error']);
+        }
+        fclose($other);
+    }
+
+    /** The line a program reads and the rehearsal say the same of the same server. */
+    public function testAProgramIsToldWhatTheRehearsalSays(): void
+    {
+        $input = ['port' => self::freePort(), 'workers' => 3];
+        $house = $this->house(files: ['public/index.php' => '<?php', 'public/router.php' => '<?php']);
+        [, $printed] = AnswersAProgram::during(true, fn (): array => $this->serve($house, $input, static fn (): bool => false));
+        self::assertFalse(AnswersAProgram::asked(), 'it is forgotten with the call');
+        $said = json_decode($printed, true, 512, \JSON_THROW_ON_ERROR)['result'];
+
+        self::assertSame(['starting', getmypid()], [$said['state'], $said['pid']]);
+        $rehearsal = (new HouseServer($house->access()))->serve($input + ['dry_run' => true]);
+        self::assertSame(array_diff_key($rehearsal, ['dry_run' => true]), array_diff_key($said, ['state' => true, 'pid' => true]));
+    }
+
+    private static function freePort(): int
+    {
+        $probe = stream_socket_server('tcp://127.0.0.1:0');
+        self::assertIsResource($probe);
+        $port = (int) substr((string) strrchr((string) stream_socket_get_name($probe, false), ':'), 1);
+        fclose($probe);
+
+        return $port;
     }
 
     /**

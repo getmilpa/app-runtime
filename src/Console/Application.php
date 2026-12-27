@@ -20,6 +20,7 @@ use Milpa\AppRuntime\Config\Containment;
 use Milpa\AppRuntime\Framework\HttpTemplates;
 use Milpa\AppRuntime\Operations\AgentOperations;
 use Milpa\AppRuntime\Support\AcceptedOnTheConsole;
+use Milpa\AppRuntime\Support\AnswersAProgram;
 use Milpa\AppRuntime\Support\AppKernel;
 use Milpa\AppRuntime\Support\BootProbe;
 use Milpa\AppRuntime\Support\Capabilities;
@@ -200,7 +201,8 @@ final class Application
         }
 
         $resto = \array_slice($argv, 2);
-        $renderer = \in_array('--json', $resto, true) ? new JsonCliRenderer() : new PlainTextCliRenderer();
+        $json = \in_array('--json', $resto, true);
+        $renderer = $json ? new JsonCliRenderer() : new PlainTextCliRenderer();
         $aceptado = null;
         $dichos = array_values(array_filter($resto, static fn (string $a): bool => str_starts_with($a, '--') && UnsignedTerminal::keptForAPerson($a)));
         if ($dichos !== []) {
@@ -225,7 +227,7 @@ final class Application
             $operacion,
             $resto,
             $renderer,
-            static fn (\Closure $call): int => AcceptedOnTheConsole::during($aceptado, $call),
+            static fn (\Closure $call): int => AnswersAProgram::during($json, static fn (): int => AcceptedOnTheConsole::during($aceptado, $call)),
         );
     }
 
