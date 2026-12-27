@@ -17,14 +17,18 @@ namespace Milpa\AppRuntime\Web;
 /**
  * Declarative, bounded list-repetition primitive for Dynamic UI v2 containers (greenhouse decisions/0675).
  *
- * Expands a container's `repeat` declaration (`{ items|rows, template, empty?, as? }`) into concrete
+ * Expands a container's `repeat` declaration (`{ template, items?, empty?, as? }`) into concrete
  * child component nodes before rendering, while keeping every expanded node under {@see RenderBudget}
- * and forbidding raw HTML markup keys (`html`, `*Html`).
+ * and forbidding raw HTML markup keys (`html`, `*Html`). Without `items` it repeats the `rows` of the
+ * container, a prop beside `repeat` and not a key of it.
  */
 final class RepeatExpander
 {
     /** Hard upper bound on items expanded by a single `repeat` declaration. */
     public const MAX_ITEMS = 200;
+
+    /** What a `repeat` takes. Any other key would be read by nothing, and the list would look empty. */
+    private const KEYS = ['items', 'template', 'empty', 'as'];
 
     private const ALIAS_PATTERN = '/\A[a-z][a-zA-Z0-9_]{0,30}\z/';
 
@@ -44,6 +48,11 @@ final class RepeatExpander
         }
         if (!\is_array($repeat) || ($repeat !== [] && array_is_list($repeat))) {
             throw new InvalidScreenTree($at, 'repeat must be an object');
+        }
+        foreach (array_keys($repeat) as $key) {
+            if (!\in_array($key, self::KEYS, true)) {
+                throw new InvalidScreenTree($at . '.' . $key, "repeat has no key «{$key}»; it takes " . implode(', ', self::KEYS));
+            }
         }
         if (array_key_exists('as', $repeat)) {
             // `$index` is the position, and an item under that name would never be read.

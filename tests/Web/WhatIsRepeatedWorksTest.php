@@ -16,7 +16,9 @@ namespace Milpa\AppRuntime\Tests\Web;
 
 use Milpa\AppRuntime\Web\Controllers\LiveComponentPageController;
 use Milpa\AppRuntime\Web\Controllers\LiveController;
+use Milpa\AppRuntime\Web\InvalidScreenTree;
 use Milpa\AppRuntime\Web\LivePlugin;
+use Milpa\AppRuntime\Web\RepeatExpander;
 use Milpa\AppRuntime\Web\ScreenStore;
 use Milpa\Container\DIContainer;
 use Milpa\Runtime\Kernel;
@@ -104,6 +106,45 @@ final class WhatIsRepeatedWorksTest extends TestCase
         self::assertTrue($this->define('finds', self::composition(['type' => 'stack', 'props' => ['repeat' => ['template' => $find]]]))['ok'], 'an input fills the name of a source');
         self::assertTrue($this->define('lines', self::composition(['type' => 'stack', 'props' => ['repeat' => ['items' => [['id' => 'first']], 'template' => ['type' => 'badge', 'props' => ['label' => '$item.id']]]]]))['ok'], 'control');
         self::assertTrue($this->declare(['label' => 'x'], 'lines')['ok'], 'control: used');
+        self::assertStringContainsString('first', $this->page(), 'control: and it is painted');
+    }
+
+    /**
+     * A key that nothing reads would show the text of an empty list over data that is there. `rows` is a prop of the
+     * container, beside `repeat`, and the plausible place to get wrong.
+     */
+    public function testAKeyThatNothingReadsIsRefusedAtEveryDoor(): void
+    {
+        $row = ['type' => 'badge', 'props' => ['label' => '$item.id']];
+        $rows = [['id' => 'first']];
+        foreach (['rows', 'itmes', 'Items', 'items ', 'visibleWhen', 'type', '0'] as $key) {
+            $repeat = ['template' => $row, 'empty' => self::BADGE, $key => $rows];
+            $doors = [
+                'screen:declare' => fn (array $props): array => $this->declare($props),
+                'screen:draft' => fn (array $props): array => $this->ask('screen:draft', ['name' => 'orders', 'type' => 'stack', 'props' => $props]),
+                'component:define' => fn (array $props): array => $this->define('lines', ['type' => 'stack', 'props' => ['children' => [$row, ['type' => 'stack', 'props' => $props]]]]),
+            ];
+            foreach ($doors as $door => $ask) {
+                $at = $door === 'component:define' ? 'composition.props.children.1.' : '';
+                foreach (['props.repeat.' => ['repeat' => $repeat], 'props.repeat.template.props.repeat.' => ['repeat' => ['template' => ['type' => 'stack', 'props' => ['repeat' => $repeat]]]]] as $place => $props) {
+                    $answer = $ask($props);
+                    self::assertSame([false, $at . $place . $key], [$answer['ok'], $answer['path'] ?? null], $door);
+                    self::assertStringContainsString("«{$key}»; it takes items, template, empty, as", $answer['reason'] ?? $answer['error'], $door);
+                }
+            }
+            foreach (['validate' => static fn () => RepeatExpander::validate('stack', $repeat, []), 'expand' => static fn () => RepeatExpander::expand('stack', ['repeat' => $repeat])] as $which => $call) {
+                try {
+                    $call();
+                    self::fail($which . ' took ' . $key);
+                } catch (InvalidScreenTree $error) {
+                    self::assertSame('props.repeat.' . $key, $error->path);
+                }
+            }
+        }
+
+        $all = ['repeat' => ['items' => $rows, 'template' => ['type' => 'badge', 'props' => ['label' => '$line.id']], 'empty' => self::BADGE, 'as' => 'line']];
+        self::assertTrue($this->ask('screen:draft', ['name' => 'orders', 'type' => 'stack', 'props' => $all])['ok'], 'control: a draft of the four it takes');
+        self::assertTrue($this->declare($all)['ok'], 'control: a screen of the four it takes');
         self::assertStringContainsString('first', $this->page(), 'control: and it is painted');
     }
 
