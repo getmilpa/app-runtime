@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.254.1](https://github.com/getmilpa/app-runtime/compare/v0.254.0...v0.254.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **web:** keep a word screen's route and let drafts use house words ([b51626b](https://github.com/getmilpa/app-runtime/commit/b51626b28bdea8062ef0b642edb83964637aa268))
+
 ## [0.254.0](https://github.com/getmilpa/app-runtime/compare/v0.253.1...v0.254.0) (2026-12-27)
 
 
