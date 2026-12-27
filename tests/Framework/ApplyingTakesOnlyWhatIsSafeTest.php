@@ -23,6 +23,7 @@ use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\Mutation;
 use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
+use Milpa\Console\OperationRunner;
 use Milpa\AppRuntime\Tests\Operations\KeepsWhatItDeclares;
 use Milpa\Plugin\Contracts\BootWitnessInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -276,6 +277,93 @@ final class ApplyingTakesOnlyWhatIsSafeTest extends TestCase
                 self::assertSame(['public/index.php'], FrameworkApply::takeIfItBoots($tree, $house, ['public/index.php'], $says(null))['applied'], 'control: with a yes it lands');
             },
         ]);
+    }
+
+    /**
+     * Measured on a house without git: nothing was written, `refused` said why, and the command ended in 0. The exit code,
+     * the HTTP status and the MCP error all come from this one verdict, and an answer without `ok` is taken for a yes.
+     */
+    public function testARefusalIsAFailureOnEverySurface(): void
+    {
+        $noRecord = FrameworkUpdate::apply($this->houseWithAnOfferedFile(stamped: false), self::AGAINST);
+        $noGit = FrameworkUpdate::apply($this->houseWithAnOfferedFile(), self::AGAINST);
+
+        self::assertFalse(OperationRunner::verdict($noRecord), (string) $noRecord['refused']);
+        self::assertFalse(OperationRunner::verdict($noGit), (string) $noGit['refused']);
+    }
+
+    /**
+     * What composer answers, without a registry: a release with this composer.json, or none when it is null.
+     *
+     * @template T
+     *
+     * @param \Closure(): T $during
+     *
+     * @return T
+     */
+    private function whileComposerGives(?string $manifest, \Closure $during): mixed
+    {
+        $bin = $this->dir('composer');
+        $script = $manifest === null ? 'exit 1' : 'for tree; do :; done; mkdir -p "$tree" && printf %s ' . escapeshellarg($manifest) . ' > "$tree/composer.json"';
+        file_put_contents($bin . '/composer', "#!/bin/sh\n{$script}\n");
+        chmod($bin . '/composer', 0o755);
+        $path = (string) getenv('PATH');
+        putenv("PATH={$bin}:{$path}");
+        try {
+            return $during();
+        } finally {
+            putenv("PATH={$path}");
+        }
+    }
+
+    /** The same verdict once git can be the way back: the release does not come, or the house does not boot with it. */
+    public function testARefusalAfterGitIsAFailureToo(): void
+    {
+        $house = $this->houseWithAnOfferedFile();
+        $this->git($house, 'init -q');
+        $this->git($house, 'add -A');
+        $this->git($house, '-c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm born');
+        $says = static fn (?string $no): BootWitnessInterface => new class ($no) implements BootWitnessInterface {
+            public function __construct(private readonly ?string $no)
+            {
+            }
+
+            public function writeIfItBoots(array $writes, callable $commit, bool $recovery = false, array $deletes = []): array
+            {
+                if ($this->no === null) {
+                    $commit();
+                }
+
+                return ['refused' => $this->no, 'said' => ['house_boots' => true]];
+            }
+        };
+        $newer = "{\"name\":\"milpa/framework\",\"newer\":true}\n";
+        $born = file_get_contents($house . '/composer.json');
+
+        $unknown = $this->whileComposerGives(null, static fn (): array => FrameworkUpdate::apply($house, '9.9.8'));
+        self::assertStringContainsString('release 9.9.8 could not be fetched', (string) $unknown['refused']);
+        self::assertFalse(OperationRunner::verdict($unknown));
+
+        $noBytes = $this->whileComposerGives(null, static fn (): array => FrameworkUpdate::apply($house, self::AGAINST));
+        self::assertStringContainsString('could not be fetched to take its bytes', (string) $noBytes['refused']);
+        self::assertFalse(OperationRunner::verdict($noBytes));
+
+        $noBoot = $this->whileComposerGives($newer, static fn (): array => FrameworkUpdate::apply($house, self::AGAINST, $says('it does not boot')));
+        self::assertSame(['it does not boot', true], [$noBoot['refused'], $noBoot['house_boots']], 'the house that boots is the one it has');
+        self::assertFalse(OperationRunner::verdict($noBoot));
+        self::assertSame($born, file_get_contents($house . '/composer.json'));
+
+        $taken = $this->whileComposerGives($newer, static fn (): array => FrameworkUpdate::apply($house, self::AGAINST, $says(null)));
+        self::assertSame([['composer.json'], true], [$taken['applied'], OperationRunner::verdict($taken)], 'control: with a yes it lands, and it is a success');
+        self::assertSame($newer, file_get_contents($house . '/composer.json'));
+
+        self::rmGit($house);
+    }
+
+    /** The four steps of an upgrade can be run again: a house that has it all is not one where something failed. */
+    public function testNothingLeftToTakeIsNotAFailure(): void
+    {
+        self::assertTrue(OperationRunner::verdict(FrameworkUpdate::apply($this->houseWithAnOfferedFile(offered: false), self::AGAINST)));
     }
 
     /** Without a birth record nothing can be judged safe, so nothing is written. */
