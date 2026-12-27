@@ -685,10 +685,12 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
         if ($because === null || !$this->gate instanceof SessionToolGate) {
             return;
         }
+        $resolvedTool = $this->catalogue->getDefinition($tool);
+        $readinessKey = $resolvedTool !== null ? $resolvedTool->name : $tool;
         $this->gate->notOffered($tool, $arguments, $because, \sprintf('«%s» was not offered to this session in this step: %s. Nothing ran, and the offer is the same.', $tool, match ($because) {
             'unknown' => 'this house has no tool by that name',
             'withdrawn' => 'it was withdrawn from this session',
-            'precondition' => 'something it needs is missing in this house — ' . implode('; ', array_column($this->readiness?->of($tool)->missing ?? [], 'reason')),
+            'precondition' => 'something it needs is missing in this house — ' . implode('; ', array_column($this->readiness?->of($readinessKey)->missing ?? [], 'reason')),
             default => 'whoever runs it holds no scope it declares',
         }));
     }

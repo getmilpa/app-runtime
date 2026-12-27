@@ -12,11 +12,26 @@ namespace Milpa\AppRuntime\Web;
  */
 final readonly class ScreenDrafts
 {
+    private ScreenCompiler $compiler;
+
+    /** @var (\Closure(Definition): void)|null */
+    private ?\Closure $legacyValidate;
+
     /**
-     * @param \Closure(): string $build what the app is made of now: a revision is of one build
+     * @param ScreenCompiler|(\Closure(Definition): void)|null     $compiler      compiles and admits proposals; a Closure is kept only for pre-ScreenCompiler callers
+     * @param \Closure(): string                                   $build         what the app is made of now: a revision is of one build
+     * @param (\Closure(string, array<string, mixed>): mixed)|null $legacyCompile unused legacy parameter retained only for signature compatibility
      */
-    public function __construct(private ScreenStore $active, private string $directory, private ScreenCompiler $compiler, private \Closure $build)
-    {
+    public function __construct(
+        private ScreenStore $active,
+        private string $directory,
+        ScreenCompiler|\Closure|null $compiler,
+        private \Closure $build,
+        ?\Closure $legacyCompile = null,
+    ) {
+        $this->compiler = $compiler instanceof ScreenCompiler ? $compiler : new ScreenCompiler();
+        $this->legacyValidate = $compiler instanceof \Closure ? $compiler : null;
+        unset($legacyCompile);
     }
 
     /**
@@ -48,6 +63,9 @@ final readonly class ScreenDrafts
             throw new \DomainException('invalid_name');
         }
         $definition = $this->definitionFor($name, $type, $props);
+        if ($this->legacyValidate !== null) {
+            ($this->legacyValidate)($definition);
+        }
         $this->compiler->admit($name, $definition);
         return $this->save(['kind' => 'draft','name' => $name,'before' => $this->active->definition($name),
             'definition' => $definition,'build' => ($this->build)()]);
@@ -105,7 +123,39 @@ final readonly class ScreenDrafts
      */
     private static function withItsInputs(array $definition): array
     {
-        return isset($definition['word']) ? ['word' => $definition['word'] + ['inputs' => []]] + $definition : $definition;
+        if (isset($definition['word'])) {
+            $definition['word'] = $definition['word'] + ['inputs' => []];
+        }
+        if (\is_array($definition['props']['children'] ?? null)) {
+            foreach ($definition['props']['children'] as $index => $child) {
+                if (\is_array($child) && \is_string($child['type'] ?? null)) {
+                    $definition['props']['children'][$index] = self::withItsInputsNode($child);
+                }
+            }
+        }
+
+        return $definition;
+    }
+
+    /**
+     * @param array<string, mixed> $node
+     *
+     * @return array<string, mixed>
+     */
+    private static function withItsInputsNode(array $node): array
+    {
+        if (isset($node['word']) && \is_array($node['word'])) {
+            $node['word'] = $node['word'] + ['inputs' => []];
+        }
+        if (\is_array($node['props']['children'] ?? null)) {
+            foreach ($node['props']['children'] as $index => $child) {
+                if (\is_array($child) && \is_string($child['type'] ?? null)) {
+                    $node['props']['children'][$index] = self::withItsInputsNode($child);
+                }
+            }
+        }
+
+        return $node;
     }
 
     /**
@@ -153,8 +203,38 @@ final readonly class ScreenDrafts
             throw new \DomainException('revision_changed');
         }
 
+        $props = self::validatedProps($value['props']);
+
         // A revision of a component, and every one written before words were kept, says no word at all.
-        return ['type' => $value['type'], 'props' => $value['props']] + (array_key_exists('word', $value) ? ['word' => self::word($value['word'])] : []);
+        return ['type' => $value['type'], 'props' => $props] + (array_key_exists('word', $value) ? ['word' => self::word($value['word'])] : []);
+    }
+
+    /**
+     * Validate any nested children carrying a `word` declaration so forged nested words fail on load.
+     *
+     * @param array<array-key, mixed> $props
+     *
+     * @return array<string, mixed>
+     */
+    private static function validatedProps(array $props): array
+    {
+        if (\is_array($props['children'] ?? null)) {
+            foreach ($props['children'] as $index => $child) {
+                if (!\is_array($child)) {
+                    continue;
+                }
+                if (array_key_exists('word', $child)) {
+                    $child['word'] = self::word($child['word']);
+                }
+                if (\is_array($child['props'] ?? null)) {
+                    $child['props'] = self::validatedProps($child['props']);
+                }
+                $props['children'][$index] = $child;
+            }
+        }
+
+        /** @var array<string, mixed> $props */
+        return $props;
     }
 
     /** @return array{name: string, version: int, inputs?: array<string, mixed>} */
@@ -225,6 +305,9 @@ final readonly class ScreenDrafts
         }
         // Restoring the recorded baseline does not require that older type to offer a preview factory.
         if ($after !== null && $action === 'promotion') {
+            if ($this->legacyValidate !== null) {
+                ($this->legacyValidate)($after);
+            }
             try {
                 $this->compiler->admit($source['name'], self::withItsInputs($after));
             } catch (InvalidScreenTree $error) {

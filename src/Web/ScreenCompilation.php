@@ -121,9 +121,17 @@ final class ScreenCompilation
 
             return $this->expanded((string) ($use['name'] ?? ''), (int) ($use['version'] ?? 0), $use['inputs'], $data, $at, $depth) + $node;
         }
+        $this->budget->enter($depth, $at . 'props');
         foreach (\is_array($node['props']['children'] ?? null) ? $node['props']['children'] : [] as $index => $child) {
-            if (\is_array($child) && \is_string($child['type'] ?? null) && \is_array($child['props'] ?? null)) {
-                $node['props']['children'][$index] = $this->kept($child, $at . 'props.children.' . $index . '.', $depth + 1);
+            if (\is_array($child) && \is_string($child['type'] ?? null)) {
+                $hadProps = \is_array($child['props'] ?? null);
+                /** @var Node $normalized */
+                $normalized = $hadProps ? $child : $child + ['props' => []];
+                $recompiled = $this->kept($normalized, $at . 'props.children.' . $index . '.', $depth + 1);
+                if (!$hadProps && $recompiled['props'] === [] && !isset($recompiled['word'])) {
+                    unset($recompiled['props']);
+                }
+                $node['props']['children'][$index] = $recompiled;
             }
         }
 

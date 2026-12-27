@@ -30,6 +30,8 @@ use Psr\Http\Message\ServerRequestInterface;
  */
 final class DeclaredScreensPageProvider implements LivePageProvider
 {
+    private readonly ScreenCompiler $compiler;
+
     public function __construct(
         private readonly ScreenStore $store,
         /**
@@ -40,8 +42,9 @@ final class DeclaredScreensPageProvider implements LivePageProvider
          */
         private readonly ?\Closure $service = null,
         /** Compiles for each reader the words a screen was declared with (greenhouse decisions/0675). */
-        private readonly ScreenCompiler $compiler = new ScreenCompiler(),
+        ScreenCompiler|ComponentWords|null $compiler = null,
     ) {
+        $this->compiler = $compiler instanceof ScreenCompiler ? $compiler : new ScreenCompiler(words: $compiler);
     }
 
     /**
