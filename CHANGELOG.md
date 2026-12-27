@@ -1,6 +1,24 @@
 # Changelog
 
 
+## [0.256.0](https://github.com/getmilpa/app-runtime/compare/v0.255.0...v0.256.0) (2026-12-27)
+
+
+### Features
+
+* **runtime:** add declarative repeat list primitive and keyless recipe:try sandbox ([6ee668f](https://github.com/getmilpa/app-runtime/commit/6ee668f466848dc9592da95180a86a431f7f69ec))
+* **web:** render every page without inline code for a strict Content-Security-Policy ([b7bab7c](https://github.com/getmilpa/app-runtime/commit/b7bab7c8d576483792c7ebd0fdfcbc52c9393ced))
+* **web:** strict CSP assets, bounded repeat primitive, keyless recipe:try, and fail-closed visibility ([937dd78](https://github.com/getmilpa/app-runtime/commit/937dd78493f4cc9e43cfb6b39bcd0415675fe41c))
+
+
+### Bug Fixes
+
+* **recipe:** declare recipe:try as the ephemeral write it is ([f003d44](https://github.com/getmilpa/app-runtime/commit/f003d44ac125ae951f38ea517a18fbc95e3428f2))
+* **web:** judge what a repeated part shows and serve files as their type ([4b3c539](https://github.com/getmilpa/app-runtime/commit/4b3c539dd7704ae560f342e01ba606b53065da3b))
+* **web:** refuse a key that repeat does not take ([d939d61](https://github.com/getmilpa/app-runtime/commit/d939d61d0b58ef0b1c4e043b0943ce4eaa3df040))
+* **web:** refuse a part that says when it is seen where nothing reads it ([13c5d56](https://github.com/getmilpa/app-runtime/commit/13c5d566ab42b81759a6810fe9727b36cef606ed))
+* **web:** refuse a repeat that would be declared and then not work ([55f6430](https://github.com/getmilpa/app-runtime/commit/55f6430ae4dd1f33584257ffac11b5e250435156))
+
 ## [0.255.0](https://github.com/getmilpa/app-runtime/compare/v0.254.2...v0.255.0) (2026-12-27)
 
 
