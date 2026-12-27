@@ -1,6 +1,16 @@
 # Changelog
 
 
+## [0.254.2](https://github.com/getmilpa/app-runtime/compare/v0.254.1...v0.254.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **theme:** keep the theme that was there and give it back ([bdbfa29](https://github.com/getmilpa/app-runtime/commit/bdbfa29f8ccb3c48dc60a12333acb4180e21e8df))
+* **web:** refuse a word as the child of a literal tree ([a1d7612](https://github.com/getmilpa/app-runtime/commit/a1d7612ec50fad62a9bd547ae57c4b3ef45388b1))
+* **web:** say why screen:types is empty when the live wire is closed ([29c4805](https://github.com/getmilpa/app-runtime/commit/29c4805224935e3ebc8a8d54b242f740cc7b99fe))
+* **worker:** ask whether the next worker would serve before leaving ([d077a89](https://github.com/getmilpa/app-runtime/commit/d077a8990acf89c750e2e73bf1f08d1aa4cda808))
+
 ## [0.254.1](https://github.com/getmilpa/app-runtime/compare/v0.254.0...v0.254.1) (2026-12-27)
 
 
