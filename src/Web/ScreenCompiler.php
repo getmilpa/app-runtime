@@ -129,7 +129,9 @@ final readonly class ScreenCompiler
      */
     public function proposed(array $definition, ?array $scopes): array
     {
-        $shown = $this->forReader($definition, $scopes);
+        $shown = $this->words !== null && self::hasWords($definition)
+            ? $this->forReader($definition, $scopes)
+            : $this->compilation($scopes)->kept($definition);
         ScreenTree::validate($shown['type'], $shown['props'], $this->registered()?->types() ?? $this->types);
         $this->judged($shown, $this->compilation([]));
 

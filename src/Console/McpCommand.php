@@ -142,7 +142,7 @@ final class McpCommand
         }
         $definition->takeInIncluded();
 
-        return $this->serve($definition, new JsonRpcService($registry, $dispatcher), $byTool, $identity);
+        return $this->serve($definition, new JsonRpcService($registry, $dispatcher), $byTool, $operations, $identity);
     }
 
     /**
@@ -153,8 +153,9 @@ final class McpCommand
      * enabled, a config written), it has already answered; it leaves so the next request meets the kernel of now.
      *
      * @param array<string, Operation> $byTool
+     * @param list<Operation>          $operations
      */
-    private function serve(KernelDefinition $definition, JsonRpcService $service, array $byTool, ?AuthContext $identity): int
+    private function serve(KernelDefinition $definition, JsonRpcService $service, array $byTool, array $operations, ?AuthContext $identity): int
     {
         while (($line = fgets($this->in)) !== false) {
             $line = trim($line);
@@ -171,7 +172,7 @@ final class McpCommand
                 continue;
             }
             /** @var array<string, mixed> $request */
-            $answer = $this->answer($request, $service, $byTool, $identity);
+            $answer = $this->answer($request, $service, $byTool, $operations, $identity);
             if ($answer !== null) {
                 $this->write($answer);
             }
@@ -189,10 +190,11 @@ final class McpCommand
      *
      * @param array<string, mixed>     $request
      * @param array<string, Operation> $byTool
+     * @param list<Operation>          $operations
      *
      * @return array<string, mixed>|null
      */
-    private function answer(array $request, JsonRpcService $service, array $byTool, ?AuthContext $identity): ?array
+    private function answer(array $request, JsonRpcService $service, array $byTool, array $operations, ?AuthContext $identity): ?array
     {
         $method = $request['method'] ?? null;
         if ($method === 'ping') {
@@ -207,7 +209,7 @@ final class McpCommand
         $answer = ($method === 'tools/call' ? ($this->door)($request, $byTool) : null)
             ?? $service->handle($request, self::caller((string) ($request['id'] ?? uniqid('mcp-', true)), $identity));
         if ($method === 'tools/list' && isset($answer['result']['tools'])) {
-            $answer['result']['tools'] = $this->listed($answer['result']['tools'], array_values($byTool));
+            $answer['result']['tools'] = $this->listed($answer['result']['tools'], $operations);
         }
 
         return $answer;
@@ -236,7 +238,11 @@ final class McpCommand
             }
             $of = $readiness->of($name);
             if ($of !== null) {
-                $tool['_meta'] = ['milpa/availability' => $of->state->value] + ($of->missing === [] ? [] : ['milpa/missing' => $of->missing]);
+                $existingMeta = \is_array($tool['_meta'] ?? null) ? $tool['_meta'] : [];
+                $tool['_meta'] = array_merge(
+                    $existingMeta,
+                    ['milpa/availability' => $of->state->value] + ($of->missing === [] ? [] : ['milpa/missing' => $of->missing]),
+                );
             }
             if ($of?->state === ReadinessState::Inoperative) {
                 $tool['description'] .= \sprintf(' [%s: %s]', $of->state->value, implode('; ', array_column($of->missing, 'reason')));

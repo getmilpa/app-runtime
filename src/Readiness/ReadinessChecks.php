@@ -138,6 +138,8 @@ final class ReadinessChecks
     {
         $said = SecretRedaction::inText(trim((string) preg_replace('/\s+/', ' ', $text)), $root);
 
-        return $root === null || \strlen($root) < 2 ? $said : str_replace($root, '.', $said);
+        $trimmed = $root === null ? '' : rtrim($root, '/');
+
+        return \strlen($trimmed) < 2 ? $said : str_replace($trimmed, '.', $said);
     }
 }

@@ -249,6 +249,7 @@ final class ComponentWords
     ): array {
         $word = $all[$name] ?? throw new InvalidScreenTree('type', "this house has no word «{$name}»");
         $budget->enter($depth, $pathPrefix);
+        self::refuseMarkup($word['composition'], $pathPrefix === '' ? 'composition' : $pathPrefix);
 
         $given = self::bindInputs($name, $word['inputs'], $props, $pathPrefix);
         $tree = self::substitute($word['composition'], $given);
