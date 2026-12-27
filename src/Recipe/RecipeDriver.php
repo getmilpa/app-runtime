@@ -63,7 +63,9 @@ final class RecipeDriver
 
         $steps = (new RecipeExpander())->expand($recipe, $v['verdict'], $v['domain'], $installed());
 
-        return $this->runSteps($steps, $recipe->name, $executor, $store, $sessionId);
+        $outcome = $this->runSteps($steps, $recipe->name, $executor, $store, $sessionId);
+
+        return $outcome['applied'] === true ? $outcome + ['kind' => $recipe->kind] : $outcome;
     }
 
     /**
@@ -124,7 +126,8 @@ final class RecipeDriver
     }
 
     /**
-     * Every step's own `guidance`, verbatim, for the steps that left one.
+     * Every step's own `guidance`, verbatim, for the steps that left one, less what a later step of this run did
+     * ({@see RecipeRemaining}).
      *
      * The ONE field read, and deliberately: `guidance` is where an operation puts what a human
      * still has to do, so relaying it needs no knowledge of any producer's result shape. Anything
@@ -135,15 +138,16 @@ final class RecipeDriver
      */
     private static function whatTheStepsSaidRemains(SequenceResult $result): array
     {
-        $said = [];
+        $said = $registered = [];
         foreach ($result->outcomes as $outcome) {
+            $registered[] = RecipeRemaining::registeredBy($outcome->step->operation, $outcome->step->arguments, $outcome->result);
             $guidance = \is_array($outcome->result) ? ($outcome->result['guidance'] ?? null) : null;
             if (\is_string($guidance) && trim($guidance) !== '') {
                 $said[] = ['operation' => $outcome->step->operation, 'guidance' => trim($guidance)];
             }
         }
 
-        return $said;
+        return RecipeRemaining::filterRegistered($said, array_values(array_filter($registered)));
     }
 
     /**

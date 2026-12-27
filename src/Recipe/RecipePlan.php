@@ -74,6 +74,8 @@ final readonly class RecipePlan
             'ok' => $error === null,
             'recipe' => $recipe->name,
             'plan_digest' => $digest,
+            'kind' => $recipe->kind,
+            'delivery' => $recipe->delivery(),
             'founds' => $recipe->foundation === null ? null : [
                 'domain' => $recipe->foundation['domain'],
                 'objective' => $recipe->foundation['objective'],

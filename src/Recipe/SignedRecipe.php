@@ -46,6 +46,9 @@ final class SignedRecipe
     /** @var list<array{operation: string, guidance: string}> */
     private array $remaining = [];
 
+    /** @var list<string> the plugins this run registered */
+    private array $registered = [];
+
     /** @var list<string> */
     private array $enabled = [];
 
@@ -142,13 +145,20 @@ final class SignedRecipe
             'applied' => $error === null,
             'paused' => false,
             'plan_digest' => $plan->report['plan_digest'],
+            'kind' => $plan->report['kind'],
             'composer_runs' => $this->runs,
             'capabilities_enabled' => $this->enabled,
             'executed_count' => \count(array_filter(array_column($this->steps, 'ok'))),
             'steps_total' => (int) ($plan->found !== null) + \count($plan->missing) + \count($plan->work),
             'steps' => $this->steps,
-            'remaining' => $this->remaining,
-        ] + array_filter(['error' => $error, 'reason' => $reason], \is_string(...));
+            'remaining' => RecipeRemaining::filterRegistered($this->remaining, $this->registered),
+        ] + array_filter([
+            'error' => $error,
+            'reason' => $reason,
+            // A run that stopped left neither a starter nor a whole scaffold.
+            'delivery' => $error === null ? $plan->report['delivery'] : null,
+            'note' => $error === null && $plan->report['kind'] === Recipe::KIND_SCAFFOLD ? $plan->report['delivery'] : null,
+        ], \is_string(...));
     }
 
     private function refresh(): void
@@ -212,6 +222,7 @@ final class SignedRecipe
         } finally {
             $this->steps[] = ['operation' => $operation->name, 'ok' => $ok];
         }
+        $this->registered = [...$this->registered, ...array_filter([RecipeRemaining::registeredBy($operation->name, $step->arguments, $result)])];
         $guidance = \is_array($result) ? $result['guidance'] ?? null : null;
         if (\is_string($guidance) && trim($guidance) !== '') {
             $this->remaining[] = ['operation' => $operation->name, 'guidance' => SecretRedaction::inText($guidance, $this->kernel->root())];
