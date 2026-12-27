@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.256.3](https://github.com/getmilpa/app-runtime/compare/v0.256.2...v0.256.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **recipe:** leave a refused house unfounded and say why a step failed ([5af7b03](https://github.com/getmilpa/app-runtime/commit/5af7b03a71531e507ee3bd44b759a47b22602fe6))
+* **recipe:** surface real batch/step failures, leave refused houses unfounded, and manage recipe:try previews ([357758b](https://github.com/getmilpa/app-runtime/commit/357758b27dc694d0509cc30f51d5a43e14826d10))
+
 ## [0.256.2](https://github.com/getmilpa/app-runtime/compare/v0.256.1...v0.256.2) (2026-12-27)
 
 
