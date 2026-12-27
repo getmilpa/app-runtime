@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.253.1](https://github.com/getmilpa/app-runtime/compare/v0.253.0...v0.253.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **framework:** end in 1 when framework:apply is refused ([8248526](https://github.com/getmilpa/app-runtime/commit/82485260e314f2740535093c44701e6e7f49548a))
+* **framework:** move the whole family before the entry of an old house ([9d4c4fb](https://github.com/getmilpa/app-runtime/commit/9d4c4fbc502d8d0a8924ec18298764280f81014c))
+
 ## [0.253.0](https://github.com/getmilpa/app-runtime/compare/v0.252.0...v0.253.0) (2026-12-26)
 
 
