@@ -1302,6 +1302,9 @@ leaves two `Host` values on it, and `milpa/http` answers 404 to those from 0.7 o
   that calls a method of `AppKernel` the installed runtime does not have is refused, and nothing is written.
 - **A house that requires `milpa/devtools` below 0.44.1 widens that first**, or Composer moves nothing:
   `composer require --dev --no-update 'milpa/devtools:>=0.44.1 <1.0'`.
+- **`framework:apply` ends in 1 when it is refused**, from 0.253.1 on: no git to come back with, no birth record, a release
+  that could not be fetched, or one the house does not boot with. It used to end in 0. With nothing left to take it still
+  ends in 0, so these steps can be run again.
 - **`framework:apply` leaves a file the house changed as it is.** `coa doctor` and `coa update` say so before the update
   and give the line to write there. An entry with an adaptation of its own is never refused, only asked about.
 - **They also name `src/Plugins/OperationsHttpPlugin/OperationsHttpPlugin.php` when it is older than 0.64.0**: it builds

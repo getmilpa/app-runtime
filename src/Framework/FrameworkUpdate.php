@@ -137,12 +137,12 @@ final class FrameworkUpdate
     {
         [$version, $ships, $refusal] = self::against($root, $version);
         if ($refusal !== null) {
-            return ['applied' => [], 'left' => [], 'refused' => $refusal];
+            return self::refused($refusal);
         }
 
         $rows = FrameworkReconciliation::rows($root, $ships);
         if ($rows === null) {
-            return ['applied' => [], 'left' => [], 'refused' => 'this house carries no birth record, so nothing can be judged safe to take'];
+            return self::refused('this house carries no birth record, so nothing can be judged safe to take');
         }
 
         $takeable = array_values(array_filter(
@@ -158,12 +158,13 @@ final class FrameworkUpdate
         ));
 
         if ($takeable === []) {
+            // Without `ok`: nothing was asked for that could not be done, and the steps of an upgrade can be run again.
             return ['applied' => [], 'left' => $left, 'refused' => 'nothing is safe to take: every file is either already the newest, one this house changed, or one whose original was never recorded'];
         }
 
         $blocked = self::gitCannotBeTheWayBack($root, array_column($takeable, 'path'));
         if ($blocked !== null) {
-            return ['applied' => [], 'left' => $left, 'refused' => $blocked];
+            return self::refused($blocked, $left);
         }
 
         // Fetched a second time, on purpose: the hashes came from a cache that could be days old, and
@@ -171,7 +172,7 @@ final class FrameworkUpdate
         // one to «what shall I write into this house».
         $tree = FrameworkRelease::fetch($version, $root);
         if ($tree === null) {
-            return ['applied' => [], 'left' => $left, 'refused' => 'the release could not be fetched to take its bytes from'];
+            return self::refused('the release could not be fetched to take its bytes from', $left);
         }
 
         // THE HOUSE AS IT WOULD BE BOOTS FIRST (greenhouse decisions/0515): with a witness, a release the house
@@ -180,7 +181,7 @@ final class FrameworkUpdate
         if ($taken['refused'] !== null) {
             FrameworkRelease::discard($tree);
 
-            return ['applied' => [], 'left' => $left, 'refused' => $taken['refused']] + $taken['said'];
+            return self::refused($taken['refused'], $left) + $taken['said'];
         }
         $applied = $taken['applied'];
         $said = $taken['said'];
@@ -195,6 +196,19 @@ final class FrameworkUpdate
         FrameworkRelease::discard($tree);
 
         return ['applied' => $applied, 'left' => $left] + $said;
+    }
+
+    /**
+     * Nothing was written, and `ok` says so to every surface: the exit code, the HTTP status and the MCP error read it,
+     * and an answer without it is taken for a success.
+     *
+     * @param list<array{path: string, why: string}> $left
+     *
+     * @return array{ok: false, applied: array{}, left: list<array{path: string, why: string}>, refused: string}
+     */
+    private static function refused(string $why, array $left = []): array
+    {
+        return ['ok' => false, 'applied' => [], 'left' => $left, 'refused' => $why];
     }
 
     /**

@@ -162,6 +162,7 @@ final readonly class FrameworkOperations implements CommandProvider
                 outputSchema: [
                     'type' => 'object',
                     'properties' => [
+                        'ok' => ['type' => 'boolean', 'description' => 'False when it was refused, and `refused` says why; absent otherwise'],
                         'applied' => ['type' => 'array', 'description' => 'The paths written'],
                         'left' => ['type' => 'array', 'description' => 'The paths deliberately not written, each with why'],
                         'refused' => ['type' => 'string', 'description' => 'Present when nothing was written at all, and why'],
