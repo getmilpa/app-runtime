@@ -1,6 +1,15 @@
 # Changelog
 
 
+## [0.256.1](https://github.com/getmilpa/app-runtime/compare/v0.256.0...v0.256.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **console:** answer serve --json in one line and normalize foundation:found paths ([8d84b78](https://github.com/getmilpa/app-runtime/commit/8d84b78894c19960c0ef6ed8811896778465c003))
+* **console:** answer serve --json in one line before serving ([7ecce5b](https://github.com/getmilpa/app-runtime/commit/7ecce5b6c00d9f22c9429395b14c1dd334dee491))
+* **foundation:** report the paths a person would type ([89cb8b2](https://github.com/getmilpa/app-runtime/commit/89cb8b2ccef6a65a242bc76cbfbc187adf4d5102))
+
 ## [0.256.0](https://github.com/getmilpa/app-runtime/compare/v0.255.0...v0.256.0) (2026-12-27)
 
 
