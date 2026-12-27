@@ -348,40 +348,16 @@ final class ScreenOperations implements CommandProvider
             ScreenTree::refuseAWholeSeenBySome($input);
             $compiled = $this->compiler->compile(trim((string) ($input['name'] ?? '')), $type, $input['props'] ?? [], $data);
         } catch (InvalidScreenTree $error) {
-            $types = $registry?->types() ?? $this->types;
-
-            return match (true) {
-                $error->path === 'name' => ['ok' => false, 'error' => $error->getMessage(), 'path' => 'name'],
-                $error->path === 'type' && !\in_array($type, $types, true) => ['ok' => false, 'error' => 'unknown component type', 'type' => $type, 'known' => $types],
-                default => ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()],
-            };
+            return self::invalidTreeResponse($error, $type, $registry?->types() ?? $this->types);
         }
         $definition = $compiled['definition'];
         $source = \is_array($definition['props']['source'] ?? null) ? $definition['props']['source'] : [];
         $ignored = $compiled['ignored'];
 
-        // A SCREEN IS MOUNTED WHERE NOTHING ELSE ANSWERS (greenhouse decisions/0567 §3). The store keeps one route
-        // for one screen; what the rest of the house serves is asked of its route table, and the refusal names
-        // who answers there — a mount that silently lost to another route would be a page nobody can find.
-        if (($input['route'] ?? null) !== null && $input['route'] !== '') {
-            try {
-                $route = ScreenRoute::parse($input['route']);
-            } catch (InvalidScreenTree) {
-                $route = null; // not a route: the store refuses it by name, below — one authority for what a route is
-            }
-            if ($route !== null && $this->routes !== null) {
-                foreach (($this->routes)() as $served) {
-                    $path = \is_string($served['path'] ?? null) ? $served['path'] : null;
-                    $name = \is_string($served['name'] ?? null) ? $served['name'] : '';
-                    if ($path === null || ! \in_array('GET', explode(' ', (string) ($served['method'] ?? '')), true)
-                        || str_starts_with($name, ScreenRoute::NAME_PREFIX) || ! ScreenRoute::answers($path, $route)) {
-                        continue;
-                    }
-                    $who = self::routeOwner($served, $name, $path, $route);
-
-                    return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'route', 'reason' => "GET {$route} is already served by {$who}; mount the screen at a route nothing else answers"];
-                }
-            }
+        // A SCREEN IS MOUNTED WHERE NOTHING ELSE ANSWERS (greenhouse decisions/0567 §3).
+        $conflict = $this->routeConflict($input['route'] ?? null);
+        if ($conflict !== null) {
+            return $conflict;
         }
 
         $result = $this->store->declare(['name' => $input['name'] ?? '', 'route' => $input['route'] ?? null] + $definition);
@@ -391,63 +367,141 @@ final class ScreenOperations implements CommandProvider
                 . '; «' . $definition['type'] . '» declares: ' . implode(', ', $compiled['declares']);
         }
 
-        // THE OPERATION DECLARES WHAT IT DEMONSTRATED (greenhouse decisions/0187). A served screen is
-        // real, verifiable evidence — a reader opens it at `servedAt` — but it is none of the three
-        // producer-shaped facts a work claim used to recognise. So the successful result carries a
-        // served-evidence receipt: a predicate («served») and its subject (the screen), the shape the
-        // judge reads by what it DEMONSTRATES rather than by who produced it. It rides the
-        // `session.tool_called` fact this call already leaves; nothing here indexes it a second time.
+        // THE OPERATION DECLARES WHAT IT DEMONSTRATED (greenhouse decisions/0187).
         if (($result['ok'] ?? false) === true
             && \is_string($result['screen'] ?? null)
             && \is_string($result['servedAt'] ?? null)
         ) {
-            // 🚨 THE RECEIPT IS EARNED, NOT ASSUMED (greenhouse evidence/0995). This emitted «served» for
-            // having STORED the screen, and a judge closes a work claim on that predicate (decisions/0187).
-            // Measured: it answered `predicate: served` for a screen whose page answered 500 — so an agent
-            // could have closed «I delivered the screen» over a broken page. Where the host can serve it,
-            // the page is requested through the same controller a browser reaches, and only a 200 earns
-            // the receipt. Anything else leaves the screen declared, and says it was not served.
-            $status = $this->serve !== null ? ($this->serve)($result['screen']) : null;
-            if ($this->serve !== null && $status !== 200) {
-                $result['served'] = false;
-                $result['status'] = $status;
-                $result['note'] = $status === null
-                    ? 'declared, but the page could not be requested here — no served evidence was recorded'
-                    : "declared, but its page answered HTTP {$status} — no served evidence was recorded; "
-                        . 'open ' . $result['servedAt'] . ' to see why';
-                // A LENT READING SAYS ITS AUDIENCE (greenhouse decisions/0484 §4). The check is anonymous on purpose,
-                // so a screen bound to a members-only reading answers it 401 — which is the reading working, not
-                // the page breaking. Say so, instead of sending the reader to find out why.
-                $audience = ReadingSource::is($source) ? $this->houseReadings()?->get($source['reading'])?->audience()->describe() : null;
-                if (\in_array($status, [401, 403], true) && $audience !== null && $audience !== 'public') {
-                    $result['audience'] = $audience;
-                    $result['note'] = "declared; its reading «{$source['reading']}» is shown only to {$audience}, so the anonymous check "
-                        . "answered HTTP {$status} and no served evidence was recorded — open {$result['servedAt']} signed in";
-                }
+            return $this->verifyServedPage($result, $source);
+        }
 
-                return $result;
+        return $result;
+    }
+
+    /**
+     * @param list<string> $types
+     *
+     * @return array<string, mixed>
+     */
+    private static function invalidTreeResponse(InvalidScreenTree $error, string $type, array $types): array
+    {
+        if ($error->path === 'name') {
+            return ['ok' => false, 'error' => $error->getMessage(), 'path' => 'name'];
+        }
+        if ($error->path === 'type' && !\in_array($type, $types, true)) {
+            return ['ok' => false, 'error' => 'unknown component type', 'type' => $type, 'known' => $types];
+        }
+
+        return ['ok' => false, 'error' => 'invalid screen tree', 'path' => $error->path, 'reason' => $error->getMessage()];
+    }
+
+    /**
+     * A screen is mounted where nothing else answers (greenhouse decisions/0567 §3).
+     *
+     * @return array<string, mixed>|null
+     */
+    private function routeConflict(mixed $rawRoute): ?array
+    {
+        if ($rawRoute === null || $rawRoute === '') {
+            return null;
+        }
+        try {
+            $route = ScreenRoute::parse($rawRoute);
+        } catch (InvalidScreenTree) {
+            return null; // not a route: the store refuses it by name — one authority for what a route is
+        }
+        if ($this->routes === null) {
+            return null;
+        }
+        foreach (($this->routes)() as $served) {
+            $path = \is_string($served['path'] ?? null) ? $served['path'] : null;
+            $name = \is_string($served['name'] ?? null) ? $served['name'] : '';
+            if ($path === null || !\in_array('GET', explode(' ', (string) ($served['method'] ?? '')), true)
+                || str_starts_with($name, ScreenRoute::NAME_PREFIX) || !ScreenRoute::answers($path, $route)) {
+                continue;
             }
+            $who = self::routeOwner($served, $name, $path, $route);
 
-            // AN EMPTY PAGE SAYS IT IS EMPTY, AND WHERE ROWS COME FROM (greenhouse decisions/0574 §8). Measured
-            // (evidence/1107): a resident got `ok` and `served` for a page that read «Nothing to read yet», and
-            // spent 21 model calls looking for a way to leave rows the house did not have.
-            $bound = isset($source['entity']) ? $source : null;
-            $public = $bound !== null && $this->publicRows !== null ? ($this->publicRows)($bound) : null;
-            if ($public !== null) {
-                $result['rows'] = ['public' => $public];
-                if ($public === 0) {
-                    $entity = substr((string) strrchr('\\' . $bound['entity'], '\\'), 1);
-                    $result['guidance'] = "The screen is declared and its page is served, but «{$entity}» has no public row yet: the page says there is "
-                        . "nothing to read. Leave the rows this work is born with by calling entity:seed (entity: {$entity}, rows: [{…}]) — "
-                        . 'not in a plugin\'s boot(), a seeder class or a sequence.';
-                }
-            }
+            return ['ok' => false, 'error' => 'invalid screen tree', 'path' => 'route', 'reason' => "GET {$route} is already served by {$who}; mount the screen at a route nothing else answers"];
+        }
 
-            $result['evidence'] = [
-                'predicate' => 'served',
-                'subject' => $result['screen'],
-                'servedAt' => $result['servedAt'],
-            ];
+        return null;
+    }
+
+    /**
+     * THE RECEIPT IS EARNED, NOT ASSUMED (greenhouse evidence/0995): where the host can serve the page, only
+     * HTTP 200 earns the `served` receipt.
+     *
+     * @param array<string, mixed> $result
+     * @param array<string, mixed> $source
+     *
+     * @return array<string, mixed>
+     */
+    private function verifyServedPage(array $result, array $source): array
+    {
+        $status = $this->serve !== null ? ($this->serve)($result['screen']) : null;
+        if ($this->serve !== null && $status !== 200) {
+            return $this->unservedPageResult($result, $source, $status);
+        }
+
+        $result = $this->attachEmptyRowsGuidance($result, $source);
+        $result['evidence'] = [
+            'predicate' => 'served',
+            'subject' => $result['screen'],
+            'servedAt' => $result['servedAt'],
+        ];
+
+        return $result;
+    }
+
+    /**
+     * @param array<string, mixed> $result
+     * @param array<string, mixed> $source
+     *
+     * @return array<string, mixed>
+     */
+    private function unservedPageResult(array $result, array $source, ?int $status): array
+    {
+        $result['served'] = false;
+        $result['status'] = $status;
+        $result['note'] = $status === null
+            ? 'declared, but the page could not be requested here — no served evidence was recorded'
+            : "declared, but its page answered HTTP {$status} — no served evidence was recorded; "
+                . 'open ' . $result['servedAt'] . ' to see why';
+        // A LENT READING SAYS ITS AUDIENCE (greenhouse decisions/0484 §4). The check is anonymous on purpose,
+        // so a screen bound to a members-only reading answers it 401 — which is the reading working, not
+        // the page breaking. Say so, instead of sending the reader to find out why.
+        $audience = ReadingSource::is($source) ? $this->houseReadings()?->get($source['reading'])?->audience()->describe() : null;
+        if (\in_array($status, [401, 403], true) && $audience !== null && $audience !== 'public') {
+            $result['audience'] = $audience;
+            $result['note'] = "declared; its reading «{$source['reading']}» is shown only to {$audience}, so the anonymous check "
+                . "answered HTTP {$status} and no served evidence was recorded — open {$result['servedAt']} signed in";
+        }
+
+        return $result;
+    }
+
+    /**
+     * AN EMPTY PAGE SAYS IT IS EMPTY, AND WHERE ROWS COME FROM (greenhouse decisions/0574 §8).
+     *
+     * @param array<string, mixed> $result
+     * @param array<string, mixed> $source
+     *
+     * @return array<string, mixed>
+     */
+    private function attachEmptyRowsGuidance(array $result, array $source): array
+    {
+        $bound = isset($source['entity']) ? $source : null;
+        $public = $bound !== null && $this->publicRows !== null ? ($this->publicRows)($bound) : null;
+        if ($public === null) {
+            return $result;
+        }
+        $result['rows'] = ['public' => $public];
+        if ($public === 0) {
+            $entity = substr((string) strrchr('\\' . $bound['entity'], '\\'), 1);
+            $result['guidance'] = "The screen is declared and its page is served, but «{$entity}» has no public row yet: the page says there is "
+                . "nothing to read. Leave the rows this work is born with by calling entity:seed (entity: {$entity}, rows: [{…}]) — "
+                . 'not in a plugin\'s boot(), a seeder class or a sequence.';
         }
 
         return $result;

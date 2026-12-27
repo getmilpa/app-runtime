@@ -121,34 +121,10 @@ final class HouseExecutedWork
         $last = null;
         $executed = $refused = $acts = 0;
         $reasons = $outside = $verbs = [];
-        // What the closure says of a verb is said of that verb too: where its last act stands, and what it lacks.
-        $say = static function (string $operation, int $seq, string $admission, ?string $reason = null, bool $ok = true, ?int $ran = null) use (&$verbs, &$reasons): void {
-            $verb = (new OperationId($operation))->canonical;
-            $held = $verbs[$verb]['missing'] ?? [];
-            $verbs[$verb] = ['seq' => $seq, 'ok' => $ok, 'admission' => $held !== [] && $reason === null ? $verbs[$verb]['admission'] : $admission,
-                'ran' => $ran ?? $verbs[$verb]['ran'] ?? null, 'missing' => $reason === null ? $held : [...$held, $reason]];
-            if ($reason !== null) {
-                $reasons[] = $reason;
-            }
-        };
         foreach ($stream as $event) {
             $payload = $event->payload;
             if ($event->type === GrantedCall::GRANTED) {
-                // A GRANT LIFTS THE CALL IT WAS GIVEN FOR, EVERY TIME IT WAS REFUSED (decided by Rod on 2026-10-09). A
-                // model retries a refused call and a later leg may meet it again; a person grants once, citing one of
-                // them — the frontier shows the latest — and nobody can cite the others any more. They are the same
-                // call: the same tool with the same arguments, which is what the grant's own fact says it was given
-                // for. Only what was PENDING: this is read in order, so the same call refused after the grant — its
-                // admission suspended since — waits on a person again. And only in this stream, which is one seat's.
-                $named = $payload['seq'] ?? null;
-                $tool = $payload['tool'] ?? null;
-                $call = $payload['arguments_sha256'] ?? null;
-                foreach ($waiting as $seq => $refusal) {
-                    if ($seq === $named || (\is_string($tool) && \is_string($call) && $refusal['tool'] === $tool && $refusal['call'] === $call)) {
-                        unset($waiting[$seq]);
-                    }
-                }
-
+                self::liftWaitingByGrant($payload, $waiting);
                 continue;
             }
             if ($event->type === OwnVerbRehearsal::EVENT) {
@@ -161,102 +137,20 @@ final class HouseExecutedWork
                     $ofWrites += isset($refusedWrites[$pointed]) ? 1 : 0;
                     unset($waiting[$pointed]);
                 }
-
                 continue;
             }
             if ($event->type === SessionEvent::ToolCalled->value && \is_string($payload['tool'] ?? null) && $built($payload['tool'])) {
-                $last = null;
-                if (($payload['mutating'] ?? false) !== true) {
-                    continue;
-                }
-                $result = json_decode(\is_string($payload['result'] ?? null) ? $payload['result'] : '', true);
-                if (($payload['ok'] ?? true) !== true) {
-                    $refusedWrites[$event->seq] = true;
-                    $said = \is_string($payload['result'] ?? null) ? $payload['result'] : '';
-                    if (\is_array($result) && ($result['ran_in_house'] ?? null) === true) {
-                        // THE VERB RAN AND SAID NO: the house records a refusal of the domain as a call that failed, with
-                        // what it left — nothing. It is an act, and it is not one that changed anything.
-                        $acts++;
-                        $refused++;
-                    } elseif (!\is_array($result)) {
-                        foreach (self::WAITS_ON_A_PERSON as $phrase => $says) {
-                            if (str_contains($said, $phrase)) {
-                                $arguments = \is_array($payload['arguments'] ?? null) ? $payload['arguments'] : [];
-                                $waiting[$event->seq] = ['tool' => $payload['tool'], 'call' => ConsentBridge::digest($arguments), 'says' => $says];
-
-                                break;
-                            }
-                        }
-                    }
-
-                    continue;
-                }
-                $acts++;
-                $answer = \is_array($result) ? (\is_array($result['output'] ?? null) ? $result['output'] : $result) : [];
-                if (($answer['ok'] ?? null) === false) {
-                    $refused++;
-
-                    continue;
-                }
-                $accepted[$event->seq] = $payload['tool'];
-                $last = $event->seq;
-
+                self::recordToolCall($event, $payload['tool'], $refusedWrites, $waiting, $accepted, $acts, $refused, $last);
                 continue;
             }
             if ($event->type !== SessionEvent::OperationExecuted->value || !\is_string($payload['environment'] ?? null)
                 || !\is_string($payload['operation'] ?? null) || !$built($payload['operation'])) {
                 continue;
             }
-            $operation = $payload['operation'];
-            if ($last !== null && (new OperationId($operation))->is($accepted[$last])) {
-                unset($accepted[$last]);
-            }
+            self::recordExecution($event, $payload['operation'], $payload['environment'], $admitted, $accepted, $last, $outside, $state, $executed, $verbs, $reasons);
             $last = null;
-            if ($payload['environment'] !== 'house') {
-                $say($operation, $event->seq, 'only_in_a_trial', "«{$operation}» ran in a {$payload['environment']}, not in the house (seq {$event->seq}): a rehearsal is not work");
-
-                continue;
-            }
-            $principal = \is_array($payload['executed_by'] ?? null) && ($payload['executed_by']['verified'] ?? false) === true
-                && \is_string($payload['executed_by']['principal'] ?? null) ? $payload['executed_by']['principal'] : null;
-            if ($admitted($operation, $principal) !== true) {
-                // ONE VERB FOR ONE PRINCIPAL IS ONE FACT, with every seq it ran at (greenhouse evidence/1324): a person
-                // admits it once. Said once per act, the same admission filled a verdict and pushed the others out.
-                $outside[$operation . "\0" . $principal] ??= [$operation, $principal, []];
-                $outside[$operation . "\0" . $principal][2][] = $event->seq;
-
-                continue;
-            }
-            if (($payload['changed'] ?? null) !== true) {
-                continue;
-            }
-            $say($operation, $event->seq, 'admitted', ran: $event->seq);
-            $executed++;
-            foreach (\is_array($payload['state'] ?? null) ? $payload['state'] : [] as $one) {
-                if (!\is_array($one) || !\is_string($one['path'] ?? null)) {
-                    continue;
-                }
-                $before = \is_string($one['before'] ?? null) ? $one['before'] : null;
-                if (isset($state[$one['path']]) && $state[$one['path']]['after'] !== $before) {
-                    $say($operation, $event->seq, 'admitted', "the state at «{$one['path']}» was changed by someone else between the acts at seq {$state[$one['path']]['seq']} and seq {$event->seq}");
-                }
-                $state[$one['path']] = ['after' => \is_string($one['after'] ?? null) ? $one['after'] : null, 'seq' => $event->seq];
-            }
         }
-        foreach ($outside as [$operation, $principal, $seqs]) {
-            $say($operation, $seqs[\count($seqs) - 1], 'not_admitted', "«{$operation}» ran in the house for «" . ($principal ?? 'nobody the house verified')
-                . '» outside any admission (' . (\count($seqs) > self::MAX_SEQS ? \count($seqs) . ' times, the last at seq ' . $seqs[\count($seqs) - 1] : 'seq ' . implode(', ', $seqs))
-                . '): only work a person admitted closes');
-        }
-        foreach ($accepted as $seq => $tool) {
-            $say($tool, $seq, 'without_a_receipt', "«{$tool}» was accepted and the house has no receipt of having run it (seq {$seq}): only what the house executed is work");
-        }
-        foreach ($waiting as $seq => $refusal) {
-            $say($refusal['tool'], $seq, 'waiting_on_a_person', "a call of «{$refusal['tool']}» was refused {$refusal['says']} (seq {$seq})", false);
-        }
-        if ($executed === 0 && $reasons === [] && $acts > 0 && $refused === $acts) {
-            $reasons[] = "the work of this session changed nothing the house keeps: {$acts} act" . ($acts === 1 ? '' : 's') . ', all refused by the domain';
-        }
+        self::summarizeUnresolved($outside, $accepted, $waiting, $executed, $acts, $refused, $verbs, $reasons);
         $left = [];
         foreach ($state as $path => $digest) {
             $left[] = ['path' => $path, 'after' => $digest['after']];
@@ -272,6 +166,210 @@ final class HouseExecutedWork
             // Each verb of a built capability the session used: its last act, where it stands and what it lacks.
             'verbs' => $verbs,
         ];
+    }
+
+    /**
+     * What the closure says of a verb is said of that verb too: where its last act stands, and what it lacks.
+     *
+     * @param array<string, array{seq: int, ok: bool, admission: string, ran: ?int, missing: list<string>}> $verbs
+     * @param list<string>                                                                                  $reasons
+     */
+    private static function say(
+        array &$verbs,
+        array &$reasons,
+        string $operation,
+        int $seq,
+        string $admission,
+        ?string $reason = null,
+        bool $ok = true,
+        ?int $ran = null,
+    ): void {
+        $verb = (new OperationId($operation))->canonical;
+        $held = $verbs[$verb]['missing'] ?? [];
+        $verbs[$verb] = ['seq' => $seq, 'ok' => $ok, 'admission' => $held !== [] && $reason === null ? $verbs[$verb]['admission'] : $admission,
+            'ran' => $ran ?? $verbs[$verb]['ran'] ?? null, 'missing' => $reason === null ? $held : [...$held, $reason]];
+        if ($reason !== null) {
+            $reasons[] = $reason;
+        }
+    }
+
+    /**
+     * A GRANT LIFTS THE CALL IT WAS GIVEN FOR, EVERY TIME IT WAS REFUSED (decided by Rod on 2026-10-09). A model
+     * retries a refused call and a later leg may meet it again; a person grants once, citing one of them — the
+     * frontier shows the latest — and nobody can cite the others any more. Only what was pending at grant time.
+     *
+     * @param array<string, mixed>                                        $payload
+     * @param array<int, array{tool: string, call: string, says: string}> $waiting
+     */
+    private static function liftWaitingByGrant(array $payload, array &$waiting): void
+    {
+        $named = $payload['seq'] ?? null;
+        $tool = $payload['tool'] ?? null;
+        $call = $payload['arguments_sha256'] ?? null;
+        foreach ($waiting as $seq => $refusal) {
+            if ($seq === $named || (\is_string($tool) && \is_string($call) && $refusal['tool'] === $tool && $refusal['call'] === $call)) {
+                unset($waiting[$seq]);
+            }
+        }
+    }
+
+    /**
+     * @param array<int, true>                                            $refusedWrites
+     * @param array<int, array{tool: string, call: string, says: string}> $waiting
+     * @param array<int, string>                                          $accepted
+     */
+    private static function recordToolCall(
+        Event $event,
+        string $tool,
+        array &$refusedWrites,
+        array &$waiting,
+        array &$accepted,
+        int &$acts,
+        int &$refused,
+        ?int &$last,
+    ): void {
+        $payload = $event->payload;
+        $last = null;
+        if (($payload['mutating'] ?? false) !== true) {
+            return;
+        }
+        $result = json_decode(\is_string($payload['result'] ?? null) ? $payload['result'] : '', true);
+        if (($payload['ok'] ?? true) !== true) {
+            $refusedWrites[$event->seq] = true;
+            $said = \is_string($payload['result'] ?? null) ? $payload['result'] : '';
+            if (\is_array($result) && ($result['ran_in_house'] ?? null) === true) {
+                // THE VERB RAN AND SAID NO: the house records a refusal of the domain as a call that failed, with
+                // what it left — nothing. It is an act, and it is not one that changed anything.
+                $acts++;
+                $refused++;
+            } elseif (!\is_array($result)) {
+                foreach (self::WAITS_ON_A_PERSON as $phrase => $says) {
+                    if (str_contains($said, $phrase)) {
+                        $arguments = \is_array($payload['arguments'] ?? null) ? $payload['arguments'] : [];
+                        $waiting[$event->seq] = ['tool' => $tool, 'call' => ConsentBridge::digest($arguments), 'says' => $says];
+
+                        break;
+                    }
+                }
+            }
+
+            return;
+        }
+        $acts++;
+        $answer = \is_array($result) ? (\is_array($result['output'] ?? null) ? $result['output'] : $result) : [];
+        if (($answer['ok'] ?? null) === false) {
+            $refused++;
+
+            return;
+        }
+        $accepted[$event->seq] = $tool;
+        $last = $event->seq;
+    }
+
+    /**
+     * @param \Closure(string, ?string): ?bool                                                              $admitted
+     * @param array<int, string>                                                                            $accepted
+     * @param array<string, array{string, ?string, list<int>}>                                              $outside
+     * @param array<string, array{after: ?string, seq: int}>                                                $state
+     * @param array<string, array{seq: int, ok: bool, admission: string, ran: ?int, missing: list<string>}> $verbs
+     * @param list<string>                                                                                  $reasons
+     */
+    private static function recordExecution(
+        Event $event,
+        string $operation,
+        string $environment,
+        \Closure $admitted,
+        array &$accepted,
+        ?int $last,
+        array &$outside,
+        array &$state,
+        int &$executed,
+        array &$verbs,
+        array &$reasons,
+    ): void {
+        $payload = $event->payload;
+        if ($last !== null && (new OperationId($operation))->is($accepted[$last])) {
+            unset($accepted[$last]);
+        }
+        if ($environment !== 'house') {
+            self::say($verbs, $reasons, $operation, $event->seq, 'only_in_a_trial', "«{$operation}» ran in a {$environment}, not in the house (seq {$event->seq}): a rehearsal is not work");
+
+            return;
+        }
+        $principal = \is_array($payload['executed_by'] ?? null) && ($payload['executed_by']['verified'] ?? false) === true
+            && \is_string($payload['executed_by']['principal'] ?? null) ? $payload['executed_by']['principal'] : null;
+        if ($admitted($operation, $principal) !== true) {
+            // ONE VERB FOR ONE PRINCIPAL IS ONE FACT, with every seq it ran at (greenhouse evidence/1324): a person
+            // admits it once. Said once per act, the same admission filled a verdict and pushed the others out.
+            $outside[$operation . "\0" . $principal] ??= [$operation, $principal, []];
+            $outside[$operation . "\0" . $principal][2][] = $event->seq;
+
+            return;
+        }
+        if (($payload['changed'] ?? null) !== true) {
+            return;
+        }
+        self::say($verbs, $reasons, $operation, $event->seq, 'admitted', ran: $event->seq);
+        $executed++;
+        self::recordStateChain($payload['state'] ?? null, $operation, $event->seq, $state, $verbs, $reasons);
+    }
+
+    /**
+     * @param array<string, array{after: ?string, seq: int}>                                                $state
+     * @param array<string, array{seq: int, ok: bool, admission: string, ran: ?int, missing: list<string>}> $verbs
+     * @param list<string>                                                                                  $reasons
+     */
+    private static function recordStateChain(
+        mixed $entries,
+        string $operation,
+        int $seq,
+        array &$state,
+        array &$verbs,
+        array &$reasons,
+    ): void {
+        foreach (\is_array($entries) ? $entries : [] as $one) {
+            if (!\is_array($one) || !\is_string($one['path'] ?? null)) {
+                continue;
+            }
+            $before = \is_string($one['before'] ?? null) ? $one['before'] : null;
+            if (isset($state[$one['path']]) && $state[$one['path']]['after'] !== $before) {
+                self::say($verbs, $reasons, $operation, $seq, 'admitted', "the state at «{$one['path']}» was changed by someone else between the acts at seq {$state[$one['path']]['seq']} and seq {$seq}");
+            }
+            $state[$one['path']] = ['after' => \is_string($one['after'] ?? null) ? $one['after'] : null, 'seq' => $seq];
+        }
+    }
+
+    /**
+     * @param array<string, array{string, ?string, list<int>}>                                              $outside
+     * @param array<int, string>                                                                            $accepted
+     * @param array<int, array{tool: string, call: string, says: string}>                                   $waiting
+     * @param array<string, array{seq: int, ok: bool, admission: string, ran: ?int, missing: list<string>}> $verbs
+     * @param list<string>                                                                                  $reasons
+     */
+    private static function summarizeUnresolved(
+        array $outside,
+        array $accepted,
+        array $waiting,
+        int $executed,
+        int $acts,
+        int $refused,
+        array &$verbs,
+        array &$reasons,
+    ): void {
+        foreach ($outside as [$operation, $principal, $seqs]) {
+            self::say($verbs, $reasons, $operation, $seqs[\count($seqs) - 1], 'not_admitted', "«{$operation}» ran in the house for «" . ($principal ?? 'nobody the house verified')
+                . '» outside any admission (' . (\count($seqs) > self::MAX_SEQS ? \count($seqs) . ' times, the last at seq ' . $seqs[\count($seqs) - 1] : 'seq ' . implode(', ', $seqs))
+                . '): only work a person admitted closes');
+        }
+        foreach ($accepted as $seq => $tool) {
+            self::say($verbs, $reasons, $tool, $seq, 'without_a_receipt', "«{$tool}» was accepted and the house has no receipt of having run it (seq {$seq}): only what the house executed is work");
+        }
+        foreach ($waiting as $seq => $refusal) {
+            self::say($verbs, $reasons, $refusal['tool'], $seq, 'waiting_on_a_person', "a call of «{$refusal['tool']}» was refused {$refusal['says']} (seq {$seq})", false);
+        }
+        if ($executed === 0 && $reasons === [] && $acts > 0 && $refused === $acts) {
+            $reasons[] = "the work of this session changed nothing the house keeps: {$acts} act" . ($acts === 1 ? '' : 's') . ', all refused by the domain';
+        }
     }
 
     /**

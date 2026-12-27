@@ -200,34 +200,70 @@ final readonly class RecordedEdit
      */
     private function source(mixed $reference, string $plugin, string $class, array &$seen): array
     {
-        if (!is_array($reference) || count($reference) !== 3 || !is_string($reference['session'] ?? null)
-            || $reference['session'] === '' || !is_int($reference['seq'] ?? null) || $reference['seq'] < 1
-            || !is_string($reference['sha256'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $reference['sha256'])) {
-            throw new \RuntimeException('Recorded source requires session, positive seq and a SHA256 of the complete proposal.');
-        }
+        $reference = self::assertSourceReference($reference);
         $identity = $reference['session'] . ':' . $reference['seq'];
         if (isset($seen[$identity]) || count($seen) >= self::MAX_DEPTH) {
             throw new \RuntimeException('Recorded repair source chain is cyclic or exceeds its depth limit.');
         }
         $seen[$identity] = true;
-        $events = $this->sessions->stream($reference['session']);
-        $indexed = [];
-        $previous = 0;
-        $previousCall = 0;
-        foreach ($events as $event) {
-            if ($event->seq <= $previous || $event->streamId !== SessionStore::PREFIX . $reference['session']) {
-                throw new \RuntimeException('Recorded proposal stream is invalid.');
-            }
-            $previous = $event->seq;
-            $indexed[$event->seq] = $event;
-            if ($event->seq < $reference['seq'] && $event->type === 'session.tool_called') {
-                $previousCall = $event->seq;
-            }
-        }
+        [$events, $indexed, $previousCall] = $this->indexSessionStream($reference['session'], $reference['seq']);
         $event = $indexed[$reference['seq']] ?? null;
         if (!$event instanceof Event || $event->type !== 'session.tool_called') {
             throw new \RuntimeException('Recorded source must identify a tool call in this app.');
         }
+        [$call, $input, $raw] = self::verifyProducerCall($event, $plugin, $class);
+        $witness = self::verifyEffectWitness($indexed, $event, $call, $input, $previousCall);
+        [$diagnostic, $trial] = self::verifyTrialReceipt($events, $witness, $call, $input, $raw, $previousCall);
+        [$subject, $baseline] = self::destination($diagnostic, $plugin, $class);
+        $content = $this->reconstructContent($call, $input, $trial, $plugin, $class, $subject, $baseline, $seen);
+        if (hash('sha256', $content) !== $reference['sha256'] || !self::judged($content, $subject, $diagnostic)) {
+            throw new \RuntimeException('Recorded proposal bytes do not match the source hash and native judgment.');
+        }
+        return ['content' => $content, 'subject' => $subject, 'baseline_sha256' => $baseline];
+    }
+
+    /**
+     * @return array{session: non-empty-string, seq: int<1, max>, sha256: string}
+     */
+    private static function assertSourceReference(mixed $reference): array
+    {
+        if (!is_array($reference) || count($reference) !== 3 || !is_string($reference['session'] ?? null)
+            || $reference['session'] === '' || !is_int($reference['seq'] ?? null) || $reference['seq'] < 1
+            || !is_string($reference['sha256'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $reference['sha256'])) {
+            throw new \RuntimeException('Recorded source requires session, positive seq and a SHA256 of the complete proposal.');
+        }
+
+        return ['session' => $reference['session'], 'seq' => $reference['seq'], 'sha256' => $reference['sha256']];
+    }
+
+    /**
+     * @return array{list<Event>, array<int, Event>, int}
+     */
+    private function indexSessionStream(string $session, int $targetSeq): array
+    {
+        $events = $this->sessions->stream($session);
+        $indexed = [];
+        $previous = 0;
+        $previousCall = 0;
+        foreach ($events as $event) {
+            if ($event->seq <= $previous || $event->streamId !== SessionStore::PREFIX . $session) {
+                throw new \RuntimeException('Recorded proposal stream is invalid.');
+            }
+            $previous = $event->seq;
+            $indexed[$event->seq] = $event;
+            if ($event->seq < $targetSeq && $event->type === 'session.tool_called') {
+                $previousCall = $event->seq;
+            }
+        }
+
+        return [$events, $indexed, $previousCall];
+    }
+
+    /**
+     * @return array{array<string, mixed>, array<string, mixed>, string}
+     */
+    private static function verifyProducerCall(Event $event, string $plugin, string $class): array
+    {
         $call = $event->payload;
         $input = $call['arguments'] ?? null;
         $raw = $call['result'] ?? null;
@@ -237,6 +273,17 @@ final readonly class RecordedEdit
             || !is_string($raw) || ($call['resultChars'] ?? null) !== mb_strlen($raw)) {
             throw new \RuntimeException('Recorded source is not a complete rejected producer for this plugin and class.');
         }
+
+        return [$call, $input, $raw];
+    }
+
+    /**
+     * @param array<int, Event>    $indexed
+     * @param array<string, mixed> $call
+     * @param array<string, mixed> $input
+     */
+    private static function verifyEffectWitness(array $indexed, Event $event, array $call, array $input, int $previousCall): Event
+    {
         $witness = is_int($call['effectObservationSeq'] ?? null) ? ($indexed[$call['effectObservationSeq']] ?? null) : null;
         if (!$witness instanceof Event || $witness->type !== 'session.effect_observed'
             || $witness->seq <= $previousCall || $witness->seq >= $event->seq
@@ -248,6 +295,19 @@ final readonly class RecordedEdit
         if (!$observation->known || $observation->diagnostics === [] || $observation->producer === FileEffectObserver::FINDING_ONLY) {
             throw new \RuntimeException('Recorded producer has no attributable rejection diagnostic.');
         }
+
+        return $witness;
+    }
+
+    /**
+     * @param list<Event>          $events
+     * @param array<string, mixed> $call
+     * @param array<string, mixed> $input
+     *
+     * @return array{array<string, mixed>, Event}
+     */
+    private static function verifyTrialReceipt(array $events, Event $witness, array $call, array $input, string $raw, int $previousCall): array
+    {
         $result = json_decode($raw, true);
         $diagnostic = $result['output']['diagnostic'] ?? null;
         if (!is_array($result) || ($result['schema'] ?? null) !== 'milpa.trial-authoring-failure/v1'
@@ -264,32 +324,48 @@ final readonly class RecordedEdit
             || ($trials[0]->payload['exit'] ?? null) !== 1) {
             throw new \RuntimeException('Recorded rejection is not linked to one failed native trial.');
         }
-        [$subject, $baseline] = self::destination($diagnostic, $plugin, $class);
+
+        return [$diagnostic, $trials[0]];
+    }
+
+    /**
+     * @param array<string, mixed> $call
+     * @param array<string, mixed> $input
+     * @param array<string, true>  $seen
+     */
+    private function reconstructContent(
+        array $call,
+        array $input,
+        Event $trial,
+        string $plugin,
+        string $class,
+        string $subject,
+        string $baseline,
+        array &$seen,
+    ): string {
         if ($call['tool'] === 'implement') {
             if (isset($input['mode']) || !is_string($input['content'] ?? null)) {
                 throw new \RuntimeException('Recorded repair requires a complete inline proposal, not a staged section.');
             }
-            $content = $input['content'];
-        } else {
-            $parent = $this->source($input['source'] ?? null, $plugin, $class, $seen);
-            if ($parent['subject'] !== $subject || $parent['baseline_sha256'] !== $baseline) {
-                throw new \RuntimeException('Recorded repair chain changed its destination baseline.');
-            }
-            $content = self::patch($parent['content'], $input['edits'] ?? null);
-            $execution = ['operation' => 'implement',
-                'arguments_digest' => EffectObservation::argumentsDigest(['plugin' => $plugin, 'class' => $class, 'content' => $content]),
-                'repair' => ['source' => $input['source'], 'source_sha256' => hash('sha256', $parent['content']),
-                    'subject' => $subject, 'baseline_sha256' => $baseline, 'submitted_sha256' => hash('sha256', $content)]];
-            $recordedExecution = $trials[0]->payload['execution'] ?? null;
-            if (!is_array($recordedExecution)
-                || EffectObservation::argumentsDigest($recordedExecution) !== EffectObservation::argumentsDigest($execution)) {
-                throw new \RuntimeException('Recorded repair does not bind the effective implementation input.');
-            }
+
+            return $input['content'];
         }
-        if (hash('sha256', $content) !== $reference['sha256'] || !self::judged($content, $subject, $diagnostic)) {
-            throw new \RuntimeException('Recorded proposal bytes do not match the source hash and native judgment.');
+        $parent = $this->source($input['source'] ?? null, $plugin, $class, $seen);
+        if ($parent['subject'] !== $subject || $parent['baseline_sha256'] !== $baseline) {
+            throw new \RuntimeException('Recorded repair chain changed its destination baseline.');
         }
-        return ['content' => $content, 'subject' => $subject, 'baseline_sha256' => $baseline];
+        $content = self::patch($parent['content'], $input['edits'] ?? null);
+        $execution = ['operation' => 'implement',
+            'arguments_digest' => EffectObservation::argumentsDigest(['plugin' => $plugin, 'class' => $class, 'content' => $content]),
+            'repair' => ['source' => $input['source'], 'source_sha256' => hash('sha256', $parent['content']),
+                'subject' => $subject, 'baseline_sha256' => $baseline, 'submitted_sha256' => hash('sha256', $content)]];
+        $recordedExecution = $trial->payload['execution'] ?? null;
+        if (!is_array($recordedExecution)
+            || EffectObservation::argumentsDigest($recordedExecution) !== EffectObservation::argumentsDigest($execution)) {
+            throw new \RuntimeException('Recorded repair does not bind the effective implementation input.');
+        }
+
+        return $content;
     }
 
     /**
