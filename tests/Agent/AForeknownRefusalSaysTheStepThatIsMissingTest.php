@@ -15,7 +15,11 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\Agent\AutonomyMode;
+use Milpa\Agent\Evidence;
+use Milpa\Agent\EvidenceKind;
 use Milpa\Agent\SessionStore;
+use Milpa\Agent\Todo;
+use Milpa\AppRuntime\Agent\ClosureVerdict;
 use Milpa\AppRuntime\Agent\ConsentBridge;
 use Milpa\AppRuntime\Agent\RecordedEdit;
 use Milpa\AppRuntime\Agent\SessionToolGate;
@@ -251,6 +255,37 @@ final class AForeknownRefusalSaysTheStepThatIsMissingTest extends TestCase
 
         $gate->refuse('edit', ['plugin' => 'Blog', 'class' => 'PostController', 'edits' => []]);
         self::assertFalse($gate->refusalWasForeknown('edit'), 'the next call of the same tool waits for a person, and says so');
+    }
+
+    public function testAForeknownRefusalRecordsZeroMutationAndDoesNotHoldClosure(): void
+    {
+        $this->sessions->setTodo('camino', new Todo('t1', 'Verify the blog plugin'));
+        $this->sessions->completeTodo('camino', 't1', new Evidence('e1', EvidenceKind::TestPassed, 'BlogTest', 't1'));
+
+        $refusal = $this->gate()->refuse('implement', ['plugin' => 'Blog', 'class' => 'MissingException', 'content' => '<?php']);
+        self::assertStringContainsString('Nothing ran and nobody was asked.', (string) $refusal);
+
+        $events = array_values(array_filter(
+            $this->sessions->stream('camino'),
+            static fn (Event $event): bool => $event->type === 'session.tool_called',
+        ));
+        self::assertCount(1, $events);
+        self::assertFalse($events[0]->payload['ok']);
+        self::assertFalse($events[0]->payload['mutating'], 'a pre-execution refusal touched nothing');
+
+        $session = $this->sessions->load('camino');
+        self::assertNotNull($session);
+        $closure = ClosureVerdict::derive($session, $this->sessions->facts('camino'), $this->sessions->stream('camino'));
+        self::assertTrue($closure['verified']);
+        self::assertSame([], $closure['reasons']);
+
+        // Control: an executed failed write outside a trial still records mutating=true and holds closure.
+        $this->sessions->recordToolCall('camino', 'edit', ['class' => 'MissingException'], '{"ok":false}', ok: false, mutating: true);
+        $after = $this->sessions->load('camino');
+        self::assertNotNull($after);
+        $rechecked = ClosureVerdict::derive($after, $this->sessions->facts('camino'), $this->sessions->stream('camino'));
+        self::assertFalse($rechecked['verified']);
+        self::assertContains('artifact MissingException has no current verification', $rechecked['reasons']);
     }
 
     /** @param list<string> $files paths the trial adds, relative to the app root */

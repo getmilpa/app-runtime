@@ -148,8 +148,9 @@ final class ClosureVerdict
         $owed = $house['owed'] ?? [];
         $observation = self::resolveHouseObservation($house, $ask, $verified, $planned, $hasTodos, $reasons);
 
-        $artifacts = PromotedVerifications::of($stream)->beside(array_values(array_filter($facts->workState()['artifacts'] ?? [], 'is_array')));
-        array_push($reasons, ...self::artifactObligationReasons($artifacts, $house, $observation, $summary, $hasEvidence));
+        $promoted = PromotedVerifications::of($stream);
+        $artifacts = $promoted->beside(array_values(array_filter($facts->workState()['artifacts'] ?? [], 'is_array')));
+        array_push($reasons, ...self::artifactObligationReasons($artifacts, $promoted, $house, $observation, $summary, $hasEvidence));
         // What the HOUSE saw, apart from what the session's own record lacks: it is said first (below).
         $seen = !$hasTodos && $house !== null && $observation === null && $house['lastChangeSeq'] !== null && $house['reason'] !== null
             ? [$house['reason']] : $notListing;
@@ -344,6 +345,7 @@ final class ClosureVerdict
      */
     private static function artifactObligationReasons(
         array $artifacts,
+        PromotedVerifications $promoted,
         ?array $house,
         ?array $observation,
         ClosureSummary $summary,
@@ -351,6 +353,9 @@ final class ClosureVerdict
     ): array {
         $reasons = [];
         foreach (array_filter($artifacts, static fn (array $entry): bool => ($entry['promoted']['state'] ?? null) !== 'current') as $key => $entry) {
+            if ($promoted->discardedOnly($entry)) {
+                continue;
+            }
             $verification = $entry['verification'] ?? null;
             $artifact = \is_array($entry['artifact'] ?? null) && \is_string($entry['artifact']['value'] ?? null)
                 ? $entry['artifact']['value']

@@ -427,6 +427,124 @@ final class AVerificationMadeInATrialCountsOnceItsBytesLandTest extends TestCase
         self::assertSame([['judge validate recorded red for Ledger'], $red], [$this->lacks(), $this->verification()['seq']]);
     }
 
+    /** An artifact whose every mutating attempt stayed inside discarded trials never reached the house and stops holding closure. */
+    public function testAnArtifactWrittenOnlyInADiscardedTrialDoesNotHoldClosure(): void
+    {
+        foreach (['fact', 'call'] as $door) {
+            $this->setUp();
+            $this->store->setTodo('s', new Todo('t1', 'Keep the ledger'));
+            $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::TestPassed, 'LedgerTest', 't1'));
+            $this->write('w1', 'abandoned', 'AbandonedInterface', 'src/Plugins/Rentals/Services/AbandonedInterface.php');
+
+            // Control 1: while the trial is open (or a discard failed), the artifact still holds closure.
+            self::assertSame(['artifact AbandonedInterface has no current verification'], $this->verdict()['reasons']);
+            $this->store->recordToolCall('s', 'sandbox_discard', ['workspace' => 'w1'], '{"ok":false,"discarded":"w1"}', mutating: true);
+            self::assertSame(['artifact AbandonedInterface has no current verification'], $this->verdict()['reasons']);
+
+            $door === 'fact'
+                ? $this->store->recordTrialDiscard('s', ['workspace' => 'w1'])
+                : $this->store->recordToolCall('s', 'sandbox_discard', ['workspace' => 'w1'], '{"ok":true,"discarded":"w1"}', mutating: true);
+
+            self::assertSame([true, []], [$this->verdict()['verified'], $this->verdict()['reasons']], $door);
+        }
+
+        // Control 2: discarding a trial supplies no positive verification evidence on its own.
+        $this->setUp();
+        $this->write('w1', 'abandoned', 'AbandonedInterface', 'src/Plugins/Rentals/Services/AbandonedInterface.php');
+        $this->store->recordTrialDiscard('s', ['workspace' => 'w1']);
+        self::assertFalse($this->verdict()['verified']);
+        self::assertSame(['no positive verification evidence recorded'], $this->verdict()['reasons']);
+
+        // Control 3: if a second open trial also touched the artifact, discarding only the first still holds closure.
+        $this->setUp();
+        $this->store->setTodo('s', new Todo('t1', 'Keep the ledger'));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::TestPassed, 'LedgerTest', 't1'));
+        $this->write('w1', 'one', 'AbandonedInterface', 'src/Plugins/Rentals/Services/AbandonedInterface.php');
+        $this->write('w2', 'two', 'AbandonedInterface', 'src/Plugins/Rentals/Services/AbandonedInterface.php');
+        $this->store->recordTrialDiscard('s', ['workspace' => 'w1']);
+        self::assertSame(['artifact AbandonedInterface has no current verification'], $this->verdict()['reasons']);
+
+        // Control 4: a direct write outside any trial still holds closure even after a trial for the same name is discarded.
+        $this->setUp();
+        $this->store->setTodo('s', new Todo('t1', 'Keep the ledger'));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::TestPassed, 'LedgerTest', 't1'));
+        $this->write('w1', 'one', 'AbandonedInterface', 'src/Plugins/Rentals/Services/AbandonedInterface.php');
+        $this->store->recordTrialDiscard('s', ['workspace' => 'w1']);
+        $this->store->recordToolCall('s', 'edit', ['class' => 'AbandonedInterface'], '{"ok":false}', ok: false, mutating: true);
+        self::assertSame(['artifact AbandonedInterface has no current verification'], $this->verdict()['reasons']);
+
+        // Control 5: a reused workspace ID reopened after a discard, or a pre-run stray discard, still holds closure.
+        $this->setUp();
+        $this->store->setTodo('s', new Todo('t1', 'Keep the ledger'));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::TestPassed, 'LedgerTest', 't1'));
+        $this->write('w1', 'first', 'FirstArtifact', 'src/Plugins/Rentals/Services/FirstArtifact.php');
+        $this->store->recordTrialDiscard('s', ['workspace' => 'w1']);
+        $this->write('w1', 'reopened', 'ReopenedArtifact', 'src/Plugins/Rentals/Services/ReopenedArtifact.php');
+        self::assertContains('artifact ReopenedArtifact has no current verification', $this->verdict()['reasons']);
+
+        $this->setUp();
+        $this->store->setTodo('s', new Todo('t1', 'Keep the ledger'));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::TestPassed, 'LedgerTest', 't1'));
+        $this->store->recordTrialDiscard('s', ['workspace' => 'w9']);
+        $this->write('w9', 'after-stray-discard', 'FreshArtifact', 'src/Plugins/Rentals/Services/FreshArtifact.php');
+        self::assertSame(['artifact FreshArtifact has no current verification'], $this->verdict()['reasons']);
+
+        // Control 6: an orphaned TrialRunRecorded closed by TrialDiscarded never leaks confinement to a later direct house write.
+        $this->setUp();
+        $this->store->setTodo('s', new Todo('t1', 'Keep the ledger'));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::TestPassed, 'LedgerTest', 't1'));
+        $this->trials['w1']['src/Plugins/Rentals/Services/DirectArtifact.php'] = ['status' => 'added', 'sha256' => self::sha('orphan')];
+        $this->ran('w1', 'implement');
+        $this->store->recordTrialDiscard('s', ['workspace' => 'w1']);
+        $this->store->recordToolCall('s', 'edit', ['class' => 'DirectArtifact'], '{"ok":true}', mutating: true);
+        self::assertSame(['artifact DirectArtifact has no current verification'], $this->verdict()['reasons']);
+
+        // Control 7: promoted trials (whether via TrialPromoted or call-only sandbox_promote) still hold closure even if later discarded.
+        $this->setUp();
+        $this->store->setTodo('s', new Todo('t1', 'Keep the ledger'));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::TestPassed, 'LedgerTest', 't1'));
+        $this->write('w1', 'unjudged', 'UnjudgedPromoted', 'src/Plugins/Rentals/Services/UnjudgedPromoted.php', says: null);
+        $this->promote('w1');
+        $this->store->recordTrialDiscard('s', ['workspace' => 'w1']);
+        self::assertSame(['artifact UnjudgedPromoted has no current verification'], $this->verdict()['reasons']);
+
+        $this->setUp();
+        $this->store->setTodo('s', new Todo('t1', 'Keep the ledger'));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::TestPassed, 'LedgerTest', 't1'));
+        $this->write('w1', 'call-promoted', 'CallPromoted', 'src/Plugins/Rentals/Services/CallPromoted.php', says: null);
+        $this->store->recordToolCall('s', 'sandbox_promote', ['workspace' => 'w1'], (string) json_encode([
+            'ok' => true,
+            'promoted' => ['src/Plugins/Rentals/Services/CallPromoted.php'],
+            'evidence' => ['predicate' => 'promoted', 'from' => ['workspace' => 'w1']],
+        ]), mutating: true);
+        $this->store->recordTrialDiscard('s', ['workspace' => 'w1']);
+        self::assertSame(['artifact CallPromoted has no current verification'], $this->verdict()['reasons']);
+
+        // Control 8: awaitingConfirmation or ok-less sandbox_discard never counts as discarded, and a red judge still holds closure.
+        $this->setUp();
+        $this->store->setTodo('s', new Todo('t1', 'Keep the ledger'));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::TestPassed, 'LedgerTest', 't1'));
+        $this->write('w1', 'pending', 'PendingDiscard', 'src/Plugins/Rentals/Services/PendingDiscard.php');
+        $this->store->recordToolCall('s', 'sandbox_discard', ['workspace' => 'w1'], '{"ok":true,"discarded":"w1"}', mutating: true, awaitingConfirmation: true);
+        $this->store->recordToolCall('s', 'sandbox_discard', ['workspace' => 'w1'], '{"discarded":"w1"}', mutating: true);
+        self::assertSame(['artifact PendingDiscard has no current verification'], $this->verdict()['reasons']);
+
+        $this->store->recordToolCall('s', 'validate', ['target' => 'PendingDiscard'], '{"ok":false,"checks":["static"]}', ok: false);
+        $this->store->recordTrialDiscard('s', ['workspace' => 'w1']);
+        self::assertSame(['judge validate recorded red for PendingDiscard'], $this->verdict()['reasons']);
+
+        // Control 9: a failed mutating write confined to a discarded trial stops holding closure once discarded.
+        $this->setUp();
+        $this->store->setTodo('s', new Todo('t1', 'Keep the ledger'));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::TestPassed, 'LedgerTest', 't1'));
+        $this->trials['w1']['src/Plugins/Rentals/Services/FailedInTrial.php'] = ['status' => 'added', 'sha256' => self::sha('bad')];
+        $this->ran('w1', 'implement');
+        $this->store->recordToolCall('s', 'implement', ['class' => 'FailedInTrial'], self::answer('w1', ['ok' => false]), ok: false, mutating: true);
+        self::assertSame(['artifact FailedInTrial has no current verification'], $this->verdict()['reasons']);
+        $this->store->recordTrialDiscard('s', ['workspace' => 'w1']);
+        self::assertSame([true, []], [$this->verdict()['verified'], $this->verdict()['reasons']]);
+    }
+
     private static function sha(string $bytes): string
     {
         return hash('sha256', $bytes);
