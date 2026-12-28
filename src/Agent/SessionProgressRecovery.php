@@ -19,8 +19,10 @@ use Milpa\AppRuntime\Operations\SessionResultOperation;
 use Milpa\Agent\ProgressReceipt;
 use Milpa\Agent\Session;
 use Milpa\Agent\SessionStore;
+use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Mutation;
 use Milpa\Command\Effect\ProfileComposition;
+use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
 
 /**
@@ -37,17 +39,22 @@ final readonly class SessionProgressRecovery
     }
 
     /**
-     * A stalled session can still recover its own recorded calls or make progress by writing.
-     * Check the effective mutation after composition (greenhouse decisions/0187, 0340).
+     * A stalled session can still recover its own recorded calls, launch governed executable work
+     * (such as sub-agent delegation), or make progress by writing. Check the effective mutation
+     * after composition (greenhouse decisions/0187, 0340).
      *
      * @param array<string, mixed> $arguments
      */
     public function refusal(Operation $operacion, array $arguments, ?ProfileComposition $composicion): ?string
     {
+        $lacksEffectiveMutation = $composicion !== null
+            ? $composicion->effective->mutation === Mutation::None
+            : ! $this->launchesExecutableWork($operacion, $arguments);
+
         if (
-            ($composicion === null || $composicion->effective->mutation === Mutation::None)
+            $lacksEffectiveMutation
             && $this->recoveryState() === true
-            && !$this->readsOwnRecordedCall($operacion, $arguments)
+            && ! $this->readsOwnRecordedCall($operacion, $arguments)
         ) {
             return 'Progress recovery: the last window produced no evidence, no artifact and closed no '
                 . 'todo, so more reading is not on the table. Do one of these now: materialize an '
@@ -102,8 +109,11 @@ final readonly class SessionProgressRecovery
         return array_values(array_filter($tools, function (string $tool) use ($operationFor, $isOwnLog): bool {
             $operation = $operationFor($tool);
 
-            return $operation !== null && ! $operation->mutating && ! $isOwnLog($operation)
-                && !$this->isRecordedReader($operation);
+            return $operation !== null
+                && ! $operation->mutating
+                && ! $this->launchesExecutableWork($operation)
+                && ! $isOwnLog($operation)
+                && ! $this->isRecordedReader($operation);
         }));
     }
 
@@ -166,6 +176,39 @@ final readonly class SessionProgressRecovery
         }
 
         return \count($selected) === 1 && $selected[0]->type === 'session.tool_called';
+    }
+
+    /**
+     * Non-mutating executable actions (such as sub-agent delegation) launch governed work rather
+     * than reading: their declared ceiling explicitly states a concrete mutation on an executable
+     * subject while keeping `mutating: false` so child mutations are judged at the child's gate.
+     * Unclassified operations (`Unknown`) and data-only channels (`Subject::Data`) stay closed.
+     * When call arguments are present, also evaluate {@see Operation::ceilingForCall()} so a
+     * dry-run or certified rehearsal lowering the call to `Mutation::None` stays refused.
+     *
+     * @param array<string, mixed>|null $arguments
+     */
+    private function launchesExecutableWork(Operation $operation, ?array $arguments = null): bool
+    {
+        if ($operation->mutating) {
+            return false;
+        }
+
+        if (! self::isExecutableMutation($operation->effectCeiling())) {
+            return false;
+        }
+
+        if ($arguments === null) {
+            return true;
+        }
+
+        return self::isExecutableMutation($operation->ceilingForCall($arguments));
+    }
+
+    private static function isExecutableMutation(EffectProfile $profile): bool
+    {
+        return $profile->subject === Subject::Executable
+            && ($profile->mutation === Mutation::Persistent || $profile->mutation === Mutation::Ephemeral);
     }
 
     /** A declared reader contract, never an exemption based on a coinciding tool name. */

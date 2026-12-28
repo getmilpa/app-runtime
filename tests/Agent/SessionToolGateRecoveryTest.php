@@ -18,6 +18,8 @@ use Milpa\Agent\AutonomyMode;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\AppRuntime\Agent\SessionToolGate;
+use Milpa\AppRuntime\Agent\SterileLoopGuard;
+use Milpa\AppRuntime\Agent\SubAgentSpawner;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Externality;
@@ -172,6 +174,86 @@ final class SessionToolGateRecoveryTest extends TestCase
         $this->events->append(new Event(SessionStore::PREFIX . 's-1', 'session.debt_signaled', ['digest' => 'gap'], $this->events->nextSeq()));
 
         self::assertNotNull($gate->refuse('inspect', []));
+    }
+
+    public function testStallDoesNotBlockDelegationAsAReadAndKeepsConfirmationAndLoopGuardIntact(): void
+    {
+        $this->events = new InMemoryEventStore();
+        $this->store = new SessionStore($this->events);
+        $this->store->start('s-1', 'Build the domain', AutonomyMode::Auto);
+        $spawner = new SubAgentSpawner(
+            $this->store,
+            's-1',
+            static fn (): array => throw new \LogicException('gate checks contracts without running children'),
+        );
+        $this->recordStall();
+
+        // Without prior grant, agent_spawn and agent_resume reach confirmation (not progress recovery).
+        $sessionBeforeGrant = $this->store->load('s-1');
+        self::assertNotNull($sessionBeforeGrant);
+        $gateBeforeGrant = new SessionToolGate(
+            $this->store,
+            $sessionBeforeGrant,
+            [$this->readOp(), $this->mutatingOp()],
+            contractProducers: [$spawner],
+        );
+        $ask = $gateBeforeGrant->refuse('agent_spawn', ['brief' => 'Build plugin']);
+        self::assertNotNull($ask);
+        self::assertStringNotContainsString('Progress recovery:', $ask);
+        self::assertStringNotContainsString('more reading is not on the table', $ask);
+        self::assertFalse($gateBeforeGrant->recoveryRefusalWasHidden('agent_spawn'));
+        self::assertSame('perm:agent_spawn', $this->store->load('s-1')?->question?->id);
+        $this->store->answer('s-1', 'perm:agent_spawn', 'sí');
+        $this->store->grant('s-1', 'agent_spawn');
+
+        $sessionBeforeResumeGrant = $this->store->load('s-1');
+        self::assertNotNull($sessionBeforeResumeGrant);
+        $gateBeforeResumeGrant = new SessionToolGate(
+            $this->store,
+            $sessionBeforeResumeGrant,
+            [$this->readOp(), $this->mutatingOp()],
+            contractProducers: [$spawner],
+        );
+        $askResume = $gateBeforeResumeGrant->refuse('agent_resume', ['sub_session' => 's-1.sub-abc123']);
+        self::assertNotNull($askResume);
+        self::assertStringNotContainsString('Progress recovery:', $askResume);
+        self::assertStringNotContainsString('more reading is not on the table', $askResume);
+        self::assertFalse($gateBeforeResumeGrant->recoveryRefusalWasHidden('agent_resume'));
+        self::assertSame('perm:agent_resume', $this->store->load('s-1')?->question?->id);
+        $this->store->answer('s-1', 'perm:agent_resume', 'sí');
+        $this->store->grant('s-1', 'agent_resume');
+        $sessionAfterGrant = $this->store->load('s-1');
+        self::assertNotNull($sessionAfterGrant);
+        $loopGuard = new SterileLoopGuard();
+        $gateAfterGrant = new SessionToolGate(
+            $this->store,
+            $sessionAfterGrant,
+            [$this->readOp(), $this->mutatingOp()],
+            vigiaDeBucle: $loopGuard,
+            contractProducers: [$spawner],
+        );
+
+        self::assertSame(
+            ['inspect', 'agent_message', 'agent_roles'],
+            $gateAfterGrant->recoveryHiddenTools(['inspect', 'materialize', 'agent_spawn', 'agent_resume', 'agent_message', 'agent_roles']),
+        );
+        self::assertNull($gateAfterGrant->refuse('agent_spawn', ['brief' => 'Build plugin']));
+        self::assertNull($gateAfterGrant->refuse('agent_resume', ['sub_session' => 's-1.sub-abc123']));
+        self::assertStringStartsWith('Progress recovery:', (string) $gateAfterGrant->refuse('inspect', []));
+        self::assertStringStartsWith('Progress recovery:', (string) $gateAfterGrant->refuse('agent_message', ['to' => 's-1.sub-abc123', 'message' => 'note']));
+        self::assertStringStartsWith('Progress recovery:', (string) $gateAfterGrant->refuse('agent_roles', []));
+
+        // Negative control: recording a successful agent_spawn (mutating: false) does not clear the stall on its own.
+        $gateAfterGrant->recorded('agent_spawn', ['brief' => 'Build plugin'], '{"ok":true,"report":"done","sub_session":"s-1.sub-abc123","steps":1}', true);
+        self::assertStringStartsWith('Progress recovery:', (string) $gateAfterGrant->refuse('inspect', []));
+
+        // Negative control: SterileLoopGuard still stops repeated identical failed agent_spawn calls during a stall.
+        $badArgs = ['brief' => 'Build plugin', 'role' => 'nonexistent'];
+        $gateAfterGrant->recorded('agent_spawn', $badArgs, '{"ok":false,"error":"unknown role"}', false);
+        $gateAfterGrant->recorded('agent_spawn', $badArgs, '{"ok":false,"error":"unknown role"}', false);
+        $loopRefusal = $gateAfterGrant->refuse('agent_spawn', $badArgs);
+        self::assertNotNull($loopRefusal);
+        self::assertStringContainsString('unknown role', $loopRefusal);
     }
 
     // --- helpers ---

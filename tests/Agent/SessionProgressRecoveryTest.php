@@ -17,10 +17,17 @@ namespace Milpa\AppRuntime\Tests\Agent;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\SessionProgressRecovery;
 use Milpa\AppRuntime\Agent\SessionToolGate;
+use Milpa\AppRuntime\Agent\SubAgentSpawner;
+use Milpa\AppRuntime\Operations\DryRunOperation;
 use Milpa\AppRuntime\Operations\SessionArgumentOperation;
 use Milpa\AppRuntime\Operations\SessionResultOperation;
+use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
+use Milpa\Command\Effect\Externality;
+use Milpa\Command\Effect\Mutation;
 use Milpa\Command\Effect\ProfileComposition;
+use Milpa\Command\Effect\Reversibility;
+use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\EventStoreInterface;
@@ -114,6 +121,137 @@ final class SessionProgressRecoveryTest extends TestCase
         $blocked = $recovery->refusal($reader, ['session' => 's', 'seq' => $this->callSeq], null);
         self::assertStringStartsWith('Progress recovery:', (string) $blocked);
         self::assertNull($recovery->context([], static fn (): ?Operation => null)['active']);
+    }
+
+    public function testStalledSessionAllowsExecutableDelegationWhileKeepingReadsAndUnclassifiedClosed(): void
+    {
+        $this->stall();
+        $spawner = new SubAgentSpawner(
+            $this->store,
+            's',
+            static fn (): array => throw new \LogicException('contract lookup must not execute a child'),
+        );
+        $spawn = $spawner->operation();
+        $resume = $spawner->resumeOperation();
+        $message = $spawner->messageOperation();
+        $roles = $spawner->rolesOperation();
+        $unclassified = new Operation('unclassified', 'No declared effect profile.', null);
+        $rehearsedExec = new Operation(
+            'rehearsed_exec',
+            'Mutating executable operation.',
+            null,
+            mutating: true,
+            effects: new EffectProfile(
+                Mutation::Persistent,
+                Externality::None,
+                Reversibility::Irreversible,
+                Authority::WriteAsUser,
+                subject: Subject::Executable,
+            ),
+        );
+        $ephemeralExec = new Operation(
+            'ephemeral_exec',
+            'Non-mutating ephemeral executable operation.',
+            null,
+            mutating: false,
+            effects: new EffectProfile(
+                Mutation::Ephemeral,
+                Externality::None,
+                Reversibility::ManualRecovery,
+                Authority::WriteAsUser,
+                subject: Subject::Executable,
+            ),
+        );
+        $dryRunExec = new DryRunOperation(
+            'dry_run_exec',
+            'Non-mutating executable operation supporting dry-run rehearsal.',
+            null,
+            mutating: false,
+            effects: new EffectProfile(
+                Mutation::Persistent,
+                Externality::None,
+                Reversibility::Irreversible,
+                Authority::WriteAsUser,
+                subject: Subject::Executable,
+            ),
+        );
+        $unknownMutationExec = new Operation(
+            'unknown_mut_exec',
+            'Unknown mutation on executable subject.',
+            null,
+            mutating: false,
+            effects: new EffectProfile(
+                Mutation::Unknown,
+                Externality::None,
+                Reversibility::Irreversible,
+                Authority::WriteAsUser,
+                subject: Subject::Executable,
+            ),
+        );
+        $unknownSubjectMut = new Operation(
+            'unknown_subj_mut',
+            'Persistent mutation on unknown subject.',
+            null,
+            mutating: false,
+            effects: new EffectProfile(
+                Mutation::Persistent,
+                Externality::None,
+                Reversibility::Irreversible,
+                Authority::WriteAsUser,
+                subject: Subject::Unknown,
+            ),
+        );
+        $configSubjectMut = new Operation(
+            'config_subj_mut',
+            'Persistent mutation on configuration subject.',
+            null,
+            mutating: false,
+            effects: new EffectProfile(
+                Mutation::Persistent,
+                Externality::None,
+                Reversibility::Irreversible,
+                Authority::WriteAsUser,
+                subject: Subject::Configuration,
+            ),
+        );
+
+        $tools = [
+            'agent_spawn' => $spawn,
+            'agent_resume' => $resume,
+            'agent_message' => $message,
+            'agent_roles' => $roles,
+            'unclassified' => $unclassified,
+            'rehearsed_exec' => $rehearsedExec,
+            'ephemeral_exec' => $ephemeralExec,
+            'dry_run_exec' => $dryRunExec,
+            'unknown_mut_exec' => $unknownMutationExec,
+            'unknown_subj_mut' => $unknownSubjectMut,
+            'config_subj_mut' => $configSubjectMut,
+        ];
+        $resolve = static fn (string $name): ?Operation => $tools[$name] ?? null;
+        $neverOwnLog = static fn (): bool => false;
+
+        // Positive controls: declared non-mutating executable contracts stay visible and are not refused as reads.
+        self::assertSame(
+            ['agent_message', 'agent_roles', 'unclassified', 'unknown_mut_exec', 'unknown_subj_mut', 'config_subj_mut'],
+            $this->recovery->hiddenTools(array_keys($tools), $resolve, $neverOwnLog),
+        );
+        self::assertNull($this->recovery->refusal($spawn, ['brief' => 'implement domain'], null));
+        self::assertNull($this->recovery->refusal($resume, ['sub_session' => 's.sub-123456'], null));
+        self::assertNull($this->recovery->refusal($ephemeralExec, [], null));
+        self::assertNull($this->recovery->refusal($dryRunExec, ['dry_run' => false], null));
+
+        // Negative controls: dry-run rehearsal on non-mutating executable op, partial classifications,
+        // data channels, reads, unclassified ops, rehearsed reads, and uncomposed writes all stay blocked.
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($dryRunExec, ['dry_run' => true], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($unknownMutationExec, [], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($unknownSubjectMut, [], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($configSubjectMut, [], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($message, ['to' => 's.sub-123456', 'message' => 'hi'], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($roles, [], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($unclassified, [], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($rehearsedExec, ['dry_run' => true], new ProfileComposition(EffectProfile::readOnly(), [])));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($rehearsedExec, [], null));
     }
 
     private function stall(): void
