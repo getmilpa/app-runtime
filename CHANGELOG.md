@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.257.2](https://github.com/getmilpa/app-runtime/compare/v0.257.1...v0.257.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **agent:** tighten closure verdict and prose promotion staging guards ([#1036](https://github.com/getmilpa/app-runtime/issues/1036)) ([9e34b29](https://github.com/getmilpa/app-runtime/commit/9e34b2951ac9b18edb42c811d162b9655c2690e4))
+
 ## [0.257.1](https://github.com/getmilpa/app-runtime/compare/v0.257.0...v0.257.1) (2026-12-27)
 
 
