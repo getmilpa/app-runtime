@@ -185,6 +185,7 @@ final class DeliveryTargetGateTest extends TestCase
         self::assertCount(1, $calls);
         self::assertSame($args, $calls[0]->payload['arguments']);
         self::assertFalse($calls[0]->payload['ok']);
+        self::assertFalse($calls[0]->payload['mutating']);
         $receipt = ProgressReceipt::of($rows, 0, end($rows)->seq);
         self::assertSame(ProgressReceipt::STALLED, $receipt->progress);
         self::assertSame(0, $receipt->newArtifacts);

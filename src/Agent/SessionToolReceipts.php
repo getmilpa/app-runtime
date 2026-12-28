@@ -178,6 +178,7 @@ final class SessionToolReceipts
         callable $operationFor,
         callable $approvedPromotion,
         bool $refusingForAStall = false,
+        bool $mutated = true,
     ): void {
         $id = $this->matchingAttempt($tool, $arguments);
         if ($id !== null && $this->receiptAttempts[$id]['planned']) {
@@ -222,7 +223,7 @@ final class SessionToolReceipts
         if ($operacion?->name === 'sandbox:promote' && $ok) {
             $this->recordPromotion($arguments, $result, $approvedPromotion);
         }
-        $this->recordResult($operacion, $tool, $arguments, $result, $ok);
+        $this->recordResult($operacion, $tool, $arguments, $result, $ok, $mutated);
     }
 
     /**
@@ -251,7 +252,7 @@ final class SessionToolReceipts
     }
 
     /** @param array<string, mixed> $arguments */
-    private function recordResult(?Operation $operacion, string $tool, array $arguments, string $result, bool $ok): void
+    private function recordResult(?Operation $operacion, string $tool, array $arguments, string $result, bool $ok, bool $mutated = true): void
     {
         // EL LOG GUARDA LO QUE LA HERRAMIENTA CONTESTÓ. El recorte vive en `Session::window()`,
         // que es el único consumidor con escasez de espacio.
@@ -287,7 +288,7 @@ final class SessionToolReceipts
             $keptArguments,
             $kept,
             $ok,
-            $operacion instanceof Operation && $operacion->mutating && !$nadaCambio,
+            $mutated && $operacion instanceof Operation && $operacion->mutating && !$nadaCambio,
             mb_strlen($kept),
             // PEDIR NO ES HABER HECHO, y esta compuerta tiene la respuesta delante.
             //

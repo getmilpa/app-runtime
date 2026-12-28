@@ -17,12 +17,17 @@ namespace Milpa\AppRuntime\Tests\Agent;
 use Milpa\Agent\AutonomyMode;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\SessionToolGate;
+use Milpa\AppRuntime\Agent\TrialInputAttempt;
 use Milpa\AppRuntime\Agent\TrialRouter;
+use Milpa\AppRuntime\Agent\TrialRun;
 use Milpa\AppRuntime\Agent\TrialRunner;
+use Milpa\AppRuntime\Agent\TrialStagingAttribution;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
+use Milpa\AppRuntime\Agent\TrialWriteBoundary;
 use Milpa\AppRuntime\Agent\WhatAPromotionLands;
 use Milpa\AppRuntime\Operations\SessionOperations;
 use Milpa\AppRuntime\Operations\TrialOperations;
+use Milpa\AppRuntime\Operations\TrialPromotionStagingGuard;
 use Milpa\Command\Operation;
 use Milpa\Container\DIContainer;
 use Milpa\EventStore\Event;
@@ -152,6 +157,135 @@ final class ThePromotionQuestionTellsWhatNoDoesTest extends TestCase
         self::assertNull($store->load('s-1')?->question);
     }
 
+    /**
+     * R5 (greenhouse decisions/0655): an unfinished `.milpa-part` draft (`active_standalone_part`) is manual-only
+     * and must NEVER be offered for promotion automatically from answer prose — even when the answer names the
+     * workspace. An explicit `sandbox:promote` call still preserves the 0655 manual handoff path.
+     */
+    public function testR5AnswerNamingAnUnfinishedStandalonePartRaisesNoPromotionQuestion(): void
+    {
+        $partWs = 'wdea73251b0573661';
+        $this->standalonePartTrial($partWs);
+        [$gate, $store] = $this->gate(seen: [$partWs]);
+        $streamBefore = count($store->stream('s-1'));
+
+        $line = $gate->askWhatTheAnswerNames("I cannot finish in {$partWs} and will not promote it.");
+
+        self::assertNull($line);
+        self::assertNull($store->load('s-1')?->question, 'prose naming a partial draft must not open perm:sandbox:promote');
+        self::assertCount($streamBefore, $store->stream('s-1'), 'skipping an unpromotable workspace must append zero stream events');
+        self::assertNotNull(TrialWorkspace::open($this->root, $partWs), 'partial trial stays alive');
+
+        // When prose names an unfinished partial first and a clean ready trial second, the partial is skipped and the ready one is asked.
+        $this->trialWithChange();
+        [$bothGate, $bothStore] = $this->gate(seen: [$partWs, self::WS]);
+        $asked = $bothGate->askWhatTheAnswerNames("Left {$partWs} unfinished; ready work is in " . self::WS . '.');
+        self::assertNotNull($asked);
+        self::assertStringContainsString(self::WS, (string) $bothStore->load('s-1')?->question?->question);
+
+        // Positive control (0655 compatibility): an explicit sandbox_promote call on the attributed standalone part still pauses for manual approval.
+        $manual = $gate->refuse('sandbox_promote', ['workspace' => $partWs]);
+        self::assertNotNull($manual);
+        self::assertSame('perm:sandbox:promote', $store->load('s-1')?->question?->id);
+        self::assertStringContainsString('The agent wants to promote trial «' . $partWs . '»', (string) $store->load('s-1')?->question?->question);
+    }
+
+    /** R6: `active_composable` and `pending_corrupt` never open prose promotion; `cleaned` (finished staging) still does. */
+    public function testR6ComposableAndCorruptStagingStaySilentWhileCleanedStagingStillAsks(): void
+    {
+        $corruptWs = 'w1122334455667788';
+        $ws = TrialWorkspace::materialize($this->root, $corruptWs, \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
+        mkdir($ws->copy . '/src/Plugins/Owned', 0o700, true);
+        file_put_contents($ws->copy . '/src/Plugins/Owned/Probe.php.milpa-part', "<?php\n");
+
+        [$gate, $store] = $this->gate(seen: [$corruptWs]);
+        $beforeCorrupt = count($store->stream('s-1'));
+        self::assertNull($gate->askWhatTheAnswerNames("Partial left in {$corruptWs}."));
+        self::assertNull($store->load('s-1')?->question);
+        self::assertCount($beforeCorrupt, $store->stream('s-1'));
+
+        $composableWs = 'w2233445566778899';
+        $composable = $this->standalonePartTrial($composableWs);
+        file_put_contents($composable->copy . '/tests/Plugins/Owned/ProbeTest.php', "<?php\n");
+        self::assertSame('active_composable', TrialPromotionStagingGuard::state($composable, $composable->diff())->name);
+
+        [$compGate, $compStore] = $this->gate(seen: [$composableWs]);
+        $beforeComp = count($compStore->stream('s-1'));
+        self::assertNull($compGate->askWhatTheAnswerNames("Mixed partial left in {$composableWs}."));
+        self::assertNull($compStore->load('s-1')?->question);
+        self::assertCount($beforeComp, $compStore->stream('s-1'));
+
+        // Positive control: once the `.milpa-part` draft is finished (`cleaned`), prose naming the workspace still offers promotion.
+        $cleanedWs = 'w33445566778899aa';
+        $cleaned = $this->cleanedStagingTrial($cleanedWs);
+        self::assertSame('cleaned', TrialPromotionStagingGuard::state($cleaned, $cleaned->diff())->name);
+
+        [$cleanGate, $cleanStore] = $this->gate(seen: [$cleanedWs]);
+        $asked = $cleanGate->askWhatTheAnswerNames("Finished and verified in {$cleanedWs}.");
+        self::assertNotNull($asked);
+        self::assertSame('perm:sandbox:promote', $cleanStore->load('s-1')?->question?->id);
+        self::assertStringContainsString($cleanedWs, (string) $cleanStore->load('s-1')?->question?->question);
+    }
+
+    private function cleanedStagingTrial(string $workspaceId): TrialWorkspace
+    {
+        $paths = ['src/Plugins/Owned', 'tests/Plugins/Owned'];
+        $file = 'src/Plugins/Owned/Probe.php';
+        $part = $file . '.milpa-part';
+        $draft = "<?php\nnamespace App\\Plugins\\Owned;\nclass Probe {}\n";
+        $live = "<?php\nnamespace App\\Plugins\\Owned;\nfinal class Probe {}\n";
+
+        $ws = $this->standalonePartTrial($workspaceId);
+        $finish = new TrialInputAttempt(bin2hex(random_bytes(16)), $this->root, $ws->copy, 'implement', ['plugin' => 'Owned', 'class' => 'Probe', 'mode' => 'finish']);
+        $pending = TrialStagingAttribution::begin($ws, $finish, $paths);
+        self::assertNotNull($pending);
+        unlink($ws->copy . '/' . $part);
+        file_put_contents($ws->copy . '/' . $file, $live);
+        $output = [
+            'ok' => true,
+            'file' => $file,
+            'class' => 'App\\Plugins\\Owned\\Probe',
+            'verified' => 'syntax, strict_types, class, namespace',
+            'staging_cleanup' => [
+                'schema' => 'milpa.staging-cleanup/v1',
+                'action' => 'consumed',
+                'staging' => $part,
+                'before_sha256' => hash('sha256', $draft),
+                'landed_sha256' => hash('sha256', $live),
+                'deleted' => true,
+            ],
+        ];
+        $pending->complete(new TrialRun(0, $output, json_encode($output, \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_SLASHES) . "\n", '', TrialWriteBoundary::PLUGIN_BOUNDS, $ws->diff()));
+
+        return $ws;
+    }
+
+    private function standalonePartTrial(string $workspaceId): TrialWorkspace
+    {
+        $paths = ['src/Plugins/Owned', 'tests/Plugins/Owned'];
+        foreach ($paths as $dir) {
+            if (!is_dir($this->root . '/' . $dir)) {
+                mkdir($this->root . '/' . $dir, 0o700, true);
+            }
+        }
+        $file = 'src/Plugins/Owned/Probe.php';
+        $source = "<?php\nnamespace App\\Plugins\\Owned;\nclass Probe {}\n";
+        file_put_contents($this->root . '/' . $file, $source);
+
+        $ws = TrialWorkspace::materialize($this->root, $workspaceId, \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
+        TrialWriteBoundary::trialBinds($ws, $paths);
+        $args = ['plugin' => 'Owned', 'class' => 'Probe', 'mode' => 'reset'];
+        $attempt = new TrialInputAttempt(bin2hex(random_bytes(16)), $this->root, $ws->copy, 'implement', $args);
+        $pending = TrialStagingAttribution::begin($ws, $attempt, $paths);
+        self::assertNotNull($pending);
+        file_put_contents($ws->copy . '/' . $file . '.milpa-part', $source);
+        $output = ['ok' => true, 'file' => $file, 'staging' => $file . '.milpa-part', 'partial' => 'draft', 'sha256' => hash('sha256', $source)];
+        $pending->complete(new TrialRun(0, $output, json_encode($output, \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_SLASHES) . "\n", '', TrialWriteBoundary::PLUGIN_BOUNDS, $ws->diff()));
+        self::assertSame('active_standalone_part', TrialPromotionStagingGuard::state($ws, $ws->diff())->name);
+
+        return $ws;
+    }
+
     private function trialWithChange(): TrialWorkspace
     {
         $ws = TrialWorkspace::materialize($this->root, self::WS, \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
@@ -162,15 +296,18 @@ final class ThePromotionQuestionTellsWhatNoDoesTest extends TestCase
 
     /**
      * @param list<string> $withdrawn
+     * @param list<string> $seen
      *
      * @return array{0: SessionToolGate, 1: SessionStore, 2: InMemoryEventStore}
      */
-    private function gate(array $withdrawn = []): array
+    private function gate(array $withdrawn = [], array $seen = [self::WS]): array
     {
         $events = new InMemoryEventStore();
         $store = new SessionStore($events);
         $store->start('s-1', 'goal', AutonomyMode::Ask);
-        $store->recordToolCall('s-1', 'edit', ['file' => 'config/extra.php'], '{"ran_in_trial":true,"workspace":"' . self::WS . '"}');
+        foreach ($seen as $workspace) {
+            $store->recordToolCall('s-1', 'edit', ['file' => 'config/extra.php'], '{"ran_in_trial":true,"workspace":"' . $workspace . '"}');
+        }
         foreach ($withdrawn as $option) {
             $store->removeOption('s-1', $option, 'denied-by-operator', 'excluded by operator');
         }

@@ -67,6 +67,15 @@ final class PromotedVerifications
     /** @var array<int, true> seq of the calls the house recorded in a trial */
     private array $confined = [];
 
+    /** @var array<int, string> seq => trial workspace the call ran inside */
+    private array $trialOf = [];
+
+    /** @var array<string, int> workspace => seq of its discard */
+    private array $discarded = [];
+
+    /** @var array<string, true> workspaces promoted through a recorded sandbox_promote call */
+    private array $promotedByCall = [];
+
     private function __construct()
     {
     }
@@ -84,12 +93,18 @@ final class PromotedVerifications
             $workspace = $event->payload['workspace'] ?? null;
             $workspace = \is_string($workspace) ? $workspace : '';
             if ($event->type === SessionEvent::TrialRunRecorded->value) {
+                unset($self->discarded[$workspace]);
                 $self->ran($workspace, $event);
                 $ran = $workspace;
             } elseif ($event->type === SessionEvent::TrialPromoted->value) {
                 $self->landed($workspace, $event);
+                $ran = null;
             } elseif ($event->type === SessionEvent::TrialDiscarded->value) {
                 unset($self->trials[$workspace]);
+                if ($workspace !== '') {
+                    $self->discarded[$workspace] = $event->seq;
+                }
+                $ran = null;
             } elseif ($event->type === SessionEvent::ToolCalled->value) {
                 $self->called($event, $ran);
                 $ran = null;
@@ -109,6 +124,46 @@ final class PromotedVerifications
     public function beside(array $artifacts): array
     {
         return array_map(fn (array $entry): array => ['promoted' => $this->ofArtifact($entry)] + $entry, $artifacts);
+    }
+
+    /**
+     * Whether every mutating attempt on an unpromoted, unjudged artifact stayed inside trials that were explicitly
+     * discarded and never promoted. A discarded trial erased its copy and never touched the house.
+     *
+     * @param array<string, mixed> $entry
+     */
+    public function discardedOnly(array $entry): bool
+    {
+        if (($entry['verification'] ?? null) !== null || ($entry['promoted'] ?? null) !== null) {
+            return false;
+        }
+        $attempts = array_filter(
+            \is_array($entry['attempts'] ?? null) ? $entry['attempts'] : [],
+            static fn (mixed $attempt): bool => \is_array($attempt)
+                && ($attempt['mutating'] ?? false) === true
+                && ($attempt['awaitingConfirmation'] ?? null) !== true,
+        );
+        if ($attempts === []) {
+            return false;
+        }
+        foreach ($attempts as $attempt) {
+            $seq = $attempt['seq'] ?? null;
+            if (!\is_int($seq)) {
+                return false;
+            }
+            $workspace = $this->trialOf[$seq] ?? null;
+            $discardedAt = $workspace !== null ? ($this->discarded[$workspace] ?? null) : null;
+            if ($workspace === null
+                || $discardedAt === null
+                || $discardedAt <= $seq
+                || isset($this->trials[$workspace])
+                || isset($this->promoted[$workspace])
+                || isset($this->promotedByCall[$workspace])) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -220,29 +275,82 @@ final class PromotedVerifications
     {
         $payload = $event->payload;
         $tool = $payload['tool'] ?? null;
-        $result = \is_string($payload['result'] ?? null) ? json_decode($payload['result'], true) : null;
-        $result = \is_array($result) ? $result : [];
+        $decoded = \is_string($payload['result'] ?? null) ? json_decode($payload['result'], true) : null;
+        $readable = \is_array($decoded);
+        $result = $readable ? $decoded : [];
         $succeeded = ($payload['ok'] ?? true) === true && ($result['ok'] ?? true) === true;
-        if ($ran !== null) {
+        $inTrial = $ran !== null
+            && ($result['ran_in_house'] ?? null) !== true
+            && (!\is_string($result['workspace'] ?? null) || $result['workspace'] === $ran);
+        if ($inTrial) {
             $this->confined[$event->seq] = true;
+            if ($ran !== '') {
+                $this->trialOf[$event->seq] = $ran;
+            }
         } elseif ($succeeded && \in_array($tool, self::PRODUCERS, true) && ($payload['mutating'] ?? false) === true && ($payload['awaitingConfirmation'] ?? null) !== true) {
             $this->direct = $event->seq;
         }
         if (!$succeeded) {
             return;
         }
-        if ($tool === 'sandbox_discard' && \is_string($result['discarded'] ?? null)) {
-            unset($this->trials[$result['discarded']]);
-        }
-        if ($tool === 'sandbox_undo' && \is_array($result['undone'] ?? null)) {
-            foreach (array_filter($result['undone'], 'is_string') as $path) {
-                $this->house[$path] = ['workspace' => '', 'sha256' => null, 'seq' => $event->seq];
-            }
-        }
+        $this->recordTrialSideEffect($event->seq, $tool, $payload, $readable ? $result : null);
         $output = LandedCalls::keptInATrial($result) && \is_array($result['output'] ?? null) ? $result['output'] : [];
-        if ($ran !== null && ($result['workspace'] ?? null) === $ran && ($output['ok'] ?? null) === true && \in_array($tool, self::PRODUCERS, true)) {
+        if ($inTrial && ($result['workspace'] ?? null) === $ran && ($output['ok'] ?? null) === true && \in_array($tool, self::PRODUCERS, true)) {
             $this->answered($event->seq, $tool, $ran, $output);
         }
+    }
+
+    /**
+     * Record trial discard, call-only promotion, or undo side effects of a succeeded tool call.
+     *
+     * @param array<string, mixed> $payload
+     * @param array<mixed>|null    $result
+     */
+    private function recordTrialSideEffect(int $seq, mixed $tool, array $payload, ?array $result): void
+    {
+        $confirmed = ($payload['awaitingConfirmation'] ?? null) !== true;
+        if ($tool === 'sandbox_discard' && $confirmed && $result !== null && ($result['ok'] ?? null) === true && \is_string($result['discarded'] ?? null)) {
+            unset($this->trials[$result['discarded']]);
+            if ($result['discarded'] !== '') {
+                $this->discarded[$result['discarded']] = $seq;
+            }
+        }
+        if ($tool === 'sandbox_promote' && $confirmed) {
+            $carried = self::promotedWorkspace($payload, $result);
+            if ($carried !== null) {
+                $this->promotedByCall[$carried] = true;
+            }
+        }
+        if ($tool === 'sandbox_undo' && $result !== null && \is_array($result['undone'] ?? null)) {
+            foreach (array_filter($result['undone'], 'is_string') as $path) {
+                $this->house[$path] = ['workspace' => '', 'sha256' => null, 'seq' => $seq];
+            }
+        }
+    }
+
+    /**
+     * Workspace landed by a succeeded, non-confirmation `sandbox_promote` tool call, or null when nothing landed.
+     *
+     * @param array<string, mixed> $payload
+     * @param array<mixed>|null    $result
+     */
+    private static function promotedWorkspace(array $payload, ?array $result): ?string
+    {
+        $asked = \is_array($payload['arguments'] ?? null) ? ($payload['arguments']['workspace'] ?? null) : null;
+        if ($result === null) {
+            return \is_string($asked) && $asked !== '' ? $asked : null;
+        }
+        $hasPromoted = \is_array($result['promoted'] ?? null) && $result['promoted'] !== [];
+        $already = ($result['code'] ?? null) === 'ALREADY_PROMOTED' || ($result['already_promoted'] ?? null) === true;
+        if (!$hasPromoted && !$already) {
+            return null;
+        }
+        $from = \is_array($result['evidence'] ?? null) && \is_array($result['evidence']['from'] ?? null)
+            ? ($result['evidence']['from']['workspace'] ?? null)
+            : null;
+        $workspace = $from ?? ($result['workspace'] ?? $asked);
+
+        return \is_string($workspace) && $workspace !== '' ? $workspace : null;
     }
 
     /**

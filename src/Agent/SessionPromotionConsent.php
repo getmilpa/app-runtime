@@ -17,6 +17,7 @@ namespace Milpa\AppRuntime\Agent;
 use Milpa\Agent\Principal;
 use Milpa\Agent\Session;
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Operations\TrialPromotionStagingGuard;
 use Milpa\Command\Effect\ProfileComposition;
 use Milpa\Command\Operation;
 
@@ -56,6 +57,32 @@ final class SessionPromotionConsent
     }
 
     /**
+     * Read-only pre-check for prose-initiated promotion prompts: true only when the trial exists, has a non-empty diff,
+     * is in an automatically promotable staging state (greenhouse decisions/0655), and is not already approved.
+     */
+    public function promotableFromAnswer(string $workspace): bool
+    {
+        $root = $this->trialRouter?->root() ?? $this->houseRoot;
+        if (preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/', $workspace) !== 1 || $root === null) {
+            return false;
+        }
+        $trial = TrialWorkspace::open($root, $workspace);
+        if ($trial === null) {
+            return false;
+        }
+        $diff = $trial->diff();
+        if ($diff === []) {
+            return false;
+        }
+        $staging = $this->stagingState($trial, $diff);
+        if (!$staging->promotable() || $staging->manualOnly()) {
+            return false;
+        }
+
+        return !$this->alreadyApproved($workspace, WhatAPromotionLands::digestOf($diff));
+    }
+
+    /**
      * Whether a person said yes to exactly what this promotion lands, and the question when nobody did
      * (greenhouse decisions/0628).
      *
@@ -87,7 +114,7 @@ final class SessionPromotionConsent
         bool $askingFromAnswer = false,
     ): ?string {
         $workspace = $arguments['workspace'] ?? null;
-        if (\is_string($workspace)) {
+        if (!$askingFromAnswer && \is_string($workspace)) {
             // What a yes admitted before is not carried into this call: each call is admitted, or not, by what it
             // would land now.
             unset($this->promotionDigests[$workspace]);
@@ -113,37 +140,36 @@ final class SessionPromotionConsent
                 ? null
                 : "There is no trial «{$workspace}» in this house, so there is nothing to promote.";
         }
-        $digest = WhatAPromotionLands::digest($trial);
-        if ($trial->diff() === []) {
+        $diff = $trial->diff();
+        $digest = WhatAPromotionLands::digestOf($diff);
+        if ($diff === []) {
             // Nothing to land, nothing to ask. The empty diff is what is admitted: if the trial gains a change before
             // the promotion copies it, the promotion sees another digest and refuses ({@see approvedPromotion()}).
-            $this->promotionDigests[$workspace] = $digest;
+            if (!$askingFromAnswer) {
+                $this->promotionDigests[$workspace] = $digest;
+            }
+
+            return null;
+        }
+        if ($askingFromAnswer) {
+            // Unfinished `.milpa-part` staging and unpromotable staging states are manual-only (greenhouse decisions/0655):
+            // prose mentioning their workspace never raises a house-initiated promotion prompt.
+            $staging = $this->stagingState($trial, $diff);
+            if (!$staging->promotable() || $staging->manualOnly()) {
+                return "Trial «{$workspace}» is in staging state «{$staging->name}», so it is not offered for promotion from an answer.";
+            }
+        }
+
+        if ($this->alreadyApproved($workspace, $digest)) {
+            if (!$askingFromAnswer) {
+                $this->promotionDigests[$workspace] = $digest;
+            }
 
             return null;
         }
 
-        foreach ($this->session->decisions as $decision) {
-            if (($decision['reason'] ?? null) !== 'permission'
-                || ! AffirmativeAnswer::is($decision['answer'])
-                || ! ($decision['by'] ?? null) instanceof Principal
-                || ($decision['executor'] ?? null) === LaunchGrants::EXECUTOR
-            ) {
-                continue;
-            }
-            $hecho = json_decode(\is_string($decision['why'] ?? null) ? $decision['why'] : '', true);
-            if (\is_array($hecho)
-                && ($hecho['operation'] ?? null) === 'sandbox:promote'
-                && (\is_array($hecho['arguments'] ?? null) ? ($hecho['arguments']['workspace'] ?? null) : null) === $workspace
-                && ($hecho['digest'] ?? null) === $digest
-            ) {
-                $this->promotionDigests[$workspace] = $digest;
-
-                return null;
-            }
-        }
-
         $asked = $this->questions->permission('sandbox:promote', $arguments);
-        $files = \count($trial->diff());
+        $files = \count($diff);
         // ATTRIBUTION AND CONSEQUENCE OF NO (greenhouse decisions/0641, B + C): a question raised by
         // the house from prose says it is the house's, and every promotion question says that saying
         // no discards the trial (0071).
@@ -175,5 +201,40 @@ final class SessionPromotionConsent
                 'judged' => WhatAPromotionLands::judged($this->sessions->stream($this->session->id), $workspace),
             ],
         ));
+    }
+
+    /**
+     * @param array<string, array{status: string, sha256: ?string}> $diff
+     */
+    private function stagingState(TrialWorkspace $trial, array $diff): TrialStagingState
+    {
+        return TrialPromotionStagingGuard::state(
+            $trial,
+            $diff,
+            fn (): ?TrialPromotionSession => TrialPromotionSession::select(null, ['session' => $this->session->id], fn (): SessionStore => $this->sessions),
+        );
+    }
+
+    private function alreadyApproved(string $workspace, string $digest): bool
+    {
+        foreach ($this->session->decisions as $decision) {
+            if (($decision['reason'] ?? null) !== 'permission'
+                || ! AffirmativeAnswer::is($decision['answer'])
+                || ! ($decision['by'] ?? null) instanceof Principal
+                || ($decision['executor'] ?? null) === LaunchGrants::EXECUTOR
+            ) {
+                continue;
+            }
+            $hecho = json_decode(\is_string($decision['why'] ?? null) ? $decision['why'] : '', true);
+            if (\is_array($hecho)
+                && ($hecho['operation'] ?? null) === 'sandbox:promote'
+                && (\is_array($hecho['arguments'] ?? null) ? ($hecho['arguments']['workspace'] ?? null) : null) === $workspace
+                && ($hecho['digest'] ?? null) === $digest
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

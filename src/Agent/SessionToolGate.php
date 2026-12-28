@@ -66,9 +66,6 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
     /** Cause of the last synchronous refusal, cleared before every new judgment. */
     private ?string $recoveryRefusedTool = null;
 
-    /** True only while this gate records a read it refused because the session is stalled: a «not now», not a failure. */
-    private bool $refusingForAStall = false;
-
     /** The tool this gate just refused by READING the house: a fact the model lifts, not a frontier (decisions/0591). */
     private ?string $foreknownRefusedTool = null;
 
@@ -277,7 +274,8 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         $foreknown = $this->workspace->foreknownRefusal($operacion, $arguments);
         if ($foreknown !== null) {
             // A known failure goes back to the model as a recorded result (greenhouse decisions/0591).
-            $this->recorded($tool, $arguments, $foreknown, false);
+            // Nothing ran, so the recorded refusal carries mutating=false and never holds closure.
+            $this->recordRefusal($tool, $arguments, $foreknown);
             $this->foreknownRefusedTool = $tool;
 
             return $foreknown;
@@ -302,12 +300,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             // intent and sterile-loop refusals retain their classification even for a hidden read.
             // The failed call consumes its allowance without executing or creating progress.
             if (in_array($tool, $this->recoveryHiddenTools([$tool]), true)) {
-                $this->refusingForAStall = true;
-                try {
-                    $this->recorded($tool, $arguments, $error, false);
-                } finally {
-                    $this->refusingForAStall = false;
-                }
+                $this->recordRefusal($tool, $arguments, $error, refusingForAStall: true);
                 $this->recoveryRefusedTool = $tool;
             }
 
@@ -355,7 +348,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
                 . json_encode(['expected' => $deliveryTarget, 'received' => $arguments['name']], \JSON_THROW_ON_ERROR)
                 . '. No draft was created. Correct the name to match the declared target; a different '
                 . 'delivery requires a caller decision, not an invented target.';
-            $this->recorded($tool, $arguments, $error, false);
+            $this->recordRefusal($tool, $arguments, $error);
             throw new \InvalidArgumentException($error);
         }
 
@@ -529,7 +522,25 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             $ok,
             $this->operationFor(...),
             $this->approvedPromotion(...),
-            $this->refusingForAStall,
+        );
+    }
+
+    /**
+     * Record a gate refusal that stopped the call before execution (mutating=false: nothing ran).
+     *
+     * @param array<string, mixed> $arguments
+     */
+    private function recordRefusal(string $tool, array $arguments, string $reason, bool $refusingForAStall = false): void
+    {
+        $this->receipts->recorded(
+            $tool,
+            $arguments,
+            $reason,
+            false,
+            $this->operationFor(...),
+            $this->approvedPromotion(...),
+            $refusingForAStall,
+            mutated: false,
         );
     }
 
@@ -657,7 +668,10 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             return null;
         }
         foreach (array_unique($named[0]) as $workspace) {
-            if ($this->trialRouter->workspace($workspace) === null || ! self::sawInAResult($session, $workspace)) {
+            if ($this->trialRouter->workspace($workspace) === null
+                || ! self::sawInAResult($session, $workspace)
+                || ! $this->promotions->promotableFromAnswer($workspace)
+            ) {
                 continue;
             }
 
@@ -671,7 +685,9 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
                 $this->askingFromAnswer = false;
             }
 
-            return $this->sessions->load($this->session->id)?->question?->id === 'perm:sandbox:promote' ? $line : null;
+            if ($this->sessions->load($this->session->id)?->question?->id === 'perm:sandbox:promote') {
+                return $line;
+            }
         }
 
         return null;
