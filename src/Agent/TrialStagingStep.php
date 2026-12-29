@@ -99,8 +99,9 @@ final readonly class TrialStagingStep
     }
 
     /**
-     * Only the sibling may change while staging. At landing the class
-     * may also change, or already have precisely the verified content.
+     * Only the sibling may change while staging, and it may already hold the
+     * declared bytes, as after a second reset. At landing the class may also
+     * change, or already have precisely the verified content.
      *
      * @param array<string, mixed>  $args
      * @param array<string, mixed>  $out
@@ -136,7 +137,8 @@ final readonly class TrialStagingStep
     private function valid(array $args, array $out, array $delta, string $php, ?string $sha, bool $historical): bool
     {
         return !array_key_exists('error', $out) && match ($args['mode'] ?? null) {
-            'start', 'append', 'amend', 'reset' => $php === $this->php && array_keys($delta) === [$this->part]
+            'start', 'append', 'amend', 'reset' => $php === $this->php
+                && ($delta === [] ? $sha === $this->before : array_keys($delta) === [$this->part])
                 && $this->partial($args, $out, $sha),
             'finish', null => $sha === null && $this->landed($args, $out, $delta, $php, $historical),
             default => false,

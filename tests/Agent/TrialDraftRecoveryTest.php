@@ -17,6 +17,7 @@ use Milpa\AppRuntime\Agent\TrialRouter;
 use Milpa\AppRuntime\Agent\TrialRunner;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
 use Milpa\AppRuntime\Tests\Fixtures\TinyHouse;
+use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\Command\Effect\{Authority, EffectProfile, Externality, Mutation, Reversibility, Subject};
 use Milpa\Command\Operation;
 use Milpa\EventStore\InMemoryEventStore;
@@ -234,7 +235,7 @@ PHP;
         self::assertArrayNotHasKey('to_apply', $call->data);
         self::assertArrayNotHasKey('applies', $call->data);
         self::assertStringContainsString('mode=finish', $call->data['note']);
-        self::assertStringContainsString('8192', $call->data['note']);
+        self::assertStringContainsString(ImplementHandler::MAX_INLINE_BYTES . ' bytes', $call->data['note']);
         self::assertStringContainsString('expected_sha256=' . $call->data['output']['sha256'], $call->data['note']);
     }
 

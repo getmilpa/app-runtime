@@ -154,7 +154,7 @@ PHP);
             self::assertFalse($started['output']['verified']);
             self::assertTrue($started['output']['staged']);
             self::assertSame('start', $started['output']['phase']);
-            self::assertSame(8192, $started['output']['max_inline_bytes']);
+            self::assertSame(\Milpa\DevTools\Operations\ImplementHandler::MAX_INLINE_BYTES, $started['output']['max_inline_bytes']);
         } else {
             self::assertArrayNotHasKey('staged', $started['output']);
         }
