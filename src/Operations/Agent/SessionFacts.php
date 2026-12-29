@@ -89,7 +89,8 @@ final readonly class SessionFacts
 
         return EntityContract::of($class)?->toArray() ?? [
             'ok' => false,
-            'error' => 'cannot vouch for «' . $class . '»: it is not loadable here, or has no instance property to probe — the house does not guess a semantics it did not prove',
+            'error' => 'cannot vouch for «' . $class . '»: it is not loadable here, or has no instance property to probe — the house does not guess a semantics it did not prove. '
+                . 'If it was created in an unpromoted trial workspace, check `sandbox:list` and inspect `var/trials/<workspace>/copy/...` with `source:read` or `source:page`.',
         ];
     }
 

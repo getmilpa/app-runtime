@@ -44,6 +44,24 @@ final class FileEffectObserverTest extends TestCase
         self::assertSame([], FileEffectObserver::testEvidence('test', $args, $state, null));
     }
 
+    public function testNativeBehaviorEvidenceNormalizesBarePluginSelectorConsistently(): void
+    {
+        $output = ['ok' => true, 'ran' => true, 'tests' => 2, 'assertions' => 4, 'errors' => 0, 'failures' => 0];
+        $state = ['tests/Plugins/Atletas/AcademiasTest.php' => hash('sha256', 'test')];
+
+        $byPlugin = FileEffectObserver::testEvidence('test', ['plugin' => 'Atletas'], $state, $output);
+        $byPath = FileEffectObserver::testEvidence('test', ['path' => 'tests/Plugins/Atletas'], $state, $output);
+        self::assertCount(1, $byPlugin);
+        self::assertSame($byPath, $byPlugin);
+        self::assertNotSame($byPlugin, FileEffectObserver::testEvidence('test', ['plugin' => 'Otros'], $state, $output));
+        self::assertNotSame($byPlugin, FileEffectObserver::testEvidence('test', [], $state, $output));
+        self::assertSame(
+            FileEffectObserver::testEvidence('test', [], $state, $output),
+            FileEffectObserver::testEvidence('test', ['plugin' => '../Bad'], $state, $output),
+            'invalid plugin identifier must never synthesize a path',
+        );
+    }
+
     public function testHostSnapshotPreservesDeletionAndRejectsLinks(): void
     {
         $root = sys_get_temp_dir() . '/effect-observer-' . bin2hex(random_bytes(5));

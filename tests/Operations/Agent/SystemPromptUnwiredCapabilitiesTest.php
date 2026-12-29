@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Operations\Agent;
 
+use Milpa\AppRuntime\Agent\Skill\SkillRegistry;
 use Milpa\AppRuntime\Operations\Agent\HouseAccess;
 use Milpa\AppRuntime\Operations\Agent\LegSettings;
 use Milpa\AppRuntime\Operations\Agent\SkillShelf;
@@ -206,7 +207,89 @@ final class SystemPromptUnwiredCapabilitiesTest extends TestCase
         self::assertStringContainsString('it was installed but not declared', (string) ($wired['hint'] ?? ''));
     }
 
-    private function builder(): SystemPromptBuilder
+    public function testProjectionRefreshesBriefingsInPlaceWhenWiringChangesAndStaysByteIdenticalOtherwise(): void
+    {
+        $builder = $this->builder(constitution: 'Never guess semantics.');
+        $draft = $builder->build(['capabilities_enable', 'house_start'], null);
+        self::assertNotNull($draft->skills);
+
+        $project = $draft->skills;
+        $suffix = "\n\nNot offered: unrelated_tool.";
+        $base = $draft->text . $suffix;
+
+        // Negative control: with unchanged wiring, projection stays byte-identical across normal and lazy-tool calls.
+        self::assertSame($base, $project($base, [['name' => 'capabilities_enable'], ['name' => 'house_start']]));
+        self::assertSame($base, $project($base, [['name' => 'describe_tool']]));
+        // Negative control: custom prompt override is never rewritten.
+        self::assertSame('Custom prompt.', $project('Custom prompt.', [['name' => 'capabilities_enable']]));
+
+        // Live wiring flip during the same leg: milpa/devtools moves into wired briefings on the very next projection call.
+        $wired = Capabilities::install(
+            'milpa/devtools',
+            vendor: $this->root . '/vendor',
+            runner: static fn (): array => [0, []],
+            root: $this->root,
+        );
+        self::assertTrue($wired['ok'] ?? false);
+
+        $nextTools = [['name' => 'capabilities_enable'], ['name' => 'house_start'], ['name' => 'make']];
+        $projected = $project($base, $nextTools);
+        self::assertStringContainsString('DevTools provides make, implement, edit, and test.', $projected);
+        self::assertStringNotContainsString('Installed in Composer, NOT wired yet', $projected);
+        self::assertStringContainsString('Never guess semantics.', $projected);
+        self::assertStringEndsWith($suffix, $projected);
+
+        // Next-leg parity: projected Step 1 prompt is byte-identical to a fresh Leg-2 build (zero second KV-cache wipe).
+        $freshLeg = $builder->build(['capabilities_enable', 'house_start', 'make'], null)->text . $suffix;
+        self::assertSame($freshLeg, $projected);
+
+        // Stability after wiring: subsequent steps with no further wiring change stay byte-identical.
+        self::assertSame($projected, $project($base, $nextTools));
+        self::assertSame('Custom prompt.', $project('Custom prompt.', $nextTools));
+    }
+
+    public function testProjectionUpdatesCapabilityWiringAndSkillsAtomicallyFromEmptyInstalledBlock(): void
+    {
+        file_put_contents($this->root . '/vendor/composer/installed.json', json_encode(['packages' => []], \JSON_THROW_ON_ERROR));
+        mkdir($this->root . '/skills/builder', 0o700, true);
+        file_put_contents(
+            $this->root . '/skills/builder/SKILL.md',
+            "---\nname: builder\ndescription: Scaffold with make.\nrequires: make\n---\nUse make first.\n",
+        );
+
+        $builder = $this->builder(houseSkillsOnly: true, constitution: 'House law holds.');
+        $draft = $builder->build(['capabilities_enable', 'skill_load'], null);
+        self::assertNotNull($draft->skills);
+        self::assertStringNotContainsString('What this app has installed:', $draft->text);
+        self::assertStringNotContainsString('<available_skills>', $draft->text);
+
+        // Both slots start empty and become non-empty on the exact same model call after enable.
+        file_put_contents($this->root . '/vendor/composer/installed.json', json_encode([
+            'packages' => [[
+                'name' => 'milpa/devtools',
+                'extra' => [
+                    'milpa' => [
+                        'capability' => [
+                            'id' => 'devtools',
+                            'title' => 'DevTools',
+                            'operations' => ['Milpa\\DevTools\\Operations\\DevToolsOperations'],
+                            'briefing' => 'DevTools is live.',
+                        ],
+                    ],
+                ],
+            ]],
+        ], \JSON_THROW_ON_ERROR));
+        file_put_contents($this->root . '/config/operations.php', "<?php\nreturn [\\Milpa\\DevTools\\Operations\\DevToolsOperations::class];\n");
+
+        $projected = ($draft->skills)($draft->text, [['name' => 'capabilities_enable'], ['name' => 'skill_load'], ['name' => 'make']]);
+        $freshLeg = $builder->build(['capabilities_enable', 'skill_load', 'make'], null)->text;
+
+        self::assertSame($freshLeg, $projected);
+        self::assertStringContainsString("What this app has installed:\n- DevTools is live.", $projected);
+        self::assertStringContainsString('- builder: Scaffold with make.', $projected);
+    }
+
+    private function builder(?string $constitution = null, bool $houseSkillsOnly = false): SystemPromptBuilder
     {
         $container = new DIContainer();
         $kernel = Kernel::boot([
@@ -216,6 +299,9 @@ final class SystemPromptUnwiredCapabilitiesTest extends TestCase
             'plugins' => [],
         ]);
         $container->registerService(Kernel::class, $kernel);
+        if ($houseSkillsOnly) {
+            $container->registerService(SkillRegistry::class, static fn (string $root): SkillRegistry => new SkillRegistry($root, static fn (): ?string => null));
+        }
         $house = new HouseAccess($container);
 
         return new SystemPromptBuilder(
@@ -223,7 +309,7 @@ final class SystemPromptUnwiredCapabilitiesTest extends TestCase
             new LegSettings($house),
             new SkillShelf($house),
             static fn () => null,
-            static fn () => null,
+            static fn (): ?string => $constitution,
             static fn () => null,
             static fn (): array => [],
             static fn (): array => [],

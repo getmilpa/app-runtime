@@ -15,11 +15,11 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Operations\Agent;
 
 /**
- * A system prompt, and how the skills it announces follow an offer that changes while the leg runs.
+ * A system prompt, and how its announced skills and live capability-wiring briefings follow an offer that changes while the leg runs.
  */
 final readonly class SystemPromptDraft
 {
-    /** @param (\Closure(string, list<array<string, mixed>>): string)|null $skills projects the announced skills onto the tools now offered; null when nothing was announced */
+    /** @param (\Closure(string, list<array<string, mixed>>): string)|null $skills projects announced skills and capability-wiring briefings onto the tools now offered; null when an override replaced the base prompt */
     public function __construct(public string $text, public ?\Closure $skills)
     {
     }

@@ -18,12 +18,19 @@ use Milpa\Agent\AutonomyMode;
 use Milpa\Agent\PendingQuestion;
 use Milpa\Agent\Principal;
 use Milpa\Agent\SessionStore;
+use Milpa\AiGateway\AgentOrchestrator;
+use Milpa\AiGateway\LlmService;
 use Milpa\AppRuntime\Agent\ConsentBridge;
+use Milpa\AppRuntime\Agent\RecordedResultProjection;
 use Milpa\AppRuntime\Agent\SessionToolGate;
 use Milpa\AppRuntime\Agent\TransitionGate;
 use Milpa\AppRuntime\Agent\TrialAwareRegistry;
 use Milpa\AppRuntime\Agent\TrialRouter;
 use Milpa\AppRuntime\Agent\TrialRunner;
+use Milpa\AppRuntime\Operations\Agent\HouseAccess;
+use Milpa\AppRuntime\Operations\Agent\LegSettings;
+use Milpa\AppRuntime\Operations\Agent\SkillShelf;
+use Milpa\AppRuntime\Operations\Agent\SystemPromptBuilder;
 use Milpa\AppRuntime\Sequence\GovernedDoor;
 use Milpa\AppRuntime\Support\AppKernel;
 use Milpa\AppRuntime\Support\Operations;
@@ -285,6 +292,206 @@ PHP);
         self::assertContains('acme_ping', array_column($bridge->getToolSummaries(), 'name'), 'newly installed Composer package provider must be autoloaded and offered in-process');
         $pong = $bridge->callTool('acme_ping', []);
         self::assertTrue($pong['pong'] ?? false);
+    }
+
+    public function testCapabilitiesEnableRefreshesSystemPromptBriefingAndToolsAtomicallyWithinSameLeg(): void
+    {
+        $root = $this->root();
+        $providerClass = $this->defineDynamicProviderClass('LiveBriefingAtomic');
+        $opsFile = $root . '/config/operations.php';
+        file_put_contents($opsFile, "<?php\n\nreturn [];\n");
+        $this->writeInstalledCapabilities($root, $providerClass);
+
+        [$kernel, , , $bridge] = $this->wireSession(
+            $root,
+            enableHandler: static function (array $input) use ($opsFile, $providerClass): array {
+                if (($input['dry_run'] ?? false) === true) {
+                    return ['ok' => true, 'dry_run' => true, 'registered' => []];
+                }
+                file_put_contents($opsFile, "<?php\n\nreturn [\\{$providerClass}::class];\n");
+
+                return ['ok' => true, 'capability' => 'milpa/devtools', 'registered' => [$providerClass]];
+            },
+            grants: [$this->grantFor(['capability' => 'milpa/devtools'])],
+        );
+
+        $builder = $this->promptBuilder($kernel);
+        $initialTools = array_values(array_filter(array_column($bridge->getToolSummaries(), 'name'), \is_string(...)));
+        $draft = $builder->build($initialTools, null);
+
+        $llm = $this->scriptedLlm([
+            [
+                'role' => 'assistant',
+                'content' => null,
+                'tool_calls' => [[
+                    'id' => 'call_enable',
+                    'type' => 'function',
+                    'function' => ['name' => 'capabilities_enable', 'arguments' => json_encode(['capability' => 'milpa/devtools'], \JSON_THROW_ON_ERROR)],
+                ]],
+            ],
+            [
+                'role' => 'assistant',
+                'content' => null,
+                'tool_calls' => [[
+                    'id' => 'call_probe',
+                    'type' => 'function',
+                    'function' => ['name' => 'probe_read', 'arguments' => '{}'],
+                ]],
+            ],
+            [
+                'role' => 'assistant',
+                'content' => 'DevTools wired and verified.',
+            ],
+        ]);
+
+        $orchestrator = new AgentOrchestrator($llm, $bridge, 5, new NullLogger());
+        RecordedResultProjection::attach($orchestrator, $draft->skills, null);
+        $answer = $orchestrator->run('Enable devtools and run probe_read.', $draft->text);
+
+        self::assertStringContainsString('DevTools wired and verified.', $answer);
+        self::assertCount(3, $llm->calls);
+
+        // Call 0 (pre-enable): devtools is unwired in system prompt and absent from tools.
+        self::assertNotContains('make', $llm->calls[0]['tools']);
+        self::assertStringContainsString('Installed in Composer, NOT wired yet', $llm->calls[0]['system']);
+        self::assertStringContainsString('`milpa/devtools` — unlocks: make, probe_read', $llm->calls[0]['system']);
+        self::assertStringNotContainsString('DevTools provides make and probe_read.', $llm->calls[0]['system']);
+
+        // Call 1 (VERY NEXT model call in the SAME leg): tools AND system briefing both updated atomically.
+        self::assertContains('make', $llm->calls[1]['tools']);
+        self::assertContains('probe_read', $llm->calls[1]['tools']);
+        self::assertStringContainsString('DevTools provides make and probe_read.', $llm->calls[1]['system']);
+        self::assertStringNotContainsString('Installed in Composer, NOT wired yet', $llm->calls[1]['system']);
+
+        // Call 2 (same leg, after ordinary probe_read): system prompt remains byte-identical (zero KV-cache churn).
+        self::assertSame($llm->calls[1]['system'], $llm->calls[2]['system']);
+
+        // Next-leg parity: Call 1's system prompt matches a fresh next-leg build byte-for-byte.
+        $freshTools = array_values(array_filter(array_column($bridge->getToolSummaries(), 'name'), \is_string(...)));
+        self::assertSame($builder->build($freshTools, null)->text, $llm->calls[1]['system']);
+    }
+
+    public function testDryRunCapabilitiesEnableLeavesSystemPromptByteIdenticalAcrossSteps(): void
+    {
+        $root = $this->root();
+        $providerClass = $this->defineDynamicProviderClass('LiveBriefingDryRun');
+        $opsFile = $root . '/config/operations.php';
+        file_put_contents($opsFile, "<?php\n\nreturn [];\n");
+        $this->writeInstalledCapabilities($root, $providerClass);
+
+        [$kernel, , , $bridge] = $this->wireSession(
+            $root,
+            enableHandler: static fn (): array => ['ok' => true, 'dry_run' => true, 'registered' => []],
+            grants: [$this->grantFor(['capability' => 'milpa/devtools', 'dry_run' => true])],
+        );
+
+        $builder = $this->promptBuilder($kernel);
+        $initialTools = array_values(array_filter(array_column($bridge->getToolSummaries(), 'name'), \is_string(...)));
+        $draft = $builder->build($initialTools, null);
+
+        $llm = $this->scriptedLlm([
+            [
+                'role' => 'assistant',
+                'content' => null,
+                'tool_calls' => [[
+                    'id' => 'call_dry',
+                    'type' => 'function',
+                    'function' => ['name' => 'capabilities_enable', 'arguments' => json_encode(['capability' => 'milpa/devtools', 'dry_run' => true], \JSON_THROW_ON_ERROR)],
+                ]],
+            ],
+            [
+                'role' => 'assistant',
+                'content' => 'Dry run complete.',
+            ],
+        ]);
+
+        $orchestrator = new AgentOrchestrator($llm, $bridge, 5, new NullLogger());
+        RecordedResultProjection::attach($orchestrator, $draft->skills, null);
+        $orchestrator->run('Preview enabling devtools.', $draft->text);
+
+        self::assertCount(2, $llm->calls);
+        self::assertNotContains('make', $llm->calls[1]['tools']);
+        self::assertSame($llm->calls[0]['system'], $llm->calls[1]['system'], 'dry_run must leave system prompt byte-identical');
+    }
+
+    private function writeInstalledCapabilities(string $root, string $providerClass): void
+    {
+        mkdir($root . '/vendor/composer', 0o777, true);
+        file_put_contents($root . '/vendor/composer/installed.json', json_encode([
+            'packages' => [
+                [
+                    'name' => 'milpa/data',
+                    'extra' => [
+                        'milpa' => [
+                            'capability' => [
+                                'id' => 'persistence',
+                                'title' => 'Persistence',
+                                'briefing' => 'Persistence is ready.',
+                            ],
+                        ],
+                    ],
+                ],
+                [
+                    'name' => 'milpa/devtools',
+                    'extra' => [
+                        'milpa' => [
+                            'capability' => [
+                                'id' => 'devtools',
+                                'title' => 'DevTools',
+                                'operations' => [$providerClass],
+                                'unlocks' => ['make', 'probe_read'],
+                                'briefing' => 'DevTools provides make and probe_read.',
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ], \JSON_THROW_ON_ERROR));
+    }
+
+    private function promptBuilder(Kernel $kernel): SystemPromptBuilder
+    {
+        $house = new HouseAccess($kernel->container());
+
+        return new SystemPromptBuilder(
+            $house,
+            new LegSettings($house),
+            new SkillShelf($house),
+            static fn () => null,
+            static fn () => null,
+            static fn () => null,
+            static fn (): array => [],
+            static fn (): array => [],
+        );
+    }
+
+    /**
+     * @param list<array<string, mixed>> $responses
+     *
+     * @return LlmService&object{calls: list<array{tools: list<string>, system: string}>}
+     */
+    private function scriptedLlm(array $responses): LlmService
+    {
+        return new class ($responses) extends LlmService {
+            /** @var list<array{tools: list<string>, system: string}> */
+            public array $calls = [];
+
+            /** @param list<array<string, mixed>> $responses */
+            public function __construct(private array $responses)
+            {
+                parent::__construct('fixture-key', 'fixture-model', 'openai', new NullLogger());
+            }
+
+            public function generateResponse(string $prompt, array $tools = [], array $messages = [], int $maxTokens = 4096): array
+            {
+                $this->calls[] = [
+                    'tools' => array_values(array_filter(array_column($tools, 'name'), \is_string(...))),
+                    'system' => (string) ($messages[0]['content'] ?? ''),
+                ];
+
+                return array_shift($this->responses) ?? ['role' => 'assistant', 'content' => 'done'];
+            }
+        };
     }
 
     /**

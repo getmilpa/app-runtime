@@ -78,7 +78,14 @@ final class SessionFactsTest extends TestCase
         $facts = $this->facts($this->house(), null);
 
         self::assertStringStartsWith('which entity?', $facts->entityContract([])['error'] ?? '');
-        self::assertStringStartsWith('cannot vouch for «NobodyWroteThis»', $facts->entityContract(['class' => 'NobodyWroteThis'])['error'] ?? '');
+        $missing = $facts->entityContract(['class' => 'NobodyWroteThis']);
+        self::assertFalse($missing['ok']);
+        $error = (string) ($missing['error'] ?? '');
+        self::assertStringStartsWith('cannot vouch for «NobodyWroteThis»: it is not loadable here, or has no instance property to probe — the house does not guess a semantics it did not prove', $error);
+        self::assertStringContainsString('sandbox:list', $error);
+        self::assertStringContainsString('var/trials/<workspace>/copy/', $error);
+        self::assertStringContainsString('source:read', $error);
+        self::assertStringContainsString('source:page', $error);
     }
 
     /** A failure to ask reads as «nothing offered». */

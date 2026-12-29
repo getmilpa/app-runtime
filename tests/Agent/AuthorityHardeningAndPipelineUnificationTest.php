@@ -317,6 +317,67 @@ final class AuthorityHardeningAndPipelineUnificationTest extends TestCase
         self::assertNull(ConfinementResolver::trialRouter($offContainer, $offKernel, $ctx));
     }
 
+    public function testConfinementResolverEnablesComposableConfinedTestingForWildcardScopeCallers(): void
+    {
+        if (!(new TrialRunner())->available()) {
+            self::markTestSkipped('Host confinement (Bubblewrap) is unavailable in this environment.');
+        }
+
+        $root = $this->tempRoot('wildcard-confined-test');
+        $inner = new ToolRegistry(new NullLogger());
+        $testSchema = [
+            'type' => 'object',
+            'properties' => [
+                'path' => ['type' => 'string'],
+                'plugin' => ['type' => 'string'],
+                'filter' => ['type' => 'string'],
+            ],
+            'required' => [],
+        ];
+        $configSchema = [
+            'type' => 'object',
+            'properties' => ['key' => ['type' => 'string']],
+            'required' => ['key'],
+        ];
+        $testOp = new Operation(
+            name: 'test',
+            description: 'Run test suite',
+            handler: static fn (): array => ['ok' => true],
+            inputSchema: $testSchema,
+            mutating: true,
+            effects: new EffectProfile(Mutation::Ephemeral, Externality::Public, Reversibility::ManualRecovery, Authority::WriteAsUser, subject: Subject::Data),
+        );
+        $configOp = new Operation(
+            name: 'config:set',
+            description: 'Set config',
+            handler: static fn (): array => ['ok' => true],
+            inputSchema: $configSchema,
+            mutating: true,
+            effects: new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser, subject: Subject::Configuration),
+        );
+        $inner->register('test', 'Run test suite', $testSchema, static fn (): array => ['ok' => true], new ToolOptions(mutating: true));
+        $inner->register('config_set', 'Set config', $configSchema, static fn (): array => ['ok' => true], new ToolOptions(mutating: true));
+
+        $container = new DIContainer();
+        $container->registerService(Config::class, new Config([]));
+        $kernel = Kernel::boot(['root' => $root, 'container' => $container, 'toolRegistry' => $inner, 'plugins' => []]);
+
+        foreach ([new ToolContext(principal: 'cli', channel: 'cli', scopes: ['*']), null] as $authority) {
+            $router = ConfinementResolver::trialRouter($container, $kernel, $authority);
+            self::assertNotNull($router);
+            self::assertTrue($router->eligible($testOp), 'test must be trial-eligible even for wildcard-scope callers');
+            self::assertTrue($router->isComposable($testOp), 'test must be composable even for wildcard-scope callers');
+
+            $registry = new TrialAwareRegistry($inner, $router, [$testOp, $configOp]);
+            $byName = array_column($registry->getToolSummaries(), null, 'name');
+            self::assertArrayHasKey('workspace', $byName['test']['inputSchema']['properties'] ?? [], 'test schema must offer optional workspace for *-scope sessions');
+            self::assertSame('string', $byName['test']['inputSchema']['properties']['workspace']['type'] ?? null);
+            self::assertNotContains('workspace', $byName['test']['inputSchema']['required'] ?? []);
+            // Negative control: non-composable operations never gain workspace.
+            self::assertArrayNotHasKey('workspace', $byName['config_set']['inputSchema']['properties'] ?? []);
+        }
+    }
+
     public function testApplicationAllDelegatesToOperationsAllWithBorrowedCeilings(): void
     {
         $root = $this->tempRoot('app-all-parity');

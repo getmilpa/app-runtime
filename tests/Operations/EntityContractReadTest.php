@@ -48,7 +48,12 @@ final class EntityContractReadTest extends TestCase
     {
         $r = $this->call(['class' => 'Milpa\\Nope\\Missing']);
         self::assertFalse($r['ok']);
-        self::assertStringContainsString('cannot vouch', (string) $r['error']);
+        $error = (string) $r['error'];
+        self::assertStringContainsString('cannot vouch', $error);
+        self::assertStringContainsString('sandbox:list', $error);
+        self::assertStringContainsString('var/trials/<workspace>/copy/', $error);
+        self::assertStringContainsString('source:read', $error);
+        self::assertStringContainsString('source:page', $error);
     }
 
     public function testAReadonlyEntityFlowsThroughAsImmutable(): void
@@ -56,6 +61,7 @@ final class EntityContractReadTest extends TestCase
         $r = $this->call(['class' => EntityContractReadFixture::class]);
 
         self::assertTrue($r['ok']);
+        self::assertArrayNotHasKey('error', $r);
         self::assertSame(EntityContract::IMMUTABLE, $r['mutability']);
         self::assertSame(EntityContract::REPLACE_ENTITY, $r['updateSemantics']);
         self::assertSame('id', $r['persistenceIdentity']);
