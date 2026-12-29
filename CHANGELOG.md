@@ -1,6 +1,16 @@
 # Changelog
 
 
+## [0.257.3](https://github.com/getmilpa/app-runtime/compare/v0.257.2...v0.257.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **agent:** allow governed executable delegation during progress recovery ([#1038](https://github.com/getmilpa/app-runtime/issues/1038)) ([5d903af](https://github.com/getmilpa/app-runtime/commit/5d903af195ed4c7de21ac5a26d0a5e37117a22a8))
+* **agent:** deliver run-context after the stable prefix and support split gateway budget ([#1042](https://github.com/getmilpa/app-runtime/issues/1042)) ([2597be1](https://github.com/getmilpa/app-runtime/commit/2597be1d2f825ac60045d56481af041ec871c8d1))
+* **agent:** separate unwired capability visibility and withhold host audit logs from trials ([#1039](https://github.com/getmilpa/app-runtime/issues/1039)) ([ba8c26d](https://github.com/getmilpa/app-runtime/commit/ba8c26d866a1c28adc61051f357e40cb2250b69e))
+* **agent:** sort offered tool summaries deterministically by name ([#1040](https://github.com/getmilpa/app-runtime/issues/1040)) ([6128df3](https://github.com/getmilpa/app-runtime/commit/6128df38800f0121039af8f5ba3728cc112c822d))
+
 ## [0.257.2](https://github.com/getmilpa/app-runtime/compare/v0.257.1...v0.257.2) (2026-12-28)
 
 
