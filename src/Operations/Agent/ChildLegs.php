@@ -66,6 +66,9 @@ final readonly class ChildLegs
             prologue: fn (): ?string => $this->settings->foundationArrow()?->teaching(),
             roles: $this->roles->registry(),
             skills: $this->skills->forSpawn(),
+            // The child's own prompt says which packages are installed but not wired; offered the tool that wires them, it
+            // called it and stopped to ask a person nobody was going to bring to its session.
+            parentActs: SubAgentSpawner::PARENT_ACTS,
         );
     }
 

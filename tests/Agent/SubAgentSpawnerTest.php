@@ -517,6 +517,33 @@ final class SubAgentSpawnerTest extends TestCase
         self::assertStringContainsString('called no tools', (string) $reporte['report']);
     }
 
+    /** The retry is for looking: a scout that looks when it is sent back has a report, and it is not marked. */
+    public function testAScoutThatLooksWhenItIsSentBackIsNotMarked(): void
+    {
+        $store = new SessionStore(new InMemoryEventStore());
+        $store->start('parent', 'x', \Milpa\Agent\AutonomyMode::Auto);
+        $runs = 0;
+        $spawner = new SubAgentSpawner(
+            $store,
+            'parent',
+            static function (string $brief, string $child) use (&$runs, $store): array {
+                if (++$runs === 2) {
+                    $store->recordToolCall($child, 'plugins_list', [], '{"ok":true}', true, false);
+                }
+
+                return ['answer' => '{"findings": [], "searched": ["src/Plugins"]}', 'steps' => 1];
+            },
+        );
+
+        $report = $spawner->spawn(['brief' => 'check the directory of the plugin', 'produces' => 'findings']);
+
+        self::assertSame(2, $runs);
+        self::assertTrue($report['artifact_retried']);
+        self::assertTrue($report['ok']);
+        self::assertArrayNotHasKey('hollow', $report);
+        self::assertStringNotContainsString('called no tools', (string) $report['report']);
+    }
+
     /** A child that LOOKED — recorded tool calls — is untouched by the guard. */
     public function testAScoutThatLookedIsUntouched(): void
     {

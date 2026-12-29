@@ -63,14 +63,18 @@ final class SubAgentBriefBuilder
     /**
      * Appends the catalogue-withdrawal notice and prepends the run-first requirement to a child brief.
      *
-     * @param list<string> $denied
-     * @param list<string> $runFirst
+     * @param list<string>          $denied
+     * @param list<string>          $runFirst
+     * @param array<string, string> $parentActs what is withdrawn because the parent does it, each with the reason to give
      */
-    public static function frameConstraints(string $brief, array $denied, array $runFirst): string
+    public static function frameConstraints(string $brief, array $denied, array $runFirst, array $parentActs = []): string
     {
         if ($denied !== []) {
             $brief .= "\n\nEstas herramientas no están en tu catálogo para este encargo: "
                 . implode(', ', $denied) . '. No las busques.';
+        }
+        foreach ($parentActs as $tool => $why) {
+            $brief .= "\n«{$tool}»: {$why}.";
         }
         if ($runFirst !== []) {
             $brief = 'Antes que cualquier otra cosa corre: ' . implode(', ', $runFirst)
