@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.257.5](https://github.com/getmilpa/app-runtime/compare/v0.257.4...v0.257.5) (2026-12-29)
+
+
+### Bug Fixes
+
+* **agent:** judge trial tests by their files and restart a reset draft ([#1046](https://github.com/getmilpa/app-runtime/issues/1046)) ([8c80bea](https://github.com/getmilpa/app-runtime/commit/8c80bea22db5b1c2d2429f1b6daf0017eb1edb53))
+
 ## [0.257.4](https://github.com/getmilpa/app-runtime/compare/v0.257.3...v0.257.4) (2026-12-29)
 
 
