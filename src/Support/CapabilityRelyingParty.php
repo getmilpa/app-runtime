@@ -192,6 +192,9 @@ final class CapabilityRelyingParty
     /** @return array<string, mixed> */
     private static function loadConfig(string $file): array
     {
+        if (\function_exists('opcache_invalidate') && is_file($file)) {
+            @opcache_invalidate($file, true);
+        }
         try {
             $loaded = (static fn (): mixed => include $file)();
         } catch (\Throwable) {

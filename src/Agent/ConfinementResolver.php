@@ -15,7 +15,6 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Agent\SessionStore;
-use Milpa\AppRuntime\Auth\PresentedToken;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Runtime\Config;
 use Milpa\Runtime\Kernel;
@@ -74,13 +73,11 @@ final class ConfinementResolver
             return null;
         }
 
-        $scopes = $toolAuthority->scopes ?? PresentedToken::scopes(PresentedToken::identity($container), ['*']);
-
         return new TrialRouter(
             $kernel->root(),
             $runner,
             \dirname(__DIR__, 2) . '/resources/trial-run.php',
-            confinedTesting: !\in_array('*', $scopes, true),
+            confinedTesting: true,
             failClosedWhenUnavailable: $failClosed,
         );
     }

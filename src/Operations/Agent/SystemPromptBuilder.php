@@ -60,46 +60,81 @@ final readonly class SystemPromptBuilder
      */
     public function build(array $tools, ?Session $session): SystemPromptDraft
     {
-        $before = [
+        $head = [
             'You are the agent of this Milpa app. Use the tools to answer; do not invent results. If '
             . 'a tool answers with `guidance`, that guidance is the real next step: repeat it instead of '
             . 'improvising one.',
             ...($session === null ? [] : [...self::goal($session), ...$this->facts($session)]),
             self::howTheAppIsBuilt($tools),
             ...($this->settings->tellsAboutThePlan($tools) ? [self::planning()] : []),
-            ...$this->installed($tools),
-            // THE CONSTITUTION REACHES THE AGENT (greenhouse decisions/0485): a rule taught once was kept as a
-            // foundation boundary 5 of 5 times, and a later session honoured it 0 of 5 without this; with it, 4 of 5.
-            ...array_filter([($this->constitution)()], \is_string(...)),
         ];
+        $kernelRoot = $this->house->kernel()?->root();
+        $canEnable = \in_array('capabilities_enable', $tools, true);
+        $installed = self::installedSections($kernelRoot, $canEnable);
+        $constitution = array_filter([($this->constitution)()], \is_string(...));
         $registry = $this->announcedSkills();
         $announced = $registry?->announcement($tools) ?? '';
         $after = [...$this->architectureSummary(), ...$this->ownInstructions()];
 
-        $offset = \strlen(implode("\n\n", $before));
+        $installedOffset = \strlen(implode("\n\n", $head));
+        $installedSpan = $installed === [] ? '' : "\n\n" . implode("\n\n", $installed);
+        $before = [...$head, ...$installed, ...$constitution];
+        $skillOffset = \strlen(implode("\n\n", $before));
+        $skillSpan = $announced === '' ? '' : "\n\n" . $announced;
         $text = implode("\n\n", [...$before, ...($announced === '' ? [] : [$announced]), ...$after]);
 
-        return new SystemPromptDraft($text, $registry === null ? null : self::projection($text, $offset, $announced, $registry));
+        return new SystemPromptDraft(
+            $text,
+            self::projection($text, [$installedOffset, $installedSpan], [$skillOffset, $skillSpan], $kernelRoot, $canEnable, $registry),
+        );
     }
 
     /**
-     * Keep the announced skills in step with the tools now offered.
+     * Keep announced skills and live capability-wiring briefings in step with the offer inside one leg.
      *
-     * Only the section emitted here is ours to project: an override that replaced the base prompt keeps its own text.
+     * Only the sections emitted here are ours to project: an override that replaced the base prompt keeps its own text,
+     * and ordinary steps with unchanged wiring and offer return the base prompt byte-identical (zero KV-cache churn).
+     *
+     * @param array{0: int, 1: string} $installedSlot byte offset and initial span for installed/unwired briefings
+     * @param array{0: int, 1: string} $skillSlot     byte offset and initial span for announced skills
      *
      * @return \Closure(string, list<array<string, mixed>>): string
      */
-    private static function projection(string $text, int $offset, string $announced, SkillRegistry $registry): \Closure
-    {
-        $length = $announced === '' ? 0 : \strlen("\n\n" . $announced);
+    private static function projection(
+        string $text,
+        array $installedSlot,
+        array $skillSlot,
+        ?string $kernelRoot,
+        bool $canEnable,
+        ?SkillRegistry $registry,
+    ): \Closure {
+        $lastStamp = self::wiringStamp($kernelRoot);
+        $cachedInstalled = $installedSlot[1];
 
-        return static function (string $system, array $tools) use ($text, $offset, $length, $registry): string {
+        return static function (string $system, array $tools) use ($text, $installedSlot, $skillSlot, $kernelRoot, $canEnable, $registry, &$lastStamp, &$cachedInstalled): string {
             if (!str_starts_with($system, $text)) {
                 return $system;
             }
-            $now = $registry->announcement(array_values(array_filter(array_column($tools, 'name'), \is_string(...))));
+            $names = array_values(array_filter(array_column($tools, 'name'), \is_string(...)));
+            $stamp = self::wiringStamp($kernelRoot);
+            if ($stamp !== $lastStamp) {
+                $lastStamp = $stamp;
+                $sections = self::installedSections($kernelRoot, $canEnable || \in_array('capabilities_enable', $names, true));
+                $cachedInstalled = $sections === [] ? '' : "\n\n" . implode("\n\n", $sections);
+            }
+            $nowSkill = $registry === null ? $skillSlot[1] : (($now = $registry->announcement($names)) === '' ? '' : "\n\n" . $now);
+            if ($nowSkill === $skillSlot[1] && $cachedInstalled === $installedSlot[1]) {
+                return $system;
+            }
+            // Replace the later slot first so its byte offset stays valid when the earlier slot changes length.
+            if ($nowSkill !== $skillSlot[1]) {
+                $system = substr_replace($system, $nowSkill, $skillSlot[0], \strlen($skillSlot[1]));
+            }
+            if ($cachedInstalled !== $installedSlot[1]) {
+                $system = substr_replace($system, $cachedInstalled, $installedSlot[0], \strlen($installedSlot[1]));
+            }
 
-            return substr_replace($system, $now === '' ? '' : "\n\n" . $now, $offset, $length);
+            return $system;
         };
     }
 
@@ -203,16 +238,11 @@ final readonly class SystemPromptBuilder
      * What this app has wired, plus any package installed in Composer whose declarations are still
      * pending — never claiming an unwired capability's tools are already in the catalogue.
      *
-     * @param list<string> $tools
-     *
      * @return list<string>
      */
-    private function installed(array $tools): array
+    private static function installedSections(?string $kernelRoot, bool $canEnable): array
     {
-        $kernelRoot = $this->house->kernel()?->root();
-        $vendor = $kernelRoot !== null && is_file($kernelRoot . '/vendor/composer/installed.json')
-            ? $kernelRoot . '/vendor'
-            : null;
+        [, $vendor] = self::wiringRoot($kernelRoot);
         $partition = Capabilities::briefingsByWiring($vendor);
         $sections = [];
 
@@ -221,7 +251,7 @@ final readonly class SystemPromptBuilder
         }
 
         if ($partition['unwired'] !== []) {
-            $header = \in_array('capabilities_enable', $tools, true)
+            $header = $canEnable
                 ? 'Installed in Composer, NOT wired yet (their operations are NOT in your tool catalogue until you call `capabilities_enable` with the package name — wiring runs no Composer):'
                 : 'Installed in Composer, NOT wired yet (their operations are not available in this session):';
             $lines = [];
@@ -238,6 +268,33 @@ final readonly class SystemPromptBuilder
         }
 
         return $sections;
+    }
+
+    /** @return array{0: string, 1: ?string} */
+    private static function wiringRoot(?string $kernelRoot): array
+    {
+        $vendor = $kernelRoot !== null && is_file($kernelRoot . '/vendor/composer/installed.json')
+            ? $kernelRoot . '/vendor'
+            : null;
+
+        return [$vendor === null ? Capabilities::raizDeLaApp() : $kernelRoot, $vendor];
+    }
+
+    private static function wiringStamp(?string $kernelRoot): string
+    {
+        [$root, $vendor] = self::wiringRoot($kernelRoot);
+        $files = [
+            ($vendor ?? $root . '/vendor') . '/composer/installed.json',
+            $root . '/config/operations.php',
+            $root . '/config/plugins.php',
+            $root . '/phpstan.neon',
+            $root . '/config/app.php',
+        ];
+
+        return ($vendor ?? '') . '|' . implode('|', array_map(
+            static fn (string $path): string => is_file($path) ? (string) (@hash_file('xxh128', $path) ?: '') : '',
+            $files,
+        ));
     }
 
     /**
