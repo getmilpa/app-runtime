@@ -23,6 +23,7 @@ use Milpa\AppRuntime\Agent\Role\AgentRole;
 use Milpa\AppRuntime\Agent\Role\RoleRegistry;
 use Milpa\AppRuntime\Agent\Skill\SkillRegistry;
 use Milpa\AppRuntime\Support\ContratoInstalado;
+use Milpa\Command\Consent\OperationId;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Externality;
@@ -60,6 +61,24 @@ use Milpa\Console\McpProjector;
 final class SubAgentSpawner implements ContractProducer
 {
     /**
+     * WHAT CHANGES THE HOUSE FOR EVERY SESSION IS ASKED FOR ONCE, BY THE PARENT: each tool with the reason a child reads
+     * instead of finding it. A child that called it stopped to ask a person who was looking at another session.
+     */
+    public const array PARENT_ACTS = [
+        'capabilities_enable' => 'capability installation belongs to the parent session, so a person confirms it once '
+            . 'and its tools load on the parent\'s next turn; if this work needs one, name the package in your report '
+            . 'back to the parent',
+    ];
+
+    /** What a parent can do about a child that waits for a person. Repeating the call is not on the list. */
+    private const WAITS_FOR_A_PERSON = 'A person has to answer that question in the sub-agent\'s own session. You cannot '
+        . 'answer it: agent_resume is refused while it is open, and agent_message carries information, not permission. Do '
+        . 'not repeat either, and do not delegate the same step again. If it asks for something you can call, call it '
+        . 'yourself in this session, where the person can confirm it: acts of the whole house, such as '
+        . 'capabilities_enable, always go here. Otherwise go on without that step. Use agent_resume only once the '
+        . 'question has been answered.';
+
+    /**
      * @param \Closure(string, string, array<int, array{role: string, content: string}>, list<string>, list<array{role: string, content: string, class: string}>): array{answer: string, steps: int, termination?: string|null} $runChild Runs one child turn with its brief, id, provider history, prerequisites, and the composer-owned declaration of that history. Fresh children receive two empty windows; resumed children receive both projections of their own Session.
      */
     public function __construct(
@@ -89,6 +108,10 @@ final class SubAgentSpawner implements ContractProducer
         // recorded goal, and everything the child ever sees derives from the stream. `null`
         // changes nothing, which is every delegation before this existed.
         private readonly ?\Closure $prologue = null,
+        // WHAT ONLY THE PARENT MAY CALL, each with its reason ({@see self::PARENT_ACTS}). Whoever composes a real child
+        // passes it; empty, a child loses exactly what its delegation and its lineage withdraw.
+        /** @var array<string, string> */
+        private readonly array $parentActs = [],
     ) {
     }
 
@@ -250,6 +273,14 @@ final class SubAgentSpawner implements ContractProducer
         $runFirst = $composed['first'];
         $contract = $composed['contract'];
 
+        // `first` HOLDS EVERY OTHER CALL until its tools have run: one that is about to be withdrawn would hold them for good.
+        foreach ($this->parentActs as $act => $why) {
+            $tool = self::spelledIn($runFirst, $act);
+            if ($tool !== null) {
+                return ['ok' => false, 'error' => "a sub-agent cannot run «{$tool}» first: {$why}"];
+            }
+        }
+
         // ANTES DE ABRIR LA SESIÓN, no después: un hijo creado y negado deja un stream huérfano que
         // luego alguien tiene que explicar, y no explica nada.
         $sinFondo = $this->budget?->motivoParaNoDelegar();
@@ -275,10 +306,33 @@ final class SubAgentSpawner implements ContractProducer
         }
 
         $allDenied = array_values(array_unique([...$prohibidas, ...$inherited]));
-        $brief = SubAgentBriefBuilder::frameConstraints($brief, $allDenied, $runFirst);
+        // ONE ACT, ONE WITHDRAWAL: what was already withdrawn as `capabilities:enable` is not withdrawn again as `capabilities_enable`.
+        $parentActs = array_filter($this->parentActs, static fn (string $act): bool => self::spelledIn($allDenied, $act) === null, \ARRAY_FILTER_USE_KEY);
+        foreach ($parentActs as $tool => $why) {
+            $this->sessions->removeOption($childId, $tool, 'belongs-to-parent', $why);
+        }
+
+        $brief = SubAgentBriefBuilder::frameConstraints($brief, [...$allDenied, ...array_keys($parentActs)], $runFirst, $parentActs);
 
         // HISTORIAL VACÍO A PROPÓSITO (§5.1): el contexto fresco es la razón de ser del spawn.
         return $this->correr($childId, $brief, [], $runFirst, $contract, []);
+    }
+
+    /**
+     * How `$tools` spells this act, or null when it is not among them: an act has one identity and a spelling per surface.
+     *
+     * @param list<string> $tools
+     */
+    private static function spelledIn(array $tools, string $act): ?string
+    {
+        $identity = new OperationId($act);
+        foreach ($tools as $tool) {
+            if ($identity->is($tool)) {
+                return $tool;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -550,6 +604,7 @@ final class SubAgentSpawner implements ContractProducer
                 'ok' => false,
                 'error' => "el sub-agente sigue esperando una respuesta: {$child->question->question}",
                 'sub_session' => $childId,
+                'next' => self::WAITS_FOR_A_PERSON,
             ];
         }
 
@@ -663,7 +718,11 @@ final class SubAgentSpawner implements ContractProducer
         // ONE RETRY, and the number is chosen: two attempts tell «wrong envelope» apart from «cannot
         // produce this shape», and from the third on the tree would be spending its budget on
         // formatting instead of on work.
-        if ($contract !== null) {
+        //
+        // AND NEVER WHILE IT WAITS FOR A PERSON: a child that stopped to ask has not finished, so there is no artifact to
+        // correct yet. Sent back, it asked the same thing again and reached the parent as one that cannot produce the shape.
+        $question = $this->sessions->load($childId)?->question?->question;
+        if ($contract !== null && $question === null) {
             $verdict = $this->artifactCheck->check($contract, $answer);
 
             // ── THE HOLLOW-SCOUT GUARD (greenhouse decisions/0008) ─────────────────────────────
@@ -714,12 +773,18 @@ final class SubAgentSpawner implements ContractProducer
                 $report['steps'] += $secondTry['steps'];
                 $report['report'] = $secondTry['answer'];
                 $answer = $secondTry['answer'];
-                $verdict = $this->artifactCheck->check($contract, $answer);
-                $looked = ($this->sessions->load($childId)->toolCalls ?? 0) > 0;
                 $report['artifact_retried'] = true;
+                $corrected = $this->sessions->load($childId);
+                $question = $corrected?->question?->question;
+                if ($question === null) {
+                    $verdict = $this->artifactCheck->check($contract, $answer);
+                    $looked = ($corrected->toolCalls ?? 0) > 0;
+                }
             }
 
-            if ($verdict['ok']) {
+            if ($question !== null) {
+                // It asked while correcting: what it owes is still pending, not failed.
+            } elseif ($verdict['ok']) {
                 $report['artifact'] = ['kind' => $contract->kind, 'payload' => $verdict['payload']];
 
                 // A REPEAT HOLLOW TRAVELS MARKED, NEVER BLOCKED AND NEVER SILENTLY TRUSTED: the
@@ -753,12 +818,26 @@ final class SubAgentSpawner implements ContractProducer
 
         // LA PAUSA DEL HIJO LLEGA AL PADRE CON NOMBRE, no desaparece (falsificador 5 de Q-P19-P).
         // El hijo quedó esperando en SU sesión; contestarle es de la superficie, no de este reporte.
-        $child = $this->sessions->load($childId);
-        if ($child?->question !== null) {
-            $report['paused'] = true;
-            $report['question'] = $child->question->question;
-        }
+        return $question === null ? $report : self::waiting($report, $question, $contract);
+    }
 
-        return $report;
+    /**
+     * The report of a child that waits for a person: the question and what the parent can do come before the child's own
+     * text, which can be long enough to be cut. `ok` keeps its meaning — false only when an artifact was asked for and
+     * has not arrived.
+     *
+     * @param array<string, mixed> $report
+     *
+     * @return array<string, mixed>
+     */
+    private static function waiting(array $report, string $question, ?ArtifactContract $contract): array
+    {
+        $outcome = $contract === null ? ['ok' => true] : ['ok' => false, 'error' => sprintf(
+            'the sub-agent stopped to ask a person before it could deliver the «%s» artifact: %s',
+            $contract->kind,
+            $question,
+        )];
+
+        return [...$outcome, 'paused' => true, 'question' => $question, 'next' => self::WAITS_FOR_A_PERSON] + $report;
     }
 }
