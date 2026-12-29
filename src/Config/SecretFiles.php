@@ -40,12 +40,17 @@ final class SecretFiles
     /** The panel owns this whole directory, including lock files and pending journal replacements. */
     private const ADMIN_WIRE = 'storage/admin-wire';
 
+    /** Signed-effect audit logs written by host CLI `--sign` acts — never trial inputs or promotable targets. */
+    private const AUDIT_DIR = 'storage/audit';
+
     /** Runtime books and panel state excluded even by copiers that take the exclusion list up front. */
     private const EXTRA_PROTECTED = [
         StandingLedger::PATH,
         StandingLedger::PATH . StandingLedger::HEAD,
         ProposalStore::RELATIVE_PATH,
         self::ADMIN_WIRE,
+        self::AUDIT_DIR,
+        self::AUDIT_DIR . '/signed-effects.jsonl',
     ];
 
     /**
@@ -61,7 +66,7 @@ final class SecretFiles
      */
     public static function withheldFromCopy(string $relative): bool
     {
-        return self::isAdminWire($relative) || self::isRepositoryConfig($relative)
+        return self::isAdminWire($relative) || self::isAuditDir($relative) || self::isRepositoryConfig($relative)
             || CoreSecretFiles::withheldFromCopy($relative, self::EXTRA_PROTECTED);
     }
 
@@ -96,9 +101,30 @@ final class SecretFiles
     /** Match complete house-relative path segments even on a case-insensitive filesystem. */
     public static function isAdminWire(string $relative): bool
     {
-        $segments = array_diff(explode('/', str_replace('\\', '/', $relative)), ['', '.']);
+        return self::isUnderDirectory($relative, self::ADMIN_WIRE);
+    }
 
-        return str_starts_with(strtolower(implode('/', $segments)) . '/', self::ADMIN_WIRE . '/');
+    /** Signed-effect audit logs belong to host operations and must never leak into or stale trials. */
+    public static function isAuditDir(string $relative): bool
+    {
+        return self::isUnderDirectory($relative, self::AUDIT_DIR);
+    }
+
+    private static function isUnderDirectory(string $relative, string $directory): bool
+    {
+        $segments = [];
+        foreach (explode('/', str_replace('\\', '/', $relative)) as $segment) {
+            if ($segment === '' || $segment === '.') {
+                continue;
+            }
+            if ($segment === '..') {
+                array_pop($segments);
+                continue;
+            }
+            $segments[] = $segment;
+        }
+
+        return str_starts_with(strtolower(implode('/', $segments)) . '/', strtolower($directory) . '/');
     }
 
     /**
@@ -154,9 +180,13 @@ final class SecretFiles
      */
     public static function existingUnder(string $root): array
     {
-        // Core already discovers the signing key as a secret. Mask the replay journal by its
-        // absolute name as well, since a confined process can still see the read-only house.
-        return CoreSecretFiles::existingUnder($root, [self::ADMIN_WIRE . '/nonces.json']);
+        // Core already discovers the signing key as a secret. Mask the replay journal and the
+        // signed-effect audit log by their absolute names as well, since a confined process can
+        // still see the read-only house (greenhouse decisions/0625).
+        return CoreSecretFiles::existingUnder($root, [
+            self::ADMIN_WIRE . '/nonces.json',
+            self::AUDIT_DIR . '/signed-effects.jsonl',
+        ]);
     }
 
     /**

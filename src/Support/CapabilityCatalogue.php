@@ -54,6 +54,59 @@ final class CapabilityCatalogue
     }
 
     /**
+     * Partition installed capability briefings by actual house wiring so callers never present
+     * unwired packages (whose operations are absent from the catalogue) as active.
+     *
+     * @return array{wired: list<string>, unwired: list<array{package: string, title: string, unlocks: list<string>, missing: list<string>}>}
+     */
+    public static function briefingsByWiring(?string $vendor = null): array
+    {
+        $root = $vendor === null ? Capabilities::raizDeLaApp() : \dirname($vendor);
+        $wired = [];
+        $unwired = [];
+
+        foreach (Capabilities::declaredBy($vendor) as $package => $cap) {
+            $missing = Capabilities::unwired($root, $cap, $package);
+            if ($missing === []) {
+                $briefing = \is_string($cap['briefing'] ?? null) ? trim($cap['briefing']) : '';
+                if ($briefing !== '') {
+                    $wired[] = $briefing;
+                }
+                continue;
+            }
+            $unlocks = self::unlocksOf($cap['unlocks'] ?? null);
+            $title = \is_string($cap['title'] ?? null) ? trim($cap['title']) : '';
+            $unwired[] = [
+                'package' => $package,
+                'title' => $title,
+                'unlocks' => $unlocks,
+                'missing' => $missing,
+            ];
+        }
+
+        sort($wired);
+
+        return ['wired' => $wired, 'unwired' => $unwired];
+    }
+
+    /**
+     * Normalize a capability's declared `unlocks` list into clean non-empty strings.
+     *
+     * @return list<string>
+     */
+    public static function unlocksOf(mixed $raw): array
+    {
+        if (!\is_array($raw)) {
+            return [];
+        }
+
+        return array_values(array_filter(
+            array_map(static fn (mixed $v): string => \is_string($v) ? trim($v) : '', $raw),
+            static fn (string $s): bool => $s !== '',
+        ));
+    }
+
+    /**
      * The catalogue an enable was resolved with, under its own name.
      *
      * Beside what the install did, a bare `verified: no` read as an install that failed its check, while all it says is

@@ -57,7 +57,9 @@ final readonly class CapabilityInstaller
             $package = $installed['package'];
             $manifest = Capabilities::declaredBy($this->vendor)[$package] ?? [];
 
-            return $dryRun ? $this->preview($package, $manifest) : $this->wire($package, $manifest);
+            return $dryRun
+                ? $this->preview($package, $manifest)
+                : $this->wire($package, $manifest, delivery: array_filter(['unlocked' => self::contract($manifest)['unlocks']]));
         }
 
         $offers = array_filter($state['available'], $matches);
@@ -376,7 +378,7 @@ final readonly class CapabilityInstaller
         $door = $fresh ? $identity : $party !== null;
         // With nothing new declared, what there is to use is what the package itself opens.
         $new = [$operations, $plugins, ...array_column([...$arrived, ...$wired], 'registered'), ...array_column([...$arrived, ...$wired], 'plugins_declared')];
-        $commands = array_filter($new) === [] ? Capabilities::commandsAmong($delivery['unlocked'] ?? []) : [];
+        $commands = $fresh && array_filter($new) === [] ? Capabilities::commandsAmong($delivery['unlocked'] ?? []) : [];
 
         return $result + [
             'command' => $command, 'registered' => $operations, 'plugins_declared' => $plugins,
