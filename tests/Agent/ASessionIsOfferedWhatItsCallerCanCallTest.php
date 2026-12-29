@@ -95,8 +95,40 @@ final class ASessionIsOfferedWhatItsCallerCanCallTest extends TestCase
     {
         $bridge = $this->bridge(['work:read', 'work:write']);
 
-        self::assertSame(['work_read', 'work_write', 'open_read'], array_column($bridge->getToolSummaries(), 'name'));
+        self::assertSame(['open_read', 'work_read', 'work_write'], array_column($bridge->getToolSummaries(), 'name'));
         self::assertSame(['config_read', 'identity_read'], $bridge->notOfferedToThisCaller(), 'named, in the catalogue\'s order');
+    }
+
+    public function testToolSummariesAreOrderedDeterministicallyRegardlessOfRegistrationOrder(): void
+    {
+        $first = new ToolRegistry(new NullLogger());
+        $second = new ToolRegistry(new NullLogger());
+        foreach (['plan', 'validate', 'make'] as $name) {
+            $first->register($name, $name, ['type' => 'object', 'properties' => []], static fn (): array => ['ok' => true]);
+        }
+        foreach (['validate', 'make', 'plan'] as $name) {
+            $second->register($name, $name, ['type' => 'object', 'properties' => []], static fn (): array => ['ok' => true]);
+        }
+
+        self::assertNotSame(
+            array_column($first->getToolSummaries(), 'name'),
+            array_column($second->getToolSummaries(), 'name'),
+            'precondition: underlying registries carry distinct registration orders',
+        );
+        self::assertSame(
+            ['make', 'plan', 'validate'],
+            array_column((new ConsentBridge($first))->getToolSummaries(), 'name'),
+        );
+        self::assertSame(
+            array_column((new ConsentBridge($first))->getToolSummaries(), 'name'),
+            array_column((new ConsentBridge($second))->getToolSummaries(), 'name'),
+            'hot-reloading tools mid-session must never permute the offered tool order across legs',
+        );
+        self::assertNotSame(
+            array_column($first->getToolSummaries(), 'name'),
+            array_column($second->getToolSummaries(), 'name'),
+            'ConsentBridge sorting never mutates underlying registries',
+        );
     }
 
     public function testAnyOneOfTheScopesAToolDeclaresIsEnough(): void
