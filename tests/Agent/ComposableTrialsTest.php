@@ -25,6 +25,8 @@ use Milpa\AppRuntime\Agent\TrialRouter;
 use Milpa\AppRuntime\Agent\TrialRunner;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
 use Milpa\AppRuntime\Config\SecretFiles;
+use Milpa\AppRuntime\Operations\TrialPromotionPlan;
+use Milpa\AppRuntime\Support\BootCandidate;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Externality;
@@ -305,6 +307,55 @@ final class ComposableTrialsTest extends TestCase
         unlink($root . '/storage/authorizations/old-token');
         file_put_contents($root . '/storage/authorizations/new-token', '{"sig":"b"}');
         self::assertTrue($ws->hasCurrentInputs(), 'rotating storage/authorizations/ must never falsely stale an open composable trial');
+    }
+
+    public function testSignedEffectAuditLogIsWithheldFromCopiesAndDoesNotStaleOpenWorkspaces(): void
+    {
+        $root = $this->root();
+        mkdir($root . '/storage/audit', 0o777, true);
+        mkdir($root . '/storage/audit-backup', 0o777, true);
+        file_put_contents($root . '/storage/audit/signed-effects.jsonl', "{\"id\":\"sea-1\"}\n");
+        file_put_contents($root . '/storage/audit-backup/signed-effects.jsonl', "{\"id\":\"bk-1\"}\n");
+
+        self::assertTrue(SecretFiles::withheldFromCopy('storage/audit'));
+        self::assertTrue(SecretFiles::withheldFromCopy('storage/audit/'));
+        self::assertTrue(SecretFiles::withheldFromCopy('/storage/audit/signed-effects.jsonl'));
+        self::assertTrue(SecretFiles::withheldFromCopy('./storage//./audit/signed-effects.jsonl'));
+        self::assertTrue(SecretFiles::withheldFromCopy('storage/x/../audit/signed-effects.jsonl'));
+        self::assertTrue(SecretFiles::withheldFromCopy('STORAGE\\Audit\\signed-effects.jsonl'));
+        self::assertFalse(SecretFiles::withheldFromCopy('storage/audit-backup/signed-effects.jsonl'), 'sibling directory must not be matched by prefix');
+        self::assertFalse(SecretFiles::withheldFromCopy('storage/audit.jsonl'), 'sibling file must not be matched by prefix');
+        self::assertContains('storage/audit/signed-effects.jsonl', SecretFiles::withheldUnder($root));
+        self::assertContains($root . '/storage/audit/signed-effects.jsonl', SecretFiles::existingUnder($root), 'confined process mask must cover host signed-effect audit log (ADR 0625)');
+
+        $ws = TrialWorkspace::materialize($root, 'w8888777766665555', $this->composableRunnerScript());
+        self::assertFileDoesNotExist($ws->copy . '/storage/audit/signed-effects.jsonl', 'host signed-effect audit log must never travel into trial copies');
+        self::assertFileExists($ws->copy . '/storage/audit-backup/signed-effects.jsonl', 'non-withheld sibling directory still travels into trial copies');
+        self::assertTrue($ws->hasCurrentInputs());
+
+        // Appending signed-effect audit records (as `coa agent --sign` does on every leg boundary) must NOT stale the workspace.
+        file_put_contents($root . '/storage/audit/signed-effects.jsonl', "{\"id\":\"sea-2\"}\n", \FILE_APPEND);
+        self::assertTrue($ws->hasCurrentInputs(), 'appending to storage/audit/signed-effects.jsonl must never falsely stale an open composable trial');
+
+        // Fail-closed promotion refusal: a trial that creates storage/audit/signed-effects.jsonl can never promote it.
+        mkdir($ws->copy . '/storage/audit', 0o777, true);
+        file_put_contents($ws->copy . '/storage/audit/signed-effects.jsonl', "{\"forged\":true}\n");
+        $plan = TrialPromotionPlan::prepare($ws, $ws->diff(), null);
+        self::assertIsArray($plan);
+        self::assertFalse($plan['ok'] ?? true);
+        self::assertStringContainsString('storage/audit/signed-effects.jsonl', (string) ($plan['error'] ?? ''));
+
+        // Fail-closed BootCandidate refusal on storage/audit paths.
+        try {
+            BootCandidate::of($root, ['storage/audit/signed-effects.jsonl' => '{}']);
+            self::fail('BootCandidate must refuse writes inside storage/audit');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('audit', $e->getMessage());
+        }
+
+        // Single-fault negative control: mutating the non-withheld sibling DOES stale the open workspace.
+        file_put_contents($root . '/storage/audit-backup/signed-effects.jsonl', "{\"id\":\"bk-2\"}\n");
+        self::assertFalse($ws->hasCurrentInputs(), 'mutating a non-withheld sibling must still flip hasCurrentInputs() to false');
     }
 
     public function testEditOnTrialBornClassInThisSessionsWorkspaceDoesNotPauseForIntentWhilePreExistingHostClassStillDoes(): void

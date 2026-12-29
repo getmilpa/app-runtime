@@ -144,6 +144,7 @@ final class BootCandidate
             self::copyTree($root, $path, true);
             foreach (SecretFiles::under($root) as $secret) {
                 if (!SecretFiles::isAdminWire($secret)
+                    && !SecretFiles::isAuditDir($secret)
                     && !str_ends_with('/' . strtolower($secret), SecretOverlay::RUTA)
                     && !str_starts_with(basename($secret), SecretDocument::STAGE_PREFIX)
                     && is_file($root . '/' . $secret)) {
@@ -375,6 +376,9 @@ final class BootCandidate
         }
         if (SecretFiles::isAdminWire($path)) {
             throw new \RuntimeException('a change names private panel state');
+        }
+        if (SecretFiles::isAuditDir($path)) {
+            throw new \RuntimeException('a change names private audit state');
         }
 
         return $path;
