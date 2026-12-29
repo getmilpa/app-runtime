@@ -69,7 +69,7 @@ final class SessionBookkeepingTest extends TestCase
         self::assertStringContainsString('controller', (string) $sesion->plan);
 
         $ventana = $sesion->window();
-        self::assertSame('system', $ventana[0]['role']);
+        self::assertSame('briefing', $sesion->classifiedWindow()[0]['class']);
         self::assertStringContainsString('1. entidad', $ventana[0]['content'], 'el modelo lo vuelve a ver');
     }
 
