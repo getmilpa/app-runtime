@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Operations;
 
 use Milpa\AppRuntime\Agent\TrialInputAttempt;
+use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\DevTools\Operations\VerifiedStagingLanding;
 use Milpa\AppRuntime\Agent\TrialRun;
 use Milpa\AppRuntime\Agent\TrialRouter;
@@ -230,7 +231,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
             'typed', 'staged', 'phase', 'limit', 'untyped' => $out += [
                 'staged' => $case === 'staged' ? null : true,
                 'phase' => $case === 'phase' ? 'finish' : $mode,
-                'max_inline_bytes' => $case === 'limit' ? '8192' : 8192,
+                'max_inline_bytes' => $case === 'limit' ? (string) ImplementHandler::MAX_INLINE_BYTES : ImplementHandler::MAX_INLINE_BYTES,
             ] + ($case === 'untyped' ? [] : ['verified' => false]),
             'collateral' => file_put_contents($this->copy('other.txt'), 'hidden'),
             default => null,
@@ -358,7 +359,9 @@ final class TrialPromotionStagingGuardTest extends TestCase
         $draft = ['append', 'amend', 'finish', 'reset'];
         $table = [
             'active_composable' => $draft,
+            'active_composable after reset' => [...$draft, 'start'],
             'active_standalone_part' => [...$draft, 'sandbox:promote'],
+            'active_standalone_part after reset' => [...$draft, 'start', 'sandbox:promote'],
             'clean_ready' => ['edit', 'implement', 'start', 'reset', 'sandbox:promote'],
             'cleaned' => ['sandbox:promote'],
             'pending_corrupt' => [],
@@ -387,7 +390,13 @@ final class TrialPromotionStagingGuardTest extends TestCase
         }
         $this->complete($step, ['ok' => true, 'partial' => 'draft', 'staging' => self::PART,
             'file' => self::FILE, 'sha256' => hash('sha256', self::LIVE)]);
-        if ($state === 'active_composable') {
+        if (str_ends_with($state, ' after reset')) {
+            $reset = $this->begin(self::INPUT + ['mode' => 'reset']);
+            file_put_contents($this->copy(self::PART), self::SOURCE);
+            $this->complete($reset, ['ok' => true, 'partial' => 'draft', 'staging' => self::PART,
+                'file' => self::FILE, 'sha256' => hash('sha256', self::SOURCE)]);
+        }
+        if (str_starts_with($state, 'active_composable')) {
             file_put_contents($this->copy('tests/Plugins/Owned/ProbeTest.php'), '<?php');
         }
         if ($state === 'cleaned') {
@@ -402,6 +411,8 @@ final class TrialPromotionStagingGuardTest extends TestCase
     public function testProjectedTransitionsAgreeWithRealGuards(string $state, string $action, bool $allowed): void
     {
         $this->prepareState($state);
+        $draft = str_ends_with($state, ' after reset') ? self::SOURCE : self::LIVE;
+        $state = explode(' ', $state)[0];
         $diff = $this->ws->diff();
         $projection = TrialPromotionStagingGuard::state($this->ws, $diff)->project();
         self::assertSame($state, $projection['staging_state']);
@@ -444,7 +455,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
             return;
         }
         if ($action === 'amend' && $allowed) {
-            self::assertSame(hash('sha256', self::LIVE), $args['expected_sha256']);
+            self::assertSame(hash('sha256', $draft), $args['expected_sha256']);
         }
         $tool = $make ? 'make' : ($action === 'edit' ? 'edit' : 'implement');
         $input = $make ? ['plugin' => 'Owned'] : TrialRouter::stripWorkspace($args) + self::INPUT;

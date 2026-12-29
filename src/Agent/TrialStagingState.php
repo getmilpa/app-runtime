@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\DevTools\Operations\MakeHandler;
 use Milpa\DevTools\Support\RootResolver;
 
@@ -171,7 +172,20 @@ final readonly class TrialStagingState
             'active' => $this->name,
             default => 'clean_ready',
         };
-        return in_array($action, self::TABLE[$state]['writes'], true);
+        return in_array($action, self::TABLE[$state]['writes'], true)
+            || ($action === 'start' && self::blank($entry ?? []));
+    }
+
+    /**
+     * The witness of a reset proves an exact copy of the live PHP. That draft
+     * holds no written section, so a new start loses nothing. Any later step
+     * records its own mode and closes this again.
+     *
+     * @param array<string, mixed> $entry
+     */
+    private static function blank(array $entry): bool
+    {
+        return ($entry['mode'] ?? null) === 'reset';
     }
 
     /** No partial or mixed state can authorize an implicit application. */
@@ -197,7 +211,11 @@ final readonly class TrialStagingState
     {
         $rows = [];
         $workspace = ['workspace' => $this->id];
-        $writes = $this->base === null ? self::TABLE[$this->name]['writes'] : self::BASE_INPUT;
+        $writes = match (true) {
+            $this->base !== null => self::BASE_INPUT,
+            $this->manualOnly() => [...self::DRAFT, 'start'],
+            default => self::TABLE[$this->name]['writes'],
+        };
         foreach ($writes as $action) {
             $mode = in_array($action, ['edit', 'implement'], true) ? [] : ['mode' => $action];
             foreach ($this->targets($action) as $target) {
@@ -221,7 +239,7 @@ final readonly class TrialStagingState
             'plugin' => $this->base->plugin, 'class' => $this->base->class, 'staging_sha256' => $this->base->before,
         ]];
         foreach ($targets as $entry) {
-            if ($entry['staging_sha256'] !== null) {
+            if ($entry['staging_sha256'] !== null && ($action !== 'start' || self::blank($entry))) {
                 yield ['plugin' => $entry['plugin'], 'class' => $entry['class']]
                     + ($action === 'amend' ? ['expected_sha256' => $entry['staging_sha256']] : []);
             }
@@ -272,7 +290,13 @@ final readonly class TrialStagingState
             'active_composable' => 'Unfinished staging must be the only change for a manual handoff. Continue in the same workspace.',
             default => $this->promotable() ? 'This trial still holds pending changes. To apply the change, call ' . self::PROMOTE . ' only with approval.' : 'There is nothing to apply.',
         };
-        return $message . ($this->manualOnly() ? ' Send one small section at a time (8192 bytes maximum).' : '')
+        return $message . ($this->manualOnly() ? ' Send one small section at a time' . self::ceiling() . '.' : '')
             . ' Available for ' . $scope . ' — ' . implode(', ', $labels) . '.';
+    }
+
+    /** The installed producer owns the limit. A record can outlive it, and then no number is claimed. */
+    private static function ceiling(): string
+    {
+        return class_exists(ImplementHandler::class) ? ' (' . ImplementHandler::MAX_INLINE_BYTES . ' bytes maximum)' : '';
     }
 }

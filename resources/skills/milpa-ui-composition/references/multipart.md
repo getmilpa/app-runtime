@@ -37,12 +37,16 @@ Read the installed `implement` contract. If it offers `mode=amend`, keep the sam
    latest promoted start/append/amend result, or `submitted_sha256` from its failed finish, only
    if staging has not changed since. Do not use the normalized PHP's judgment hash.
 3. Call `implement` with `mode=amend`, `expected_sha256` and `edits`; omit content. The combined
-   UTF-8 bytes of all find and replace strings must fit the installed limit (8192 bytes in
-   devtools0.35.0). On a hash mismatch, reread current staging and rebuild the pairs; do not
-   repeat an old hash or assume an unpromoted trial changed the host.
+   UTF-8 bytes of all find and replace strings must fit the installed limit, which every staged
+   result reports as `max_inline_bytes`. On a hash mismatch, reread current staging and rebuild
+   the pairs; do not repeat an old hash or assume an unpromoted trial changed the host.
 4. Inspect the result and promote that amendment's returned workspace. It changes only staging
    and remains unverified. Then call `mode=finish` without content, inspect its own judgment,
    and only after success promote that workspace and run the full relevant tests.
+
+When the assembly is not worth repairing, `mode=reset` replaces it with a copy of the live PHP.
+Only then can `mode=start` begin again in the same workspace; it is refused while the staging
+file still holds sections you wrote.
 
 `edit` without source targets the PHP class, possibly still a scaffold. Its recorded `source`
 repair supports complete inline proposals, not multipart finish. Append only adds bytes.

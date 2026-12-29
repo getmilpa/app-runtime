@@ -521,7 +521,9 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
             return TrialCallOutcome::refused(new TrialStagingRefusal($state), $meta);
         }
         $after = $before === null ? null : FileEffectObserver::trialSnapshot($plan->workspace);
-        $witness = $run->inputWitness ?? AuthoringInputWitness::finish($plan->workspace, $run, $args, $authoring, $before, $after);
+        $witness = $run->inputWitness ?? ($operation->name === 'test'
+            ? TestInputWitness::finish($plan->workspace, $args, $before, $after)
+            : AuthoringInputWitness::finish($plan->workspace, $run, $args, $authoring, $before, $after));
         if ($this->sessionId !== null) {
             $this->router->recordInputCall($this->sessionId, $name, $args, $witness);
         }
