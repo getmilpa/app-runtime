@@ -622,6 +622,17 @@ final class Capabilities
     }
 
     /**
+     * Partition installed capability briefings into wired (whose operations are live) vs unwired
+     * (installed in Composer, pending declarations via `capabilities:enable`).
+     *
+     * @return array{wired: list<string>, unwired: list<array{package: string, title: string, unlocks: list<string>, missing: list<string>}>}
+     */
+    public static function briefingsByWiring(?string $vendor = null): array
+    {
+        return CapabilityCatalogue::briefingsByWiring($vendor);
+    }
+
+    /**
      * Qué puertos están llenos y por quién.
      *
      * Dos paquetes en el mismo puerto **no es un error aquí**: es exactamente lo que hay que poder

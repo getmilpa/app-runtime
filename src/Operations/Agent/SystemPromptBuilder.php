@@ -67,7 +67,7 @@ final readonly class SystemPromptBuilder
             ...($session === null ? [] : [...self::goal($session), ...$this->facts($session)]),
             self::howTheAppIsBuilt($tools),
             ...($this->settings->tellsAboutThePlan($tools) ? [self::planning()] : []),
-            ...self::installed(),
+            ...$this->installed($tools),
             // THE CONSTITUTION REACHES THE AGENT (greenhouse decisions/0485): a rule taught once was kept as a
             // foundation boundary 5 of 5 times, and a later session honoured it 0 of 5 without this; with it, 4 of 5.
             ...array_filter([($this->constitution)()], \is_string(...)),
@@ -200,16 +200,44 @@ final readonly class SystemPromptBuilder
     }
 
     /**
-     * What this app has installed, said by the packages themselves: a package brings CONTEXT as well as tools, and
-     * deducing it from the tool list is one more decision the model would pay for.
+     * What this app has wired, plus any package installed in Composer whose declarations are still
+     * pending — never claiming an unwired capability's tools are already in the catalogue.
+     *
+     * @param list<string> $tools
      *
      * @return list<string>
      */
-    private static function installed(): array
+    private function installed(array $tools): array
     {
-        $installed = Capabilities::briefing();
+        $kernelRoot = $this->house->kernel()?->root();
+        $vendor = $kernelRoot !== null && is_file($kernelRoot . '/vendor/composer/installed.json')
+            ? $kernelRoot . '/vendor'
+            : null;
+        $partition = Capabilities::briefingsByWiring($vendor);
+        $sections = [];
 
-        return $installed === [] ? [] : ["What this app has installed:\n- " . implode("\n- ", $installed)];
+        if ($partition['wired'] !== []) {
+            $sections[] = "What this app has installed:\n- " . implode("\n- ", $partition['wired']);
+        }
+
+        if ($partition['unwired'] !== []) {
+            $header = \in_array('capabilities_enable', $tools, true)
+                ? 'Installed in Composer, NOT wired yet (their operations are NOT in your tool catalogue until you call `capabilities_enable` with the package name — wiring runs no Composer):'
+                : 'Installed in Composer, NOT wired yet (their operations are not available in this session):';
+            $lines = [];
+            foreach ($partition['unwired'] as $entry) {
+                $parts = ["`{$entry['package']}`"];
+                if ($entry['unlocks'] !== []) {
+                    $parts[] = 'unlocks: ' . implode(', ', $entry['unlocks']);
+                } elseif ($entry['title'] !== '') {
+                    $parts[] = $entry['title'];
+                }
+                $lines[] = implode(' — ', $parts);
+            }
+            $sections[] = $header . "\n- " . implode("\n- ", $lines);
+        }
+
+        return $sections;
     }
 
     /**

@@ -235,8 +235,9 @@ final readonly class CapabilityOperations implements CommandProvider
 
     /**
      * The named target keeps the same intent boundary as repair (Q-P20-J). The
-     * command takes `capability` from `available[].package`, since `installed`
-     * carries the same field with a different meaning (evidence/0098 and 0099).
+     * command takes `capability` from `available[].package` or from an
+     * `installed` entry whose declarations are not yet wired (`wired: false`,
+     * evidence/0098 and 0099).
      *
      * The HTTP policy must judge the scope before the confirmation ceremony
      * (decisions/0193 and 0278). The executable comes from a third party and
@@ -257,14 +258,14 @@ final readonly class CapabilityOperations implements CommandProvider
                 subject: Subject::Executable,
                 escalatesOn: ['capability'],
             ),
-            description: 'Install an opt-in capability by name — one step instead of three',
+            description: 'Install an opt-in capability or wire an installed-but-unwired package (`wired: false`) by name — one step instead of three',
             handler: fn (array $input, ?InvocationContext $context = null, ?ToolContext $authority = null): array => $this->enable($input, $context, $authority),
             inputSchema: [
                 'type' => 'object',
                 'properties' => [
                     'capability' => [
                         'type' => 'string',
-                        'description' => 'The package name `capabilities` lists under `available`',
+                        'description' => 'The package name `capabilities` lists under `available`, or under `installed` with `wired: false`',
                         'x-milpa-source' => ['tool' => 'capabilities', 'path' => 'available', 'key' => 'package'],
                     ],
                     'dry_run' => [

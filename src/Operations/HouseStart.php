@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Operations;
 
 use Milpa\AppRuntime\Support\Capabilities;
+use Milpa\AppRuntime\Support\CapabilityCatalogue;
 
 /**
  * The first screen and the steps the current application can actually offer.
@@ -131,11 +132,7 @@ final class HouseStart
     {
         $canEnable = isset($offered['capabilities:enable']);
         $enable = $canEnable ? array_column($state['available'], 'command', 'package') : [];
-        $next = array_map(static fn (string $command): array => [
-            'step' => 'finish enabling an installed package',
-            'command' => $command,
-            'why' => 'register only the missing declarations without running Composer',
-        ], $canEnable ? array_column($state['installed'], 'enable_command') : []);
+        $next = $canEnable ? self::repairSteps($state['installed']) : [];
 
         // After repairs, discover the catalogue and lead with the panel (decision 0241).
         if (isset($state['grow'], $offered['capabilities:refresh'])) {
@@ -178,6 +175,33 @@ final class HouseStart
         }
 
         return $next;
+    }
+
+    /**
+     * Build wiring steps for packages already installed in Composer whose declarations are missing.
+     *
+     * @param list<array<string, mixed>> $installed
+     *
+     * @return list<Step>
+     */
+    private static function repairSteps(array $installed): array
+    {
+        $steps = [];
+        foreach ($installed as $row) {
+            $command = $row['enable_command'] ?? null;
+            if (!\is_string($command) || $command === '') {
+                continue;
+            }
+            $unlocks = CapabilityCatalogue::unlocksOf($row['unlocks'] ?? null);
+            $steps[] = [
+                'step' => 'finish enabling an installed package',
+                'command' => $command,
+                'why' => 'register only the missing declarations without running Composer'
+                    . ($unlocks !== [] ? '; unlocks: ' . implode(', ', $unlocks) : ''),
+            ];
+        }
+
+        return $steps;
     }
 
     /**
