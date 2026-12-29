@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.257.4](https://github.com/getmilpa/app-runtime/compare/v0.257.3...v0.257.4) (2026-12-29)
+
+
+### Bug Fixes
+
+* **agent:** confine trial tests, observe selectors, and sync briefings ([#1044](https://github.com/getmilpa/app-runtime/issues/1044)) ([910f9e0](https://github.com/getmilpa/app-runtime/commit/910f9e0d032f2f289c4fa89f76aa77329167b101))
+
 ## [0.257.3](https://github.com/getmilpa/app-runtime/compare/v0.257.2...v0.257.3) (2026-12-29)
 
 
