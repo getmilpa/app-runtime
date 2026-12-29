@@ -182,8 +182,12 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
     public function getToolSummaries(): array
     {
         $tools = parent::getToolSummaries();
+        $tools = $this->chat ? ChatProviderDeclaration::catalogue($tools) : $tools;
+        // Keep tool order deterministic across hot-reloads and resumed legs so prompt/KV caches
+        // never bust from registration-order drift (same ordering invariant as CatalogueView).
+        usort($tools, static fn (array $a, array $b): int => strcmp((string) ($a['name'] ?? ''), (string) ($b['name'] ?? '')));
 
-        return $this->chat ? ChatProviderDeclaration::catalogue($tools) : $tools;
+        return $tools;
     }
 
     /**
