@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.257.6](https://github.com/getmilpa/app-runtime/compare/v0.257.5...v0.257.6) (2026-12-29)
+
+
+### Bug Fixes
+
+* **agent:** report a paused child as waiting and keep capability installation in the parent ([#1048](https://github.com/getmilpa/app-runtime/issues/1048)) ([37fb8a7](https://github.com/getmilpa/app-runtime/commit/37fb8a70763fe86bc28a7c0c47dae041894923aa))
+
 ## [0.257.5](https://github.com/getmilpa/app-runtime/compare/v0.257.4...v0.257.5) (2026-12-29)
 
 
