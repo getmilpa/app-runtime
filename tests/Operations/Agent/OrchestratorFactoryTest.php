@@ -164,8 +164,16 @@ final class OrchestratorFactoryTest extends TestCase
         return 'it was built';
     }
 
+    /**
+     * What the loop was built with. Gateways up to 0.42.4 hold the output limit themselves; later ones hand it to the
+     * budget they hold. Any other property that is not there still fails by its name.
+     */
     private static function held(AgentOrchestrator $loop, string $property): mixed
     {
+        if ($property === 'outputTokens' && !property_exists(AgentOrchestrator::class, $property)) {
+            return self::held($loop, 'budget')->declaredOutputTokens();
+        }
+
         return (new \ReflectionProperty(AgentOrchestrator::class, $property))->getValue($loop);
     }
 

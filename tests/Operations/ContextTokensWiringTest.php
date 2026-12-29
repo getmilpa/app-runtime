@@ -76,12 +76,18 @@ final class ContextTokensWiringTest extends TestCase
         return $built;
     }
 
-    /** What the constructed orchestrator actually received as its context declaration. */
+    /**
+     * What the constructed orchestrator actually received as its context declaration.
+     *
+     * Gateways up to 0.42.4 hold it themselves; later ones hand it to the budget they hold.
+     */
     private function contextTokensOf(AgentOrchestrator $orquestador): int
     {
-        $property = new \ReflectionProperty(AgentOrchestrator::class, 'contextTokens');
+        if (property_exists(AgentOrchestrator::class, 'contextTokens')) {
+            return (int) (new \ReflectionProperty(AgentOrchestrator::class, 'contextTokens'))->getValue($orquestador);
+        }
 
-        return (int) $property->getValue($orquestador);
+        return (new \ReflectionProperty(AgentOrchestrator::class, 'budget'))->getValue($orquestador)->contextTokens();
     }
 
     /**
