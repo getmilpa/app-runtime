@@ -65,7 +65,10 @@ final readonly class ModelTurn
         $proven = $ours && self::reportsItsOwnEnd($orchestrator);
         $before = $proven ? $orchestrator->termination() : null;
         try {
-            return $orchestrator->run($turn->prompt, $this->systemPrompt($orchestrator, $calls, $turn), array_values($turn->history), $turn->onStep);
+            $available = array_values(array_filter(array_column($calls->getToolSummaries(), 'name'), \is_string(...)));
+            $system = $this->systemPrompt($orchestrator, $calls, $available);
+
+            return $orchestrator->run($turn->prompt, $system, [...array_values($turn->history), ...$this->runContext($turn, $available)], $turn->onStep);
         } finally {
             $after = $proven ? $orchestrator->termination() : null;
             // A reused producer must have emitted a NEW observation in this call: building its arguments can fail before
@@ -120,10 +123,13 @@ final readonly class ModelTurn
         return true;
     }
 
-    /** The prompt of this run: what the app says, what it left out of the offer, and where the session stands. */
-    private function systemPrompt(AgentOrchestrator $orchestrator, ConsentBridge $calls, TurnRequest $turn): string
+    /**
+     * The prompt of this run: what the app says and what it left out of the offer.
+     *
+     * @param list<string> $available
+     */
+    private function systemPrompt(AgentOrchestrator $orchestrator, ConsentBridge $calls, array $available): string
     {
-        $available = array_values(array_filter(array_column($calls->getToolSummaries(), 'name'), \is_string(...)));
         $session = $this->host->scope()->promptSession;
         $draft = $this->host->systemPrompt($available, $session);
         $system = $draft->text;
@@ -139,18 +145,37 @@ final readonly class ModelTurn
         // AND A CALL TO ONE OF THEM IS KEPT IN THE SESSION'S LOG: the loop answers it by itself and never asks the door,
         // so the door asks the loop to tell it.
         $calls->hearOfWhatIsTurnedAway($orchestrator);
-        if ($session !== null && ($store = $this->host->sessions()) !== null) {
-            $system .= "\n\n" . RunContext::section(
-                $store->stream($session->id),
-                $session->id,
-                $turn->steps,
-                $available,
-                $turn->gate instanceof SessionToolGate ? $turn->gate->recoveryContext($available) : ['active' => null, 'result_readers' => []],
-            );
-        }
         $this->project($orchestrator, $draft, $session?->id);
 
         return $system;
+    }
+
+    /**
+     * Where the session stands as this leg begins, as the message right before its prompt; nothing without a session.
+     *
+     * IT CHANGES ON EVERY RESUMED LEG, so it rides after what does not: at the end of the system prompt it moved the text
+     * before the tool schemas and the history, and a model server that reuses a prompt by its prefix read them all again.
+     * Read once per leg, and handed only to the loop: it is an observation, not something said in the conversation.
+     *
+     * @param list<string> $available
+     *
+     * @return list<array{role: string, content: string}>
+     */
+    private function runContext(TurnRequest $turn, array $available): array
+    {
+        $session = $this->host->scope()->promptSession;
+        $store = $session === null ? null : $this->host->sessions();
+        if ($session === null || $store === null) {
+            return [];
+        }
+
+        return [['role' => 'user', 'content' => RunContext::section(
+            $store->stream($session->id),
+            $session->id,
+            $turn->steps,
+            $available,
+            $turn->gate instanceof SessionToolGate ? $turn->gate->recoveryContext($available) : ['active' => null, 'result_readers' => []],
+        )]];
     }
 
     /**
