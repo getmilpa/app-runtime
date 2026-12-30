@@ -15,6 +15,8 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\Agent\SessionStore;
+use Milpa\AiGateway\RunEnd;
+use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\AppRuntime\Agent\SessionProgressRecovery;
 use Milpa\AppRuntime\Agent\SessionToolGate;
 use Milpa\AppRuntime\Agent\SubAgentSpawner;
@@ -32,6 +34,7 @@ use Milpa\Command\Operation;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\EventStoreInterface;
 use Milpa\EventStore\InMemoryEventStore;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -252,6 +255,99 @@ final class SessionProgressRecoveryTest extends TestCase
         self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($unclassified, [], null));
         self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($rehearsedExec, ['dry_run' => true], new ProfileComposition(EffectProfile::readOnly(), [])));
         self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($rehearsedExec, [], null));
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, bool}> how a turn ended, and whether its recovery goes on */
+    public static function terminations(): iterable
+    {
+        foreach (RunEnd::cases() as $end) {
+            yield $end->value => [['reason' => $end->value], $end === RunEnd::ContextBudgetExhausted];
+        }
+        yield 'a leg that never reached its loop' => [['reason' => 'unknown'], false];
+        yield 'a record without a reason' => [[], false];
+        yield 'a reason that only resembles the pause' => [['reason' => 'CONTEXT_BUDGET_EXHAUSTED'], false];
+    }
+
+    /**
+     * A recovery belongs to the turn that stalled (getmilpa/framework#269): only the pause for the window, which the
+     * same work goes on from, carries it into the next one.
+     *
+     * @param array<string, mixed> $payload
+     */
+    #[DataProvider('terminations')]
+    public function testOnlyAContextPauseCarriesTheRecoveryIntoTheNextTurn(array $payload, bool $carried): void
+    {
+        $this->stall();
+        $this->assertRecovering(true, 'the turn that stalled');
+
+        $this->ends($payload);
+        $this->assertRecovering($carried, 'the turn that follows');
+
+        $this->stall();
+        $this->assertRecovering(true, 'a stall of its own, however the one before ended');
+        $this->store->recordToolCall('s', 'write', [], 'done', true, true);
+        $this->assertRecovering(false, 'and progress still closes it');
+    }
+
+    /** What counts is the last end that was no pause, not the last end nor the first. */
+    public function testARecoveryIsReadFromTheLastEndThatWasNoPause(): void
+    {
+        $pause = ['reason' => 'context_budget_exhausted'];
+        $this->stall();
+        $this->ends($pause);
+        $this->ends($pause);
+        $this->assertRecovering(true, 'two pauses in a row are still the same turn');
+
+        $this->ends(['reason' => 'tool_refused']);
+        $this->assertRecovering(false, 'the turn ended');
+        $this->ends($pause);
+        $this->assertRecovering(false, 'a later pause does not bring back a stall that ended before it');
+
+        $this->stall();
+        $this->ends(['reason' => 'final_answer']);
+        $this->assertRecovering(false, 'and the second end closes the second stall');
+    }
+
+    /**
+     * The probe that measures and the gate that refuses read one session: a turn starts recovering for both or for
+     * neither. The probe says what it inherited in the checkpoint it leaves.
+     *
+     * @param array<string, mixed> $payload
+     */
+    #[DataProvider('terminations')]
+    public function testTheProbeAndTheGateStartTheNextTurnInTheSameState(array $payload, bool $carried): void
+    {
+        $probe = new SessionProgressProbe($this->events, 's');
+        for ($step = 0; $step < SessionProgressProbe::STALL_AFTER_CALLS; ++$step) {
+            $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
+            $measured = $probe->afterStep($step);
+        }
+        self::assertSame('pending', $measured['recovery'] ?? null);
+        $probe->recordContextPause();
+        $this->ends($payload);
+
+        (new SessionProgressProbe($this->events, 's'))->recordContextPause();
+        $stream = $this->store->stream('s');
+
+        self::assertSame($carried, end($stream)->payload['recovering'] ?? null, 'the probe');
+        $this->assertRecovering($carried, 'the gate');
+    }
+
+    /** The three ways the recovery is asked for, which must never tell different stories. */
+    private function assertRecovering(bool $expected, string $when): void
+    {
+        $read = new Operation('read', 'Read.', null, effects: EffectProfile::readOnly());
+        $resolve = static fn (string $name): ?Operation => $name === 'read' ? $read : null;
+
+        self::assertSame($expected, $this->recovery->context(['read'], $resolve)['active'], $when);
+        self::assertSame($expected ? ['read'] : [], $this->recovery->hiddenTools(['read'], $resolve, static fn (): bool => false), $when);
+        self::assertSame($expected, $this->recovery->refusal($read, [], null) !== null, $when);
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function ends(array $payload): void
+    {
+        $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.run_terminated', $payload, $this->events->nextSeq()));
     }
 
     private function stall(): void
