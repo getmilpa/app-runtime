@@ -10,7 +10,6 @@ use Milpa\Agent\SessionStore;
 use Milpa\Command\Operation;
 use Milpa\DevTools\Operations\EditHandler;
 use Milpa\DevTools\Operations\EditPairs;
-use Milpa\DevTools\Operations\ImplementationBody;
 use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\EventStore\Event;
 use Milpa\ToolRuntime\Contracts\ToolContext;
@@ -440,7 +439,7 @@ final readonly class RecordedEdit
     {
         return strlen($content) <= ImplementHandler::MAX_INLINE_BYTES && mb_check_encoding($content, 'UTF-8')
             && hash('sha256', $content) === ($diagnostic['submitted_sha256'] ?? null)
-            && hash('sha256', ImplementationBody::normalize($content, $subject)) === ($diagnostic['judged_sha256'] ?? null);
+            && AuthoringDiagnostic::judgedSha256($content, $subject, $diagnostic['phase'] ?? null) === ($diagnostic['judged_sha256'] ?? null);
     }
 
     private static function patch(string $content, mixed $edits): string

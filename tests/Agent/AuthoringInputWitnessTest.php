@@ -150,6 +150,26 @@ final class AuthoringInputWitnessTest extends TestCase
         self::assertCount(1, $witness->inputs);
     }
 
+    /** @return iterable<string, array{string, string}> */
+    public static function classSelectors(): iterable
+    {
+        foreach (['Renderer', 'Services\\Renderer', 'App\\Plugins\\Owned\\Services\\Renderer', '\\App\\Plugins\\Owned\\Services\\Renderer'] as $class) {
+            yield "«{$class}»" => [$class, 'known'];
+        }
+        foreach (['', '\\', '../Bad', 'App/Bad', 'App\\\\Bad', '\\\\Bad', 'App\\Bad\\', 'App\\..\\Bad', 'App\\1Bad', 'App Bad', ' App\\Bad', "App\\Bad\n", "App\\Bad\0"] as $class) {
+            yield '«' . addcslashes($class, "\0..\37") . '»' => [$class, 'unknown'];
+        }
+    }
+
+    /** `allowed_next` names a draft by its qualified class, so a call that follows it is observed like any other. */
+    #[DataProvider('classSelectors')]
+    public function testAClassIsNamedAsTheProducerTakesIt(string $class, string $status): void
+    {
+        $attempt = $this->attempt([...$this->args, 'class' => $class]);
+
+        self::assertSame($status, AuthoringInputWitness::fromObservation($attempt, $this->observation($attempt))->status);
+    }
+
     /** @return iterable<string, array{string}> */
     public static function invalidObservations(): iterable
     {

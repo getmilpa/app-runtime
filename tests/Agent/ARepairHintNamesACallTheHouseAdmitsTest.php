@@ -184,6 +184,37 @@ final class ARepairHintNamesACallTheHouseAdmitsTest extends TestCase
             'edits' => [['find' => self::defect('container'), 'replace' => self::REPAIRS['container']]]], $terminal['caller']);
     }
 
+    /** @return iterable<string, array{string, string}> */
+    public static function recordedRejections(): iterable
+    {
+        foreach (array_diff(self::phases(), ['collaborators']) as $phase) {
+            yield "{$phase} · class" => [$phase, 'class'];
+        }
+        yield 'static-analysis · test' => ['static-analysis', 'test'];
+        yield 'syntax · test' => ['syntax', 'test'];
+    }
+
+    /**
+     * A model rarely sends the last newline. The gate adds it to the file it installs, so what the later judges saw is
+     * not what the model sent; the rejection is still of that proposal, and it is repaired in place like any other.
+     */
+    #[DataProvider('recordedRejections')]
+    public function testAProposalWithoutItsLastNewlineIsRepairedInPlaceToo(string $phase, string $subject): void
+    {
+        $proposal = rtrim(self::proposal($phase, $subject));
+        $house = $this->house(['agent:read', 'plugins.Blog:write']);
+        $rejection = $this->reject($house, $phase, $subject, 'inline', $proposal);
+        self::assertNotNull($rejection);
+        self::assertSame($phase, $rejection['phase']);
+        self::assertStringContainsString('source.sha256=' . hash('sha256', $proposal), $rejection['next']);
+
+        $followed = $house['door']->call('edit', ['plugin' => 'Blog', 'class' => self::SUBJECTS[$subject][0],
+            'source' => ['session' => self::SESSION, 'seq' => $rejection['seq'], 'sha256' => hash('sha256', $proposal)],
+            'edits' => [['find' => self::defect($phase), 'replace' => self::REPAIRS[$phase]]]], $house['caller']);
+        self::assertTrue($followed->success, (string) $followed->error);
+        self::assertTrue($followed->data['output']['ok'] ?? false);
+    }
+
     /** The line of the plugin class a cure that is not in the file edits. */
     private const BOOT = '// boot:';
 
@@ -215,10 +246,10 @@ final class ARepairHintNamesACallTheHouseAdmitsTest extends TestCase
      *
      * @return array{phase: string, next: string, seq: int, amend: array<string, mixed>|null}|null null when no judge rejected the proposal
      */
-    private function reject(array $house, string $phase, string $subject, string $door): ?array
+    private function reject(array $house, string $phase, string $subject, string $door, ?string $proposal = null): ?array
     {
         [$class, $path] = self::SUBJECTS[$subject];
-        $arguments = ['plugin' => 'Blog', 'class' => $class, 'content' => self::proposal($phase, $subject)];
+        $arguments = ['plugin' => 'Blog', 'class' => $class, 'content' => $proposal ?? self::proposal($phase, $subject)];
         if ($door === 'finish') {
             // The staged body a promoted mode=start left beside the scaffold.
             file_put_contents($house['root'] . '/' . $path . ImplementHandler::STAGING_SUFFIX, $arguments['content']);

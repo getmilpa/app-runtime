@@ -13,6 +13,9 @@ namespace Milpa\AppRuntime\Agent;
  */
 final readonly class AuthoringInputWitness extends TrialInputWitness
 {
+    /** A class as `implement` takes it and `allowed_next` names it: bare or qualified, never a path. */
+    private const CLASS_SELECTOR = '/^\\\\?[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*$/D';
+
     /**
      * Bind the pre-image, native judgment and router-owned workspace to one
      * execution. Never infer a consultation from an arbitrary file delta.
@@ -92,7 +95,7 @@ final readonly class AuthoringInputWitness extends TrialInputWitness
         $class = $attempt->arguments['class'] ?? null;
         if (!is_string($plugin) || !is_string($class)
             || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin)
-            || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $class)) {
+            || !preg_match(self::CLASS_SELECTOR, $class)) {
             return false;
         }
         $staging = 0;

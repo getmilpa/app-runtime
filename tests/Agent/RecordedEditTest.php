@@ -223,9 +223,11 @@ final class RecordedEditTest extends TestCase
         if ($damage === 'truncated') {
             $events[2]['payload']['resultChars'] = 1;
         }
-        if ($damage === 'destination') {
+        if (in_array($damage, ['destination', 'judged bytes'], true)) {
             $result = json_decode($events[2]['payload']['result'], true, flags: JSON_THROW_ON_ERROR);
-            $result['output']['diagnostic']['subject'] = 'src/Plugins/Other/Services/TodoItemRenderer.php';
+            $result['output']['diagnostic'] = ($damage === 'destination'
+                ? ['subject' => 'src/Plugins/Other/Services/TodoItemRenderer.php']
+                : ['judged_sha256' => str_repeat('0', 64)]) + $result['output']['diagnostic'];
             $events[2]['payload']['result'] = json_encode($result, JSON_THROW_ON_ERROR);
             $events[2]['payload']['resultChars'] = mb_strlen($events[2]['payload']['result']);
         }
@@ -236,7 +238,7 @@ final class RecordedEditTest extends TestCase
 
     public static function brokenReceipts(): iterable
     {
-        foreach (['trial','witness','diagnostic','confirmed','accepted','truncated','destination'] as $case) {
+        foreach (['trial','witness','diagnostic','confirmed','accepted','truncated','destination','judged bytes'] as $case) {
             yield $case => [$case];
         }
     }
