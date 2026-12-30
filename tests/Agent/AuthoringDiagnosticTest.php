@@ -12,6 +12,7 @@ use Milpa\DevTools\Operations\ImplementationBody;
 use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\DevTools\Operations\StaticAnalysisFindings;
 use Milpa\DevTools\Support\RootResolver;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /** A failed judgment earns information only with its original native subject and inputs. */
@@ -212,6 +213,55 @@ final class AuthoringDiagnosticTest extends TestCase
         $prepared = AuthoringDiagnostic::prepare('implement', $this->arguments(), $this->workspace, $ambiguous, self::PATHS);
         self::assertCount(1, $prepared?->identities($ambiguous, $ambiguous, $this->staticResult(), 1));
         self::assertSame([], $prepared?->identities($ambiguous, $ambiguous, $this->rejectedResult(), 1));
+    }
+
+    /**
+     * @return iterable<string, array{string, string, bool}> the phase, how the body ends, and whether the landing gate
+     *                                                       closes it with a newline before that phase judges it
+     */
+    public static function whatEachPhaseJudges(): iterable
+    {
+        foreach (['static-analysis', 'container', 'behavior'] as $phase) {
+            yield $phase . ' of a body without its last newline' => [$phase, 'class Greet {}', true];
+            yield $phase . ' of a body that ends in spaces' => [$phase, 'class Greet {}  ', true];
+            yield $phase . ' of a body with its last newline' => [$phase, "class Greet {}\n", false];
+            yield $phase . ' of a body that ends in a comment' => [$phase, 'class Greet {} // end', false];
+        }
+        yield 'the parser, before that newline' => ['syntax', 'class Greet { public function broken( }', false];
+    }
+
+    /** The parser reads the proposal and the later judges the installed file: each names its own bytes, never the other's. */
+    #[DataProvider('whatEachPhaseJudges')]
+    public function testEachPhaseIsBoundToTheBytesItJudged(string $phase, string $ending, bool $closed): void
+    {
+        $body = str_replace("class Greet {}\n", $ending, self::BODY);
+        $normalized = ImplementationBody::normalize($body, self::SUBJECT);
+        $result = match ($phase) {
+            'syntax' => $this->syntaxResult($body),
+            'static-analysis' => $this->staticResult($body),
+            default => $this->rejectedResult(),
+        };
+        $result['diagnostic'] = ['phase' => $phase, 'submitted_sha256' => hash('sha256', $body)] + $result['diagnostic'];
+        if ($phase === 'container') {
+            $result['diagnostic']['result'] = ['routes' => ['GET /greet'], 'error' => 'Cannot resolve $clock', 'unresolvable' => []];
+        }
+        $before = FileEffectObserver::trialSnapshot($this->workspace);
+        $inline = AuthoringDiagnostic::prepare('implement', [...$this->arguments(), 'content' => $body], $this->workspace, $before, self::PATHS);
+        file_put_contents($this->workspace->copy . '/' . self::SUBJECT . '.milpa-part', $body);
+        $staged = FileEffectObserver::trialSnapshot($this->workspace);
+        $finish = AuthoringDiagnostic::prepare('implement', ['plugin' => 'Demo', 'class' => 'Greet', 'mode' => 'finish'], $this->workspace, $staged, self::PATHS);
+        $identities = static function (string $judged) use ($result, $inline, $finish, $before, $staged): array {
+            $result['diagnostic']['judged_sha256'] = hash('sha256', $judged);
+
+            return [$inline?->identities($before, $before, $result, 1), $finish?->identities($staged, $staged, $result, 1)];
+        };
+
+        [$judged, $other] = $closed ? [$normalized . "\n", $normalized] : [$normalized, $normalized . "\n"];
+        [$ofTheBody, $ofTheDraft] = $identities($judged);
+        self::assertCount(1, $ofTheBody);
+        self::assertSame($ofTheBody, $ofTheDraft, 'and a finished draft says the same');
+        self::assertSame([[], []], $identities($other), 'the digest of the other phase is not this one\'s');
+        self::assertSame([[], []], $identities($judged . "\n"));
     }
 
     /** @return array<string, mixed> */

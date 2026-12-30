@@ -73,21 +73,23 @@ SH);
         TinyHouse::remove($this->root);
     }
 
-    private function start(bool $scoped = false, ?TrialInputObserver $observer = null, string $alter = ''): void
+    private function start(bool $scoped = false, ?TrialInputObserver $observer = null, string $alter = '', string $draft = self::BAD, string $judges = ''): void
     {
         $runner = new TrialRunner(bwrap: $this->root . '/launch', inputObserver: $observer);
         $source = <<<'PHP'
 <?php
 require AUTOLOAD;
 $input = json_decode($argv[2], true, flags: JSON_THROW_ON_ERROR);
-$handler = new \Milpa\DevTools\Operations\ImplementHandler(new \Milpa\DevTools\Support\RootResolver(__DIR__));
+$judges = [];
+JUDGES
+$handler = new \Milpa\DevTools\Operations\ImplementHandler(new \Milpa\DevTools\Support\RootResolver(__DIR__), ...$judges);
 $output = $handler->handle($input);
 ALTER
 echo json_encode($output, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), "\n";
 exit($output['ok'] ? 0 : 1);
 PHP;
         $autoload = var_export(dirname(__DIR__, 2) . '/vendor/autoload.php', true);
-        file_put_contents($this->root . '/fixture.php', str_replace(['AUTOLOAD', 'ALTER'], [$autoload, $alter], $source));
+        file_put_contents($this->root . '/fixture.php', str_replace(['AUTOLOAD', 'ALTER', 'JUDGES'], [$autoload, $alter, $judges], $source));
         $this->router = new TrialRouter($this->root, $runner, $this->root . '/fixture.php');
         $inner = new ToolRegistry(new NullLogger());
         if ($scoped) {
@@ -111,7 +113,7 @@ PHP;
             subject: Subject::Executable,
         ));
         $this->door = new TrialAwareRegistry($inner, $this->router, [$op], $this->sessions, 's-1');
-        $result = $this->door->call('implement', self::INPUT + ['mode' => 'start', 'content' => self::BAD], $this->ctx);
+        $result = $this->door->call('implement', self::INPUT + ['mode' => 'start', 'content' => $draft], $this->ctx);
         self::assertTrue($result->success, (string) $result->error);
         $ws = $this->router->workspace($result->data['workspace']);
         self::assertNotNull($ws);
@@ -126,13 +128,13 @@ PHP;
         return self::INPUT + ['workspace' => $this->ws->id, 'mode' => 'finish'];
     }
 
-    private function reject(SterileLoopGuard $guard): ?TrialInputWitness
+    private function reject(SterileLoopGuard $guard, string $phase = 'syntax'): ?TrialInputWitness
     {
         $args = $this->input();
         $this->router->beginInputCall('s-1', 'implement', $args);
         $result = $this->door->call('implement', $args, $this->ctx);
         self::assertFalse($result->success);
-        self::assertSame('syntax', $result->data['diagnostic']['phase'] ?? null, (string) $result->error);
+        self::assertSame($phase, $result->data['diagnostic']['phase'] ?? null, (string) $result->error);
         $payload = json_decode((string) $result->error, true, flags: JSON_THROW_ON_ERROR);
         self::assertSame($result->data['allowed_next'], $payload['summary']['allowed_next']);
         self::assertSame($payload['staging_state'], $payload['summary']['staging_state']);
@@ -200,6 +202,82 @@ PHP;
         self::assertSame($first->attempt->id, $runs[1]->payload['input_witness']['attempt']);
         self::assertSame($first->identity(), $runs[1]->payload['input_witness']['identity']);
         self::assertFileDoesNotExist($this->root . '/' . self::FILE . '.milpa-part');
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function judgesOfTheInstalledFile(): iterable
+    {
+        foreach (['static-analysis', 'container', 'behavior'] as $phase) {
+            yield $phase . ', whole copy' => [$phase, false];
+            yield $phase . ', plugin mounts' => [$phase, true];
+        }
+    }
+
+    /**
+     * The draft of a model ends in `}` and the gate installs it with a last newline, so these judges name other bytes
+     * than the parser does. Every correction is still its own work: finish, amend, finish, amend, finish.
+     */
+    #[DataProvider('judgesOfTheInstalledFile')]
+    public function testADraftWithoutItsLastNewlineIsObservedByEveryJudge(string $phase, bool $scoped): void
+    {
+        $this->start(
+            $scoped,
+            draft: "<?php\ndeclare(strict_types=1);\nnamespace App\\Plugins\\Owned;\nclass CycleStore { /* RED one */ }",
+            judges: $this->judges($phase),
+        );
+        $guard = new SterileLoopGuard();
+        $first = $this->reject($guard, $phase);
+        self::assertSame('known', $first?->status);
+        self::assertTrue($first->matchesCurrent());
+        $this->amend('one', 'two');
+        self::assertFalse($first->matchesCurrent());
+        self::assertNull($guard->motivoParaNoRepetir('implement', $this->input()));
+        $second = $this->reject($guard, $phase);
+        self::assertSame('known', $second?->status);
+        self::assertNotSame($first->identity(), $second->identity());
+
+        // The same draft again is the loop this guard is for.
+        $this->reject($guard, $phase);
+        self::assertStringContainsString('dos veces', (string) $guard->motivoParaNoRepetir('implement', $this->input()));
+
+        $this->amend('RED two', 'done');
+        self::assertNull($guard->motivoParaNoRepetir('implement', $this->input()));
+        $finish = $this->door->call('implement', $this->input(), $this->ctx);
+        self::assertTrue($finish->success, (string) $finish->error);
+        self::assertStringEndsWith("/* done */ }\n", (string) file_get_contents($this->ws->copy . '/' . self::FILE));
+    }
+
+    /** What gives the native handler one judge that rejects a file marked RED, in the place of `$phase`. */
+    private function judges(string $phase): string
+    {
+        file_put_contents($this->root . '/tests/Plugins/Owned/CycleStoreTest.php', '<?php // judge');
+        $judge = $this->root . '/judge';
+        file_put_contents($judge, '#!' . \PHP_BINARY . "\n" . str_replace('PHASE', $phase, <<<'PHP'
+<?php
+$file = match ('PHASE') {
+    'static-analysis' => $argv[1],
+    'behavior' => dirname($argv[1], 4) . '/src/Plugins/Owned/CycleStore.php',
+    'container' => $argv[2] . '/src/Plugins/Owned/CycleStore.php',
+};
+$red = str_contains((string) file_get_contents($file), 'RED');
+echo match ('PHASE') {
+    'static-analysis' => json_encode(['totals' => ['errors' => 0, 'file_errors' => (int) $red], 'errors' => [], 'files' => $red
+        ? [$file => ['errors' => 1, 'messages' => [['message' => 'Unknown class.', 'line' => 4, 'ignorable' => true, 'identifier' => 'class.notFound']]]] : []]),
+    'behavior' => $red ? "FAILURES!\nTests: 1, Assertions: 1, Failures: 1.\n" : "OK (1 test, 1 assertion)\n",
+    'container' => json_encode(['booted' => true, 'routes' => ['GET /cycle'], 'built' => !$red, 'error' => 'Cannot resolve $clock', 'unresolvable' => []]),
+};
+exit('PHASE' === 'container' ? 0 : (int) $red);
+PHP));
+        chmod($judge, 0o700);
+        $command = var_export(escapeshellarg($judge), true);
+
+        return match ($phase) {
+            'static-analysis' => "\$judges = [{$command}, null];",
+            'behavior' => "\$judges = [null, {$command}];",
+            // The probe judges only a house with an autoloader; `vendor/` is outside what a trial may change.
+            default => '@mkdir(__DIR__ . "/vendor"); touch(__DIR__ . "/vendor/autoload.php"); '
+                . '$judges = [null, null, new \Milpa\DevTools\Operations\ConstructionProbe(' . var_export($judge, true) . ')];',
+        };
     }
 
     #[DataProvider('boundaries')]

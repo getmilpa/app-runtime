@@ -14,11 +14,12 @@ use Milpa\DevTools\Operations\SyntaxFinding;
 /** Bind the landing judge to its proposal, whether preserved outside the target or rolled back. */
 final readonly class AuthoringDiagnostic
 {
-    /** @param array<string, string>      $expected
+    /** @param array<string, string>      $expected with the digest of the installed file as the one that was judged
+     * @param string                                                                      $parsed   the digest a syntax refusal names instead
      * @param array<string, string>|null                                                  $behavior
      * @param array{parser: string, message: string, line: int, fingerprint: string}|null $syntax
      */
-    private function __construct(private array $expected, private ?array $behavior, private ?array $syntax)
+    private function __construct(private array $expected, private string $parsed, private ?array $behavior, private ?array $syntax)
     {
     }
 
@@ -133,13 +134,25 @@ final readonly class AuthoringDiagnostic
                 $behavior = ['selector' => $selector, 'selector_sha256' => $state[$selector]];
             }
         }
-        $normalized = ImplementationBody::normalize($content, $subject);
         return new self([
             'subject' => $subject,
             'submitted_sha256' => hash('sha256', $content),
-            'judged_sha256' => hash('sha256', $normalized),
+            'judged_sha256' => self::judgedSha256($content, $subject, null),
             'restored_sha256' => $state[$subject],
-        ], $behavior, class_exists(SyntaxFinding::class) ? SyntaxFinding::inspect($normalized) : null);
+        ], self::judgedSha256($content, $subject, 'syntax'), $behavior, class_exists(SyntaxFinding::class)
+            ? SyntaxFinding::inspect(ImplementationBody::normalize($content, $subject)) : null);
+    }
+
+    /**
+     * The digest a judge of `$phase` names for this proposal: the parser reads the normalized body, and every later judge
+     * the file the landing gate installed, which it closes with a newline after its last brace. One digest per phase: a
+     * receipt that names the bytes of the other one is not about this judgment.
+     */
+    public static function judgedSha256(string $content, string $subject, mixed $phase): string
+    {
+        $body = ImplementationBody::normalize($content, $subject);
+        $closed = $phase !== 'syntax' && !str_ends_with($body, "\n") && preg_match('/\}\s*\z/', $body) === 1;
+        return hash('sha256', $closed ? $body . "\n" : $body);
     }
 
     /** Bind judged bytes, then credit information according to the judge's novelty contract.
@@ -171,7 +184,7 @@ final readonly class AuthoringDiagnostic
                 || array_key_exists('rolled_back', $receipt) || array_key_exists('restored_sha256', $receipt)
                 || $this->syntax === null || !is_array($result) || count($result) !== count($this->syntax)
                 || !self::agrees($result, $this->syntax)
-                || !self::agrees($receipt + ['restored_sha256' => $receipt['preserved_sha256'] ?? null], $this->expected)) {
+                || !self::agrees($receipt + ['restored_sha256' => $receipt['preserved_sha256'] ?? null], ['judged_sha256' => $this->parsed] + $this->expected)) {
                 return [];
             }
             return [hash('sha256', json_encode([
