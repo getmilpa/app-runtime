@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.257.7](https://github.com/getmilpa/app-runtime/compare/v0.257.6...v0.257.7) (2026-12-30)
+
+
+### Bug Fixes
+
+* **agent:** bind authoring diagnostics to judged bytes and allow FQCN in witness ([#1050](https://github.com/getmilpa/app-runtime/issues/1050)) ([5c65377](https://github.com/getmilpa/app-runtime/commit/5c65377868d8c6463ff45307a7747ac102ddb033))
+
 ## [0.257.6](https://github.com/getmilpa/app-runtime/compare/v0.257.5...v0.257.6) (2026-12-29)
 
 
