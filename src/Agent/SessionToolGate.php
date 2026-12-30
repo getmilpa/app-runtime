@@ -296,13 +296,12 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         $composicion = $this->componer($operacion, $arguments);
         $error = $this->recovery->refusal($operacion, $arguments, $composicion);
         if ($error !== null) {
-            // Only this cause can report a currently hidden recovery option. Earlier obligation,
-            // intent and sterile-loop refusals retain their classification even for a hidden read.
+            // Every recovery refusal goes back to the model, also for a call only its arguments made a
+            // read: a recorded reader aimed elsewhere, a rehearsal. Earlier obligation, intent and
+            // sterile-loop refusals returned above and retain their classification.
             // The failed call consumes its allowance without executing or creating progress.
-            if (in_array($tool, $this->recoveryHiddenTools([$tool]), true)) {
-                $this->recordRefusal($tool, $arguments, $error, refusingForAStall: true);
-                $this->recoveryRefusedTool = $tool;
-            }
+            $this->recordRefusal($tool, $arguments, $error, refusingForAStall: true);
+            $this->recoveryRefusedTool = $tool;
 
             return $error;
         }
@@ -425,7 +424,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         return $this->recovery->hiddenTools($tools, $this->operationFor(...), $this->esBitacoraPropia(...));
     }
 
-    /** Classification for the bridge immediately after this gate refused the same call. */
+    /** For the bridge, right after this gate refused the call: whether recovery was the cause, hidden from the catalogue or not. */
     public function recoveryRefusalWasHidden(string $tool): bool
     {
         return $this->recoveryRefusedTool === $tool;

@@ -124,6 +124,8 @@ final readonly class SessionProgressRecovery
      * when the same receipt that detected it can prove growth after it: a successful mutation,
      * recorded evidence, or a completed todo. Failed writes, pending confirmation and mere reads
      * cannot clear it. Reuse that receipt instead of maintaining a second progress predicate.
+     * It also closes with the turn that stalled: like the probe, only a pause for the context window
+     * carries it into the next one.
      * Read from the session's own stream by the fact's literal type (the reader reads
      * the fact, never the emitter's class), and silent on a store that cannot answer — a recovery it
      * cannot prove is one it does not impose.
@@ -137,15 +139,18 @@ final readonly class SessionProgressRecovery
         }
 
         $stalled = 0;
+        $ended = 0;
         $last = 0;
         foreach ($stream as $event) {
             $last = max($last, $event->seq);
             if ($event->type === SessionToolGate::PROGRESS_STALLED) {
                 $stalled = max($stalled, $event->seq);
+            } elseif ($event->type === 'session.run_terminated' && ($event->payload['reason'] ?? null) !== 'context_budget_exhausted') {
+                $ended = max($ended, $event->seq);
             }
         }
 
-        return $stalled > 0
+        return $stalled > $ended
             && ProgressReceipt::of($stream, $stalled, $last)->progress !== ProgressReceipt::ADVANCING;
     }
 

@@ -194,11 +194,12 @@ The file path is visible in the conversation. Use a neutral name outside the app
 whole batch is refused before execution. A prior approval cannot replay an inline declaration.
 Existing journals are not rewritten. Standalone MCP and finite sequences keep their own contracts.
 
-A call refused specifically because recovery hid that read returns its refusal to the model
-through the existing removed-option feedback channel. The read is not executed or restored,
-and its failed attempt is recorded once: repeating identical arguments still reaches the
+Every call refused by progress recovery returns its refusal to the model through the existing
+removed-option feedback channel: an ordinary read, an `agent:result` or `agent:argument` aimed at
+anything but a recorded call of this session, or a mutation its arguments turn into a rehearsal.
+The call is not executed, and its failed attempt is recorded once without counting towards the
 sterile-loop limit. Earlier prerequisite, contract, intent and sterile-loop refusals keep their
-classification, even when the requested read is also hidden. Missing scopes and explicit
+classification, even when recovery would also refuse the call. Missing scopes and explicit
 withdrawals retain their existing behavior. This feedback neither clears recovery nor extends
 its window or the invocation budget (Greenhouse decision0451, evidence0900).
 
@@ -216,7 +217,8 @@ absent. A successful artifact-producing operation, recorded evidence or a comple
 the window, including on its last call. New validated diagnostics are tracked separately from positive
 evidence. Plan edits, repeated todos, repeated diagnostics and confirmation requests do not reset it. Observations explicitly distinguish pending, recovered and exhausted recovery;
 an unavailable store cannot claim any of them. The orchestrator enforces this contract without
-changing tool permissions or the total step budget. Windows belong to the current invocation.
+changing tool permissions or the total step budget. Windows belong to the current invocation, and
+so does the recovery the gate enforces: only a `context_budget_exhausted` pause carries it over.
 
 Syntax receipts require `milpa/devtools` 0.33 or later; DevTools remains optional.
 Older producers retain their existing rejection behavior without syntax diagnostic credit.
