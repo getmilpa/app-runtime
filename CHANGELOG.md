@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.257.8](https://github.com/getmilpa/app-runtime/compare/v0.257.7...v0.257.8) (2026-12-30)
+
+
+### Bug Fixes
+
+* **agent:** return all progress-recovery refusals to the model and reset recovery on non-context run termination ([#1052](https://github.com/getmilpa/app-runtime/issues/1052)) ([131c773](https://github.com/getmilpa/app-runtime/commit/131c7734765c90d3d174aec85a1401a5fdc9783d))
+
 ## [0.257.7](https://github.com/getmilpa/app-runtime/compare/v0.257.6...v0.257.7) (2026-12-30)
 
 
