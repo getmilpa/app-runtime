@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.257.9](https://github.com/getmilpa/app-runtime/compare/v0.257.8...v0.257.9) (2026-12-31)
+
+
+### Bug Fixes
+
+* **agent:** go on from next_offset and let a child message its parent ([#1054](https://github.com/getmilpa/app-runtime/issues/1054)) ([6ce3f78](https://github.com/getmilpa/app-runtime/commit/6ce3f7844a58c8e393ee5b9f9fd29526103e2179))
+
 ## [0.257.8](https://github.com/getmilpa/app-runtime/compare/v0.257.7...v0.257.8) (2026-12-30)
 
 
