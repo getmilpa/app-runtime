@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.257.11](https://github.com/getmilpa/app-runtime/compare/v0.257.10...v0.257.11) (2026-12-31)
+
+
+### Bug Fixes
+
+* **agent:** foreknown role refusal, offset-first readers, and recovery/secret clarity ([#1058](https://github.com/getmilpa/app-runtime/issues/1058)) ([02afacb](https://github.com/getmilpa/app-runtime/commit/02afacb9f9e687f65dbe248adfc8ef25203ed415))
+
 ## [0.257.10](https://github.com/getmilpa/app-runtime/compare/v0.257.9...v0.257.10) (2026-12-31)
 
 
