@@ -271,7 +271,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         $arguments = $this->receipts->argumentsForJudgment($operacion, $tool, $arguments);
         // Refuse known errors before spending a person's yes on a call that cannot run
         // (greenhouse decisions/0571, evidence/1099).
-        $foreknown = $this->workspace->foreknownRefusal($operacion, $arguments);
+        $foreknown = $this->foreknownRefusal($tool, $operacion, $arguments);
         if ($foreknown !== null) {
             // A known failure goes back to the model as a recorded result (greenhouse decisions/0591).
             // Nothing ran, so the recorded refusal carries mutating=false and never holds closure.
@@ -314,6 +314,21 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         }
 
         return $this->authorization->decide($operacion, $arguments, $composicion, $work, $this->operations);
+    }
+
+    /**
+     * What is already known against this call by reading it: from what the session did, then from the producer of the tool.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    private function foreknownRefusal(string $tool, Operation $operacion, array $arguments): ?string
+    {
+        $refusal = $this->workspace->foreknownRefusal($operacion, $arguments);
+        foreach ($this->contractProducers as $producer) {
+            $refusal ??= $producer instanceof ForeknowsRefusals ? $producer->foreknownRefusal($tool, $arguments) : null;
+        }
+
+        return $refusal;
     }
 
     /**

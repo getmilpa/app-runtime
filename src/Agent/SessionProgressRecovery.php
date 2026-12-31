@@ -56,11 +56,13 @@ final readonly class SessionProgressRecovery
             && $this->recoveryState() === true
             && ! $this->readsOwnRecordedCall($operacion, $arguments)
         ) {
-            return 'Progress recovery: the last window produced no evidence, no artifact and closed no '
-                . 'todo, so more reading is not on the table. Do one of these now: materialize an '
-                . 'artifact, recover recorded bytes with a reader available in the current tool offer, run a verification, close a todo with its evidence, ask the human a '
-                . 'decision, or declare framework debt — or, when every todo is closed with evidence, give '
-                . 'your final answer. Recorded progress clears this.';
+            return 'Progress recovery: the last window produced no evidence, no artifact and closed no todo, so more '
+                . 'reading is not on the table: read-only calls and probes stay refused until new progress is recorded. '
+                . 'What records it: materialize an artifact (create or edit it), promote a trial, run a test that yields a new result or '
+                . 'diagnostic (running it again over unchanged files records nothing new), or close a todo with its '
+                . 'evidence. Also open, though none of these records progress: recover recorded bytes with a reader '
+                . 'available in the current tool offer, ask the human a decision, or declare framework debt. When every '
+                . 'todo is closed with evidence, give your final answer.';
         }
 
         return null;

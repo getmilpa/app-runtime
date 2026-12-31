@@ -248,12 +248,17 @@ final class SessionToolGateRecoveryTest extends TestCase
         self::assertStringStartsWith('Progress recovery:', (string) $gateAfterGrant->refuse('inspect', []));
 
         // Negative control: SterileLoopGuard still stops repeated identical failed agent_spawn calls during a stall.
-        $badArgs = ['brief' => 'Build plugin', 'role' => 'nonexistent'];
-        $gateAfterGrant->recorded('agent_spawn', $badArgs, '{"ok":false,"error":"unknown role"}', false);
-        $gateAfterGrant->recorded('agent_spawn', $badArgs, '{"ok":false,"error":"unknown role"}', false);
+        // The arguments fail for a reason only the delegation knows: an undeclared role is refused before the guard is asked
+        // (greenhouse decisions/0571), and would answer here in its place.
+        $badArgs = ['brief' => 'Build plugin', 'first' => ['capabilities_enable']];
+        $failed = '{"ok":false,"error":"a sub-agent cannot run «capabilities_enable» first"}';
+        $gateAfterGrant->recorded('agent_spawn', $badArgs, $failed, false);
+        self::assertNull($gateAfterGrant->refuse('agent_spawn', $badArgs), 'one failure is not a loop');
+        $gateAfterGrant->recorded('agent_spawn', $badArgs, $failed, false);
         $loopRefusal = $gateAfterGrant->refuse('agent_spawn', $badArgs);
         self::assertNotNull($loopRefusal);
-        self::assertStringContainsString('unknown role', $loopRefusal);
+        self::assertStringContainsString('cannot run «capabilities_enable» first', $loopRefusal);
+        self::assertFalse($gateAfterGrant->refusalWasForeknown('agent_spawn'));
     }
 
     // --- helpers ---

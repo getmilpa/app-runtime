@@ -39,6 +39,15 @@ final class RecordedResultReferencesAuthorityTest extends TestCase
         self::assertSame($before, array_map(static fn ($e) => $e->toArray(), $events));
     }
 
+    /** Both ways to go on are said, and the plain integer first: a long cursor is what a model retypes wrong. */
+    public function testTheSectionGuidesToTheOffsetFirstAndKeepsTheCursor(): void
+    {
+        $section = References::section([$this->call(11)], 's', 10, ['agent_result']);
+
+        self::assertStringContainsString('pass each returned next_offset as the integer offset, or its next_cursor unchanged as cursor, never both', $section);
+        self::assertLessThan(strpos($section, 'next_cursor'), strpos($section, 'next_offset'));
+    }
+
     public function testAReaderMissingFromTheCurrentOfferProducesNoReferenceSection(): void
     {
         self::assertSame('', References::section([$this->call(11)], 's', 10, ['source_read', 'agent_argument']));

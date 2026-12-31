@@ -129,7 +129,8 @@ final class RoleRegistry
      */
     public function names(): array
     {
-        $names = array_keys($this->roles);
+        // A role called «2024» is a string too, though PHP keeps its array key as an integer.
+        $names = array_map(strval(...), array_keys($this->roles));
         sort($names);
 
         return $names;

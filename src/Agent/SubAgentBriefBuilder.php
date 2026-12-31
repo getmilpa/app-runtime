@@ -61,6 +61,40 @@ final class SubAgentBriefBuilder
     }
 
     /**
+     * Why a delegation cannot start for a role or an artifact this app does not declare, or null when it names none.
+     *
+     * It is read before a person is asked (greenhouse decisions/0571), so it speaks for both judges that come after the
+     * yes: the registry, which admits only the names the contract lists, and {@see self::compose()}.
+     *
+     * @param array<string, mixed> $input
+     */
+    public static function undeclaredName(array $input, RoleRegistry $roles, ArtifactRegistry $artifacts): ?string
+    {
+        foreach (['role' => ['role', $roles->names()], 'produces' => ['artifact', $artifacts->kinds()]] as $field => [$kind, $declared]) {
+            if (!\array_key_exists($field, $input)) {
+                continue;
+            }
+            $named = $input[$field];
+            // With nothing to list, the contract cannot refuse a blank, and a blank is an omission.
+            $admitted = $declared === [] ? \is_string($named) && trim($named) === '' : \in_array($named, $declared, true);
+            if (!$admitted) {
+                return self::unknown($kind, \is_string($named) ? $named : get_debug_type($named), $declared)
+                    . ($declared === [] ? '. Omit' : '. Name one of those or omit') . " `{$field}`.";
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param list<string> $declared
+     */
+    private static function unknown(string $kind, string $named, array $declared): string
+    {
+        return sprintf('unknown %s «%s» — this app declares: %s', $kind, $named, $declared === [] ? '(none)' : implode(', ', $declared));
+    }
+
+    /**
      * Appends the catalogue-withdrawal notice and prepends the run-first requirement to a child brief.
      *
      * @param list<string>          $denied
@@ -94,11 +128,7 @@ final class SubAgentBriefBuilder
             return null;
         }
         if (!$roles->has($requested)) {
-            return sprintf(
-                'unknown role «%s» — this app declares: %s',
-                $requested,
-                $roles->names() === [] ? '(none)' : implode(', ', $roles->names()),
-            );
+            return self::unknown('role', $requested, $roles->names());
         }
 
         return $roles->get($requested);
@@ -136,7 +166,7 @@ final class SubAgentBriefBuilder
             return null;
         }
         if (!$artifacts->has($requested)) {
-            return sprintf('unknown artifact «%s» — this app declares: %s', $requested, implode(', ', $artifacts->kinds()));
+            return self::unknown('artifact', $requested, $artifacts->kinds());
         }
 
         return $artifacts->get($requested);

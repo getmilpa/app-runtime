@@ -36,10 +36,16 @@ final readonly class RoleShelf
     /** The roles a delegation picks from — empty when this app has no kernel to root them in. */
     public function registry(): RoleRegistry
     {
+        $kernel = $this->house->kernel();
+
+        return $kernel === null ? new RoleRegistry() : self::at($kernel->root());
+    }
+
+    /** The roles the app at this root declares: what a delegation picks from, and what a gate judges its pick by. */
+    public static function at(string $root): RoleRegistry
+    {
         $registry = new RoleRegistry();
-        if (($kernel = $this->house->kernel()) !== null) {
-            $registry->loadFrom($kernel->root() . self::FOLDER);
-        }
+        $registry->loadFrom($root . self::FOLDER);
 
         return $registry;
     }

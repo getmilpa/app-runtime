@@ -75,7 +75,7 @@ final readonly class SeatGates
             identity: $admission,
             trialRouter: $this->host->trialRouter($kernel),
             houseWork: $this->houseWork($kernel),
-            contractProducers: $this->contractProducers($store, $session->id),
+            contractProducers: $this->contractProducers($store, $session->id, $kernel->root()),
             // THE DEBT-SIGNAL SEAM (greenhouse decisions/0183, primitive #5) writes through the SAME log the closure
             // verdict uses. With no reachable log it degrades to silence: an observation never breaks the run.
             debtSignals: new DebtSignal($this->host->events(), $session->id),
@@ -106,11 +106,12 @@ final readonly class SeatGates
      *
      * The gate consults them to RESOLVE a tool's contract and judge it by what it declares, instead of allowing it by
      * name (greenhouse decisions/0078). Built from THIS session's id, so a child governs its own. The runner throws by
-     * construction: a gate resolves contracts, it never runs a child.
+     * construction: a gate resolves contracts, it never runs a child. It knows the roles of the app because it refuses a
+     * delegation to one that is not there (greenhouse decisions/0571): without them it would refuse those that are.
      *
      * @return list<ContractProducer>
      */
-    private function contractProducers(SessionStore $store, string $sessionId): array
+    private function contractProducers(SessionStore $store, string $sessionId, string $root): array
     {
         $producers = [$this->notebooks->of($store, $sessionId)];
         if (class_exists(SubAgentSpawner::class)) {
@@ -118,6 +119,7 @@ final readonly class SeatGates
                 $store,
                 $sessionId,
                 static fn (): array => throw new \LogicException('a gate resolves contracts; it does not run a child'),
+                roles: RoleShelf::at($root),
             );
         }
 

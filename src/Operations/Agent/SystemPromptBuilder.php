@@ -197,16 +197,16 @@ final readonly class SystemPromptBuilder
     private static function howTheAppIsBuilt(array $tools): string
     {
         $built = "How this app is built:\n"
-            . "- Everything it can do is a declared operation; the tools you see ARE those operations.\n"
-            . "- Plugins are declared in `config/plugins.php`. Scaffolding one registers files without enabling it; add its class to that list so the kernel boots it.\n"
+            . "- Everything it can do is a declared operation; the tools you see ARE those.\n"
+            . "- Plugins are declared in `config/plugins.php`. Scaffolding one does not enable it: add its class there to boot it.\n"
             . "- Store secrets only in `.milpa/secrets.json`, never in code, tests or logs.\n"
             . "  `SecretOverlay` automatically merges them into `Milpa\\Runtime\\Config` for `\$container->get(Config::class)->get('section.key')`,\n"
             . '  and `SecretOverlay::declared($root)` lists only declared paths without exposing values.' . "\n"
-            . "- Persistence comes from `config/app.php`, the `storage` block: `driver` is `file`, `sqlite`, `mysql` or `memory`\n"
-            . "  (with its `path` or its `dsn`). What `make entity` and `make crud` write already reads that block through\n"
-            . "  `Milpa\\Data\\RepositoryFactory`, so switching backend is that one line and nothing more. You do not need a\n"
-            . "  persistence plugin, and none exists.\n"
-            . "- Doctrine belongs to the legacy convention, not this one. The entities `make` writes implement\n"
+            . "  A credential in a file: `provider:declare --key=<section.key> --file=<path>`; read it from Config, never from a file you invent under `var/`.\n"
+            . "- Persistence is `storage` in `config/app.php`: `driver` is `file`, `sqlite`, `mysql` or `memory`\n"
+            . "  (with `path` or `dsn`). What `make entity` and `make crud` write reads it through\n"
+            . "  `Milpa\\Data\\RepositoryFactory`: to switch backend, edit `driver`. No persistence plugin exists.\n"
+            . "- Doctrine is the legacy convention, not this one. The entities `make` writes implement\n"
             . '  `Milpa\\Data\\EntityInterface`: no ORM attributes, no mapping.';
         // A ROUTE IS CONFIRMED BY ASKING IT (greenhouse decisions/0549): a resident read a controller and wrote
         // «GET /blog → 200» while it answered 500. Said only when the tool travels: a name the model cannot call is a

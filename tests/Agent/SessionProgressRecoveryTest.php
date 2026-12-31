@@ -14,8 +14,14 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Agent;
 
+use Milpa\Agent\EffectObservation;
+use Milpa\Agent\Evidence;
+use Milpa\Agent\EvidenceKind;
+use Milpa\Agent\PendingQuestion;
 use Milpa\Agent\SessionStore;
+use Milpa\Agent\Todo;
 use Milpa\AiGateway\RunEnd;
+use Milpa\AppRuntime\Agent\FileEffectObserver;
 use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\AppRuntime\Agent\SessionProgressRecovery;
 use Milpa\AppRuntime\Agent\SessionToolGate;
@@ -255,6 +261,64 @@ final class SessionProgressRecoveryTest extends TestCase
         self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($unclassified, [], null));
         self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($rehearsedExec, ['dry_run' => true], new ProfileComposition(EffectProfile::readOnly(), [])));
         self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($rehearsedExec, [], null));
+    }
+
+    /** @return iterable<string, array{string, \Closure(self): void, \Closure(self): void, bool}> what the refusal says, what the session did before the stall and after it, and whether that lifts it */
+    public static function whatTheRefusalSaysOfEachMove(): iterable
+    {
+        $file = [];
+        $landed = ['src/Post.php' => hash('sha256', 'post')];
+        $nothing = static function (self $test): void {
+        };
+        $proposed = static fn (self $test) => $test->acts('implement', FileEffectObserver::compare($file, $landed, 'proposal'));
+        $green = ['ok' => true, 'ran' => true, 'tests' => 1, 'assertions' => 1, 'errors' => 0, 'failures' => 0];
+        $red = ['ok' => false, 'failures' => 1] + $green;
+        $passes = static fn (self $test) => $test->acts('test', FileEffectObserver::compare($landed, $landed, 'proposal', FileEffectObserver::testEvidence('test', ['plugin' => 'Blog'], $landed, $green)));
+        $fails = static fn (self $test) => $test->acts('test', FileEffectObserver::compare($landed, $landed, 'proposal', [], FileEffectObserver::testDiagnostics('test', ['plugin' => 'Blog'], $landed, $red)), false);
+
+        yield 'an artifact' => ['materialize an artifact (create or edit it)', $nothing, $proposed, true];
+        yield 'a promotion' => ['promote a trial', $proposed, static fn (self $test) => $test->acts('sandbox_promote', FileEffectObserver::compare($file, $landed, 'applied')), true];
+        yield 'a test that passes' => ['a test that yields a new result or diagnostic', $nothing, $passes, true];
+        yield 'a test that fails' => ['a test that yields a new result or diagnostic', $passes, $fails, true];
+        yield 'the same pass again' => ['running it again over unchanged files records nothing new', $passes, $passes, false];
+        yield 'the same failure again' => ['running it again over unchanged files records nothing new', $fails, $fails, false];
+        yield 'a todo' => ['close a todo with its evidence', static fn (self $test) => $test->store->setTodo('s', new Todo('t1', 'Verify it')), static fn (self $test) => $test->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::TestPassed, 'PostTest', 't1')), true];
+        yield 'recorded bytes' => ['none of these records progress: recover recorded bytes', $nothing, static fn (self $test) => $test->store->recordToolCall('s', 'agent_result', ['session' => 's', 'seq' => $test->callSeq], 'bytes'), false];
+        yield 'a question' => ['ask the human a decision', $nothing, static fn (self $test) => $test->store->ask('s', new PendingQuestion('q1', 'Which one?', ['a', 'b'])), false];
+        yield 'debt' => ['declare framework debt', $nothing, static fn (self $test) => $test->events->append(new Event(SessionStore::PREFIX . 's', 'session.debt_signaled', ['kind' => 'framework'], $test->events->nextSeq())), false];
+    }
+
+    /**
+     * THE REFUSAL SAYS WHAT LIFTS IT, AND WHAT IT NAMES DOES. It used to list asking and declaring debt beside writing,
+     * and close with «recorded progress clears this»: a resident that did one of those was refused again with the same
+     * words. Each move is made for real here, and judged by the receipt that judges the session.
+     *
+     * @param \Closure(self): void $before
+     * @param \Closure(self): void $after
+     */
+    #[DataProvider('whatTheRefusalSaysOfEachMove')]
+    public function testTheRefusalSaysWhatLiftsItAndWhatDoesNot(string $said, \Closure $before, \Closure $after, bool $lifts): void
+    {
+        $before($this);
+        $this->stall();
+        $refusal = (string) $this->recovery->refusal(new Operation('read', 'Read.', null, effects: EffectProfile::readOnly()), [], null);
+
+        self::assertStringContainsString($said, $refusal);
+        [$records, $others] = explode('Also open, though', $refusal, 2);
+        self::assertStringContainsString($lifts || str_contains($said, 'again') ? $said : 'What records it:', $records);
+        self::assertStringContainsString($lifts || str_contains($said, 'again') ? 'none of these records progress' : $said, $others);
+        self::assertStringContainsString('read-only calls and probes stay refused until new progress is recorded', $refusal);
+
+        $after($this);
+        $this->assertRecovering(!$lifts, $said);
+    }
+
+    /** One call as the runtime leaves it: what was observed of it, then the call that did it. */
+    private function acts(string $tool, EffectObservation $observed, bool $ok = true): void
+    {
+        self::assertTrue($observed->known);
+        $seq = $this->store->recordEffectObservation('s', $tool, [], $observed);
+        $this->store->recordToolCall('s', $tool, [], (string) json_encode(['ok' => $ok]), $ok, true, effectObservationSeq: $seq);
     }
 
     /** @return iterable<string, array{array<string, mixed>, bool}> how a turn ended, and whether its recovery goes on */
