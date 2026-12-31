@@ -22,7 +22,7 @@ use Milpa\DevTools\Support\RootResolver;
  */
 final readonly class TrialStagingState
 {
-    private const DRAFT = ['append', 'amend', 'finish', 'reset'];
+    private const DRAFT = ['amend', 'append', 'finish', 'reset'];
     private const BASE_INPUT = ['implement', ...self::DRAFT];
     private const PROMOTE = 'sandbox:promote';
     private const DISCARD = 'sandbox:discard';
@@ -103,8 +103,36 @@ final readonly class TrialStagingState
         $action = $attempt->operation === 'edit' ? 'edit' : ($args['mode'] ?? 'implement');
         $entry = $target === null ? null : ($this->entries[$target->part] ?? null);
         if (!$this->writable($entry, $target, $action, $args)) {
-            throw new TrialStagingRefusal($this, 'The selected pair cannot take that change. The copy is intact.');
+            throw new TrialStagingRefusal($this, self::unwritable($entry, $action) . ' The copy is intact.');
         }
+    }
+
+    /**
+     * Sections already written are the one obstacle its author can clear in this
+     * trial, so name them with their hash and both ways on (framework#276).
+     *
+     * @param array<string, mixed>|null $entry
+     */
+    private static function unwritable(?array $entry, mixed $action): string
+    {
+        return ($entry['state'] ?? null) === 'active' && self::named($entry) && !self::blank($entry) && in_array($action, ['start', 'implement', 'edit'], true)
+            ? "An active staged draft already exists for {$entry['class']}. Patch it in place with mode=amend expected_sha256={$entry['staging_sha256']}, "
+                . 'then call mode=finish. To start over, call mode=reset first.'
+            : 'The selected pair cannot take that change.';
+    }
+
+    /**
+     * A step on a draft needs its class and the hash of its sections. Without
+     * either, neither a refusal nor the next steps can point at that draft.
+     *
+     * @param array<string, mixed>|null $entry
+     */
+    private static function named(?array $entry): bool
+    {
+        $class = $entry['class'] ?? null;
+        $sha = $entry['staging_sha256'] ?? null;
+
+        return is_string($class) && $class !== '' && is_string($sha) && preg_match('/^[0-9a-f]{64}$/D', $sha) === 1;
     }
 
     /** A new artifact can also merge into an already attributed plugin (0662). */
@@ -173,7 +201,7 @@ final readonly class TrialStagingState
             default => 'clean_ready',
         };
         return in_array($action, self::TABLE[$state]['writes'], true)
-            || ($action === 'start' && self::blank($entry ?? []));
+            || ($action === 'start' && self::blank($entry));
     }
 
     /**
@@ -181,9 +209,9 @@ final readonly class TrialStagingState
      * holds no written section, so a new start loses nothing. Any later step
      * records its own mode and closes this again.
      *
-     * @param array<string, mixed> $entry
+     * @param array<string, mixed>|null $entry
      */
-    private static function blank(array $entry): bool
+    private static function blank(?array $entry): bool
     {
         return ($entry['mode'] ?? null) === 'reset';
     }
@@ -239,7 +267,7 @@ final readonly class TrialStagingState
             'plugin' => $this->base->plugin, 'class' => $this->base->class, 'staging_sha256' => $this->base->before,
         ]];
         foreach ($targets as $entry) {
-            if ($entry['staging_sha256'] !== null && ($action !== 'start' || self::blank($entry))) {
+            if (self::named($entry) && ($action !== 'start' || self::blank($entry))) {
                 yield ['plugin' => $entry['plugin'], 'class' => $entry['class']]
                     + ($action === 'amend' ? ['expected_sha256' => $entry['staging_sha256']] : []);
             }
@@ -290,7 +318,8 @@ final readonly class TrialStagingState
             'active_composable' => 'Unfinished staging must be the only change for a manual handoff. Continue in the same workspace.',
             default => $this->promotable() ? 'This trial still holds pending changes. To apply the change, call ' . self::PROMOTE . ' only with approval.' : 'There is nothing to apply.',
         };
-        return $message . ($this->manualOnly() ? ' Send one small section at a time' . self::ceiling() . '.' : '')
+        return $message . ($this->manualOnly() ? ' To correct the draft, patch it in place with mode=amend and its expected_sha256.'
+            . ' To add a section it does not have yet, use mode=append' . self::ceiling() . '. Then call mode=finish. mode=reset puts the whole draft aside.' : '')
             . ' Available for ' . $scope . ' — ' . implode(', ', $labels) . '.';
     }
 
