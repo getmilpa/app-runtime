@@ -22,8 +22,8 @@ declare(strict_types=1);
  *                                                       and what the capabilities built there declare (decisions/0595)
  *   php house-observe.php get <root> <path> [<n>]       what the house's own front controller answers an anonymous GET —
  *                                                       with the first <n> bytes of the body when asked (decisions/0549)
- *   php house-observe.php request <root> <method> <path> <n> [<body file> <content type>]
- *                                                       the same for any method, with a body — only ever run by
+ *   php house-observe.php request <root> <method> <path> <n> [<body file> <content type> [<headers file>]]
+ *                                                       the same for any method, with a body and headers — only ever run by
  *                                                       HouseRouteObserver inside a confined copy (decisions/0549 §9)
  *   php house-observe.php boot <root> [worker]          whether the house, as it is now, boots at all (decisions/0506) —
  *                                                       and, with `worker`, what would stop one there (decisions/0675)
@@ -157,6 +157,21 @@ $query = (string) parse_url('http://localhost' . $path, \PHP_URL_QUERY);
 $_SERVER = ['REQUEST_METHOD' => $method, 'REQUEST_URI' => $path, 'QUERY_STRING' => $query, 'SCRIPT_NAME' => '/index.php', 'SCRIPT_FILENAME' => $root . '/public/index.php',
     'SERVER_NAME' => 'localhost', 'SERVER_PORT' => '80', 'HTTP_HOST' => 'localhost', 'SERVER_PROTOCOL' => 'HTTP/1.1',
     'HTTP_ACCEPT' => 'text/html', 'REQUEST_TIME' => time(), 'REQUEST_TIME_FLOAT' => microtime(true)] + $inherited;
+// HEADERS OF ITS OWN, as a server hands them over (getmilpa/framework#286): of a file in the var/ of this root, reached
+// through no link, and judged here as `route:observe` judges them. What is not is no request: without its headers, or
+// with somebody else's, it would be another one, answered as if it were this.
+if (($request[5] ?? '') !== '') {
+    require_once __DIR__ . '/../src/Operations/ObservedRequestHeaders.php';
+    $own = !is_link($root . '/var') && !is_link($request[5]) && is_file($request[5]) && str_starts_with((string) realpath($request[5]), $root . '/var/');
+    $headers = $own ? Milpa\AppRuntime\Operations\ObservedRequestHeaders::read(json_decode((string) file_get_contents($request[5]), true)) : null;
+    if (!\is_array($headers) || $headers === []) {
+        fwrite(\STDOUT, HOUSE_OBSERVE_MARK . json_encode(['ok' => false, 'error' => 'the headers of this request could not be read']) . "\n");
+        exit(2);
+    }
+    foreach ($headers as $name => $value) {
+        $_SERVER['HTTP_' . strtoupper(str_replace('-', '_', $name))] = $value;
+    }
+}
 $_GET = [];
 parse_str($query, $_GET);
 $_POST = [];

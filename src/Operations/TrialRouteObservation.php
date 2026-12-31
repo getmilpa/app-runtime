@@ -24,7 +24,7 @@ use Milpa\Command\Operation;
 /**
  * Ask one route and a bounded sequence of follow-up GETs through the same controller.
  *
- * @phpstan-type Request array{method: string, body: ?string, type: ?string, then: list<string>}
+ * @phpstan-type Request array{method: string, body: ?string, type: ?string, then: list<string>, headers: array<string, string>}
  *
  * @internal
  */
@@ -38,6 +38,8 @@ final readonly class TrialRouteObservation
 
     /** The most GET paths observed after a request, in the same copy. */
     private const THEN_MAX = 4;
+
+    private const NO_FRONT_CONTROLLER = 'this house has no front controller (public/index.php) to request a route through';
 
     public function __construct(private string $root, private HouseRouteObserver $observer)
     {
@@ -63,18 +65,21 @@ final readonly class TrialRouteObservation
                 . 'controller — and see what it answers: the status, an excerpt of the body and, on a 5xx or a request that '
                 . 'died, the cause the house logged (never shown to visitors). This is how you confirm a route serves; reading '
                 . 'its code does not tell you. Give a concrete path (/<path>, /<path>/7?page=2), never a pattern like /<path>/{id}. '
-                . 'With `workspace`, it asks the house as that trial would leave it. A POST, PUT, PATCH or DELETE (with a '
-                . '`body`) is observed ONLY with `workspace`, in a confined copy that is thrown away, and `then` lists GET paths '
-                . 'to observe in that same copy afterwards — to see what the request wrote. Read-only for the house.',
+                . 'With `workspace`, it asks the house as that trial would leave it, or with `workspace: "house"` as it is now. '
+                . 'A POST, PUT, PATCH or DELETE (with a `body`), and any request with `headers`, is observed ONLY with `workspace`, '
+                . 'in a confined copy that is thrown away — it starts with an empty var/ and cannot read the house\'s secrets — and '
+                . '`then` lists GET paths to observe in that same copy afterwards, to see what the request wrote. Read-only for the house.',
             handler: $this->observeRoute(...),
             inputSchema: [
                 'type' => 'object',
                 'properties' => [
                     'path' => ['type' => 'string', 'description' => 'The path to request, starting with / — e.g. /<path>'],
-                    'workspace' => ['type' => 'string', 'description' => 'A trial to ask instead of the house'],
+                    'workspace' => ['type' => 'string', 'description' => 'A trial to ask instead of the house, or "house" for a copy of the house itself'],
                     'method' => ['type' => 'string', 'enum' => self::METHODS, 'description' => 'GET by default; any other only with workspace'],
                     'body' => ['type' => 'string', 'description' => 'What the request sends, at most ' . self::BODY_MAX . ' bytes; not on a GET'],
                     'content_type' => ['type' => 'string', 'description' => 'The body\'s type: application/json by default'],
+                    'headers' => ['type' => 'object', 'additionalProperties' => ['type' => 'string'], 'description' => 'Headers of the request, '
+                        . 'by name, only with workspace: {"<Name>": "<value>"}. Not a credential, host, framing or proxy header, nor one that rewrites the path or method; the paths of then get none'],
                     'then' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Up to ' . self::THEN_MAX
                         . ' GET paths observed after it, in the same copy (workspace only)'],
                     'excerpt' => ['type' => 'integer', 'description' => 'Bytes of each body to hand back: default '
@@ -131,9 +136,12 @@ final readonly class TrialRouteObservation
         return match (true) {
             $method !== 'GET' || $request['then'] !== [] =>
                 ['ok' => false, 'error' => "a {$method} is observed only in a rehearsal (`workspace`): on the live house it would "
-                    . 'write without the judgment of the operation that writes. Give the trial to ask, or promote and observe with GET'],
-            !is_file($this->root . '/public/index.php') || !is_file($this->root . '/vendor/autoload.php') =>
-                ['ok' => false, 'error' => 'this house has no front controller (public/index.php) to request a route through'],
+                    . 'write without the judgment of the operation that writes. Give the trial to ask, or workspace="house" for a copy '
+                    . 'of the house as it is, or promote and observe with GET'],
+            $request['headers'] !== [] =>
+                ['ok' => false, 'error' => 'headers travel only in a rehearsal (`workspace`): the live house is asked as an anonymous '
+                    . 'visitor asks it. Give the trial to ask, or workspace="house" for a copy of the house as it is'],
+            !$this->serves() => ['ok' => false, 'error' => self::NO_FRONT_CONTROLLER],
             default => self::observedRoute([$this->observer->observeRoute($this->root, $path, $excerpt)], null),
         };
     }
@@ -145,10 +153,14 @@ final readonly class TrialRouteObservation
      */
     private function rehearse(string $id, string $path, int $excerpt, array $request): array
     {
-        ['method' => $method, 'body' => $body, 'type' => $type, 'then' => $then] = $request;
-        $ws = str_contains($id, '/') || str_contains($id, '\\') || str_contains($id, '..') ? null : TrialWorkspace::open($this->root, $id);
-        if ($ws === null) {
+        ['method' => $method, 'body' => $body, 'type' => $type, 'then' => $then, 'headers' => $headers] = $request;
+        $house = $id === TrialWorkspace::HOUSE;
+        $ws = $house || str_contains($id, '/') || str_contains($id, '\\') || str_contains($id, '..') ? null : TrialWorkspace::open($this->root, $id);
+        if (!$house && $ws === null) {
             return ['ok' => false, 'error' => "no trial «{$id}» to observe"];
+        }
+        if ($house && !$this->serves()) {
+            return ['ok' => false, 'error' => self::NO_FRONT_CONTROLLER];
         }
         // A request that may write runs where nothing but its copy can be written: the copy LINKS the house's vendor/ and
         // secrets, and a write through a link would land in the live house (decisions/0549 §9).
@@ -156,23 +168,17 @@ final readonly class TrialRouteObservation
         // never run as a plain process of the house (greenhouse decisions/0626).
         if (!$this->observer->confines()) {
             return ['ok' => false, 'error' => "a {$method} in a rehearsal is observed only where its copy can be confined, and this host cannot "
-                . 'confine one (bubblewrap with a user namespace, as the trials use); promote and observe the house with GET'];
+                . 'confine one (bubblewrap with a user namespace, as the trials use); ' . ($house ? '' : 'promote and ') . 'observe the house with GET'];
         }
-        // A LINK IN A TRIAL IS NEVER READ THROUGH (greenhouse decisions/0632): the copy below is built from the trial's
-        // own bytes only. A promotion refuses a link too.
-        $links = $ws->links();
-        if ($links !== []) {
-            return ['ok' => false, 'error' => 'this trial holds a symbolic link (' . implode(', ', array_map(static fn (string $l): string => var_export($l, true), $links))
-                . '), and a copy of the house never carries what a link points at: write the file itself in the trial'];
-        }
-        // The house AS THE TRIAL WOULD LEAVE IT, built beside it — the trial's own copy has no vendor/ to boot with.
-        $files = TrialPromotionPlan::read($ws, $ws->diff());
+        // The house AS THE TRIAL WOULD LEAVE IT, built beside it — the trial's own copy has no vendor/ to boot with. The
+        // house asked for itself is that same copy with nothing written over it.
+        $files = $ws === null ? ['writes' => [], 'deletes' => []] : self::filesOf($ws);
         if (is_string($files)) {
-            return ['ok' => false, 'error' => "the trial changed while its copy was being built ('{$files}'): observe it again once it is still"];
+            return ['ok' => false, 'error' => $files];
         }
         $candidate = BootCandidate::of($this->root, $files['writes'], $files['deletes']);
         try {
-            $seen = [$this->observer->observeRoute($candidate->path, $path, $excerpt, $method, $body, $type, true, $this->root)];
+            $seen = [$this->observer->observeRoute($candidate->path, $path, $excerpt, $method, $body, $type, true, $this->root, $headers)];
             foreach ($then as $next) {
                 $seen[] = $this->observer->observeRoute($candidate->path, $next, $excerpt, 'GET', null, null, true, $this->root);
             }
@@ -181,6 +187,31 @@ final readonly class TrialRouteObservation
         }
 
         return self::observedRoute($seen, $id);
+    }
+
+    /**
+     * What a trial writes and deletes — or, as text, why no copy can be built from it.
+     *
+     * @return array{writes: array<string, string>, deletes: list<string>}|string
+     */
+    private static function filesOf(TrialWorkspace $ws): array|string
+    {
+        // A LINK IN A TRIAL IS NEVER READ THROUGH (greenhouse decisions/0632): the copy is built from the trial's own
+        // bytes only. A promotion refuses a link too.
+        $links = $ws->links();
+        if ($links !== []) {
+            return 'this trial holds a symbolic link (' . implode(', ', array_map(static fn (string $l): string => var_export($l, true), $links))
+                . '), and a copy of the house never carries what a link points at: write the file itself in the trial';
+        }
+        $files = TrialPromotionPlan::read($ws, $ws->diff());
+
+        return is_string($files) ? "the trial changed while its copy was being built ('{$files}'): observe it again once it is still" : $files;
+    }
+
+    /** Whether there is anything here to request a route through. */
+    private function serves(): bool
+    {
+        return is_file($this->root . '/public/index.php') && is_file($this->root . '/vendor/autoload.php');
     }
 
     /** @phpstan-assert-if-true =string $path */
@@ -211,16 +242,22 @@ final readonly class TrialRouteObservation
             }
         }
         $method = strtoupper(\is_string($input['method'] ?? null) ? $input['method'] : 'GET');
+        $headers = ObservedRequestHeaders::read($input['headers'] ?? null);
 
-        return \in_array($method, self::METHODS, true) ? self::body($method, $input) : 'method must be one of ' . implode(', ', self::METHODS);
+        return match (true) {
+            !\in_array($method, self::METHODS, true) => 'method must be one of ' . implode(', ', self::METHODS),
+            \is_string($headers) => $headers,
+            default => self::body($method, $input, $headers),
+        };
     }
 
     /**
-     * @param array<string, mixed> $input
+     * @param array<string, mixed>  $input
+     * @param array<string, string> $headers
      *
      * @return Request|string
      */
-    private static function body(string $method, array $input): array|string
+    private static function body(string $method, array $input, array $headers): array|string
     {
         $body = $input['body'] ?? null;
 
@@ -228,12 +265,16 @@ final readonly class TrialRouteObservation
             $body !== null && !is_string($body) => 'body must be a string',
             $body !== null && $method === 'GET' => 'a GET carries no body: give method POST, PUT, PATCH or DELETE',
             $body !== null && strlen($body) > self::BODY_MAX => 'body must be at most ' . self::BODY_MAX . ' bytes',
-            default => self::headers($method, $body, $input['content_type'] ?? null, $input['then'] ?? []),
+            default => self::sent($method, $body, $input['content_type'] ?? null, $input['then'] ?? [], $headers),
         };
     }
 
-    /** @return Request|string */
-    private static function headers(string $method, ?string $body, mixed $type, mixed $then): array|string
+    /**
+     * @param array<string, string> $headers
+     *
+     * @return Request|string
+     */
+    private static function sent(string $method, ?string $body, mixed $type, mixed $then, array $headers): array|string
     {
         if ($type !== null && (!\is_string($type) || preg_match('~\A[\w.+-]+/[\w.+-]+(?:;[^\x00-\x1f\x7f]*)?\z~', $type) !== 1)) {
             return 'content_type must be a media type, e.g. application/json';
@@ -243,7 +284,7 @@ final readonly class TrialRouteObservation
         }
 
         /** @var list<string> $then */
-        return ['method' => $method, 'body' => $body, 'type' => $type ?? ($body !== null ? 'application/json' : null), 'then' => $then];
+        return ['method' => $method, 'body' => $body, 'type' => $type ?? ($body !== null ? 'application/json' : null), 'then' => $then, 'headers' => $headers];
     }
 
     /**
@@ -308,7 +349,8 @@ final readonly class TrialRouteObservation
         }
         $who = $workspace === null
             ? 'Requested in this house'
-            : "Requested in a copy of this house as trial «{$workspace}» would leave it — not the house itself, and thrown away after";
+            : 'Requested in a copy of this house as ' . ($workspace === TrialWorkspace::HOUSE ? 'it is now' : "trial «{$workspace}» would leave it")
+                . ' — not the house itself, and thrown away after';
         $after = array_map(static fn (array $one): array => ['route' => $one['entry']['route']]
             + self::excerpt($one), array_slice($seen, 1));
 

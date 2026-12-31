@@ -27,6 +27,21 @@ and the refusal names the host. The automatic localhost probe leaves scoped
 GETs unobserved and counts them in `unobserved`. Verify those endpoints with
 their actual hosts before treating them as served.
 
+## Observing a route
+
+`route:observe` requests a path the way a browser does and says what the house answered. On the house itself it only sends an
+anonymous `GET`. Any other method, or a request with `headers`, needs a `workspace`: a trial, or `"house"` for a copy of the
+house as it is now. The copy is confined and thrown away, so nothing it writes reaches the house:
+
+```bash
+coa route:observe --path=/<path> --workspace=house --method=POST --body='{}' --headers='{"X-Signature":"<value>"}' --then='["/<path>"]'
+```
+
+The copy starts with an empty `var/` and cannot read the house's secrets: a route that checks a signature against one of them
+answers there as if it had none. Credential, host, framing and proxy headers are refused, as are the ones that rewrite the
+path or the method, and an answer from a copy is never recorded as served by the house. A host that cannot confine the copy
+refuses to make the request.
+
 ## Declared screen pages
 
 With `LivePlugin` enabled and `live.secret` configured, `GET /live/page?component=<name>` returns a

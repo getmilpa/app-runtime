@@ -365,7 +365,13 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         $store->recordToolCall('s', 'route_observe', ['path' => '/blog', 'workspace' => 'w3'], (string) json_encode($this->observe(['path' => '/blog', 'workspace' => 'w3'])));
         self::assertFalse($this->closure($store)['verified'], 'a rehearsal serving says nothing about the house');
 
+        // Nor does a copy of the house itself, which now serves: a copy is not the house (getmilpa/framework#286).
         $this->controller('<h1>blog</h1>');
+        $copy = $this->observe(['path' => '/blog', 'workspace' => 'house']);
+        self::assertSame(200, $copy['observed'][0]['status'] ?? null, (string) json_encode($copy));
+        $store->recordToolCall('s', 'route_observe', ['path' => '/blog', 'workspace' => 'house'], (string) json_encode($copy));
+        self::assertFalse($this->closure($store)['verified'], 'the house rehearsed is not the house observed');
+
         $store->recordToolCall('s', 'route_observe', ['path' => '/blog'], (string) json_encode($this->observe(['path' => '/blog'])));
         $closure = $this->closure($store);
         self::assertTrue($closure['verified'], implode('; ', $closure['reasons']));

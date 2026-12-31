@@ -43,6 +43,9 @@ final class TrialWorkspace
     /** The confinement the runner imposes — named here so the runner and the confinement agree. */
     public const BOUNDS = ['fs' => 'ro-root+rw-copy', 'net' => 'unshared', 'pid' => 'unshared'];
 
+    /** The one name no trial takes: `route:observe` asks a copy of the house itself by it (getmilpa/framework#286). */
+    public const HOUSE = 'house';
+
     private function __construct(
         public readonly string $root,
         public readonly string $id,
@@ -80,7 +83,7 @@ final class TrialWorkspace
     private static function copyUnder(string $area, string $root, string $id, string $runnerPath): self
     {
         if (!self::validId($id)) {
-            throw new \InvalidArgumentException("a trial id must name one directory, not a path: {$id}");
+            throw new \InvalidArgumentException("a trial id must name one directory, not a path, and «" . self::HOUSE . "» is the house itself: {$id}");
         }
         $copy = CandidateTreeInspector::regularPath($root, "{$area}/{$id}/copy");
         $base = dirname($copy);
@@ -476,7 +479,8 @@ final class TrialWorkspace
 
     private static function validId(string $id): bool
     {
-        return $id !== '' && $id !== '.' && !str_contains($id, '..') && strpbrk($id, "/\\\0") === false;
+        // In any case: a disk that tells none apart would open one by the name of the other.
+        return $id !== '' && $id !== '.' && !str_contains($id, '..') && strpbrk($id, "/\\\0") === false && strcasecmp($id, self::HOUSE) !== 0;
     }
 
     /**
