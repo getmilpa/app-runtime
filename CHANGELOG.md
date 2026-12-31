@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.258.0](https://github.com/getmilpa/app-runtime/compare/v0.257.11...v0.258.0) (2026-12-31)
+
+
+### Features
+
+* **agent:** observe a route with headers and in a copy of the house ([1ca83a7](https://github.com/getmilpa/app-runtime/commit/1ca83a77aeb0db00dc9d46ca10eb6930b2cbd5f7))
+* **agent:** observe a route with headers and in a copy of the house ([5a7888e](https://github.com/getmilpa/app-runtime/commit/5a7888e911b0199f48736660a5498fdb74ca4f61))
+
 ## [0.257.11](https://github.com/getmilpa/app-runtime/compare/v0.257.10...v0.257.11) (2026-12-31)
 
 
