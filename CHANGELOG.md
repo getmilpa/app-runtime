@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.257.10](https://github.com/getmilpa/app-runtime/compare/v0.257.9...v0.257.10) (2026-12-31)
+
+
+### Bug Fixes
+
+* **agent:** say how to go on when a trial already has a staged draft ([#1056](https://github.com/getmilpa/app-runtime/issues/1056)) ([2b2b8dc](https://github.com/getmilpa/app-runtime/commit/2b2b8dc0f31a14dc23a3fcd05d4e12ea33dfe40e))
+
 ## [0.257.9](https://github.com/getmilpa/app-runtime/compare/v0.257.8...v0.257.9) (2026-12-31)
 
 
