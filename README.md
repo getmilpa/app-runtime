@@ -337,7 +337,8 @@ The declaration is durable, immutable and owned by the invoker. Omitting it on l
 it; an identical redeclaration is idempotent. Changed or late criteria are refused before execution.
 The runtime requires an answer-judge capable gateway and a durable event store. Its native judge
 reconstructs a complete, contiguous `source_page` chain with the declared path and SHA-256 from
-successful read-only results that actually reached subsequent model input. Missing evidence,
+successful read-only results that actually reached subsequent model input, whether each page was
+asked for by the cursor or by the offset of the one before. Missing evidence,
 wrong values, extra prose, duplicate output keys and changed types cannot establish acceptance.
 
 The response exposes `answerAccepted` and `diagnostic`; the termination carries the same verdict.
@@ -414,9 +415,9 @@ php bin/coa agent:argument --session=my-session --seq=87 --argument=content --ma
 ```
 
 The result includes `content`, its full `sha256` and `total_bytes`, byte offsets, the recorded tool
-and `call_ok`, and `next_cursor`. Keep the same session, sequence and argument, pass `next_cursor`
-unchanged —or `next_offset`, a plain integer, as `offset`; one of the two— and concatenate page
-contents until `next_cursor` is null. Each page is complete JSON within the
+and `call_ok`, and `next_cursor`. Keep the same session, sequence and argument, pass `next_offset`,
+a plain integer, as `offset` —or `next_cursor` unchanged as `cursor`; one of the two— and concatenate
+page contents until `next_cursor` is null. Each page is complete JSON within the
 transport's result budget; an explicit `max_chars` can only tighten that budget and is required
 when no transport budget exists. Offsets respect UTF-8 boundaries, while the bound measures the
 encoded JSON, including metadata and escapes.
@@ -476,8 +477,8 @@ exact call without invoking its producer again:
 php bin/coa agent:result --session=my-session --seq=87 --max_chars=3000
 ```
 
-Concatenate `content` pages using each `next_cursor` unchanged with the same session and sequence,
-or each `next_offset` as `offset`. An offset past the end, or inside a character, is refused, and so
+Concatenate `content` pages using each `next_offset` as `offset` with the same session and sequence,
+or each `next_cursor` unchanged. An offset past the end, or inside a character, is refused, and so
 is one passed together with a cursor.
 The result includes the stored bytes' `sha256`, a `call_sha256` binding the recorded event and its
 metadata, byte offsets and `total_bytes`. Cursors survive journal growth, reject a different call
@@ -505,8 +506,8 @@ With a gateway supporting `setSystemPromptProjection`, each request also receive
 `milpa.recorded-results/v1` section for tool results recorded during the current invocation.
 It supplies the native session and sequence, tool name, a limited argument preview, the stored
 bytes' SHA-256, and explicit call/storage status. Use that identity with `agent_result`; a
-provider tool-call ID is not a native sequence. Omit the first cursor and reuse each returned
-`next_cursor` unchanged, or its `next_offset` as `offset`. The section appears only while `agent_result` is offered.
+provider tool-call ID is not a native sequence. Start with neither, then pass each returned
+`next_offset` as `offset`, or its `next_cursor` unchanged. The section appears only while `agent_result` is offered.
 
 The section keeps at most 16 recent references and 8,192 encoded characters, including its
 instructions and delimiters; argument previews keep at most 192 characters and report whether

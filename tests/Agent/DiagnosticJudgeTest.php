@@ -8,6 +8,7 @@ namespace Milpa\AppRuntime\Tests\Agent;
 use Milpa\Agent\{ProgressReceipt, SessionStore};
 use Milpa\AppRuntime\Agent\{DiagnosticContract, DiagnosticJudge, ObservedExecutor, SessionDiagnosticJudge};
 use Milpa\EventStore\{Event, InMemoryEventStore};
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class DiagnosticJudgeTest extends TestCase
@@ -127,6 +128,72 @@ final class DiagnosticJudgeTest extends TestCase
         [$events] = $this->ledger();
         $this->expectException(\InvalidArgumentException::class);
         DiagnosticContract::record($events, 's', $criterion, ObservedExecutor::unknown());
+    }
+
+    /** @return iterable<string, array{list<array{0: array<string, mixed>, 1: int, 2: int, 3?: array<string, mixed>, 4?: list<string>}>, string, string}> the pages read — asked for how, from, to, what the page says instead and what it leaves out — and the verdict */
+    public static function waysToReadTheDocument(): iterable
+    {
+        $end = strlen(self::DOCUMENT);
+        $continuation = ['indeterminate', 'invalid_page_continuation'];
+        $origin = ['indeterminate', 'invalid_page_origin'];
+        $provenance = ['indeterminate', 'invalid_page_provenance'];
+        yield 'on by the cursor' => [[[[], 0, 20], [['cursor' => 'cursor-20'], 20, $end]], 'accepted', 'complete_projection_matches'];
+        yield 'on by the offset' => [[[[], 0, 20], [['offset' => 20], 20, $end]], 'accepted', 'complete_projection_matches'];
+        yield 'from offset zero, then one of each' => [[[['offset' => 0], 0, 10], [['offset' => 10], 10, 20], [['cursor' => 'cursor-20'], 20, $end]], 'accepted', 'complete_projection_matches'];
+        yield 'started over by offset zero' => [[[[], 0, 20], [['offset' => 0], 0, 30], [['offset' => 30], 30, $end]], 'accepted', 'complete_projection_matches'];
+        yield 'an offset that leaves a gap' => [[[[], 0, 20], [['offset' => 21], 21, $end]], ...$continuation];
+        yield 'an offset that goes back' => [[[[], 0, 20], [['offset' => 19], 19, $end]], ...$continuation];
+        yield 'an offset with nothing before it' => [[[['offset' => 20], 20, $end]], ...$continuation];
+        yield 'an offset the page did not honour' => [[[[], 0, 20], [['offset' => 19], 20, $end]], ...$continuation];
+        yield 'the right offset, answered from another place' => [[[[], 0, 20], [['offset' => 20], 19, $end]], ...$continuation];
+        yield 'the right cursor, answered from another place' => [[[[], 0, 20], [['cursor' => 'cursor-20'], 19, $end]], ...$continuation];
+        yield 'the digits as text' => [[[[], 0, 20], [['offset' => '20'], 20, $end]], ...$continuation];
+        yield 'another cursor' => [[[[], 0, 20], [['cursor' => 'cursor-19'], 20, $end]], ...$continuation];
+        yield 'a later page nobody asked for' => [[[[], 0, 20], [[], 20, $end]], ...$origin];
+        yield 'a later page for offset zero' => [[[[], 0, 20], [['offset' => 0], 20, $end]], ...$origin];
+        yield 'a null offset at the start' => [[[['offset' => null], 0, 20], [['offset' => 20], 20, $end]], ...$continuation];
+        yield 'a null offset to start over' => [[[[], 0, 20], [['offset' => null], 0, $end]], ...$continuation];
+        yield 'a null cursor at the start' => [[[['cursor' => null], 0, 20], [['cursor' => 'cursor-20'], 20, $end]], ...$continuation];
+        yield 'a cursor and an offset at odds' => [[[[], 0, 20], [['cursor' => 'cursor-20', 'offset' => 999], 20, $end]], ...$continuation];
+        yield 'a cursor and an offset that agree' => [[[[], 0, 20], [['cursor' => 'cursor-20', 'offset' => 20], 20, $end]], ...$continuation];
+        yield 'a next cursor that is a number, passed back' => [[[[], 0, 20, ['next_cursor' => 123]], [['cursor' => 123], 20, $end]], ...$provenance];
+        yield 'a next cursor at the end' => [[[[], 0, $end, ['next_cursor' => 'cursor-end']]], ...$provenance];
+        yield 'no next cursor before the end' => [[[[], 0, 20, ['next_cursor' => null]], [['offset' => 20], 20, $end]], ...$provenance];
+        yield 'a page that says nothing of the next one' => [[[[], 0, $end, [], ['next_cursor']]], ...$provenance];
+        yield 'a next cursor that is a number, on by the offset' => [[[[], 0, 20, ['next_cursor' => 123]], [['offset' => 20], 20, $end]], ...$provenance];
+    }
+
+    /**
+     * A page goes on by its cursor or by its offset, and the document is the same one: what is proved is that the pages
+     * join without a gap up to the declared hash, whichever way each was asked for.
+     *
+     * @param list<array{0: array<string, mixed>, 1: int, 2: int, 3?: array<string, mixed>, 4?: list<string>}> $reads
+     */
+    #[DataProvider('waysToReadTheDocument')]
+    public function testThePagesJoinWhicheverWayEachWasAskedFor(array $reads, string $status, string $reason): void
+    {
+        $events = new InMemoryEventStore();
+        $sessions = new SessionStore($events);
+        $sessions->start('s', 'Diagnose');
+        DiagnosticContract::record($events, 's', self::criterion(), ObservedExecutor::unknown());
+        $end = strlen(self::DOCUMENT);
+        foreach ($reads as $read) {
+            [$asked, $from, $to] = $read;
+            $page = ($read[3] ?? []) + ['ok' => true, 'path' => 'tests/fixture.json', 'sha256' => hash('sha256', self::DOCUMENT),
+                'content' => substr(self::DOCUMENT, $from, $to - $from), 'offset' => $from, 'next_offset' => $to,
+                'total_bytes' => $end, 'next_cursor' => $to === $end ? null : "cursor-{$to}"];
+            $page = array_diff_key($page, array_flip($read[4] ?? []));
+            foreach ([
+                ['session.tool_called', ['tool' => 'source_page', 'arguments' => ['path' => $page['path']] + $asked, 'result' => json_encode($page), 'ok' => true, 'mutating' => false]],
+                ['session.model_called', ['messages' => [['role' => 'tool', 'content' => json_encode($page)]]]],
+            ] as [$type, $payload]) {
+                $events->append(new Event(SessionStore::PREFIX . 's', $type, $payload, $events->nextSeq()));
+            }
+        }
+
+        $verdict = DiagnosticJudge::derive('s', $sessions->stream('s'), self::ANSWER);
+
+        self::assertSame([$status, $reason], [$verdict->status, $verdict->reason]);
     }
 
     public function testCriterionIsImmutableAndMustPrecedeExecution(): void

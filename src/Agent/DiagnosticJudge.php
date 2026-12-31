@@ -120,13 +120,13 @@ final class DiagnosticJudge
                 return $verdict('indeterminate', 'invalid_page_provenance');
             }
             $total = $p['total_bytes'];
-            if (!array_key_exists('cursor', $args)) {
+            if (self::startsOver($args)) {
                 if ($p['offset'] !== 0) {
                     return $verdict('indeterminate', 'invalid_page_origin');
                 }
                 $body = '';
                 $cursor = null;
-            } elseif ($args['cursor'] !== $cursor || $p['offset'] !== strlen($body)) {
+            } elseif (!self::goesOn($args, $cursor, strlen($body)) || $p['offset'] !== strlen($body)) {
                 return $verdict('indeterminate', 'invalid_page_continuation');
             }
             $body .= $p['content'];
@@ -145,6 +145,34 @@ final class DiagnosticJudge
     }
 
     /**
+     * A read that says no place, or the first byte, starts the document again. A null is neither: no reader serves one.
+     *
+     * @param array<string, mixed> $args
+     */
+    private static function startsOver(array $args): bool
+    {
+        return !array_key_exists('cursor', $args)
+            && (!array_key_exists('offset', $args) || $args['offset'] === 0);
+    }
+
+    /**
+     * Whether a read asked for exactly what follows the bytes already joined: by the cursor the last page gave, or by
+     * the offset it ended at. Not by both, which no reader serves, and not when there is no page to follow.
+     *
+     * @param array<string, mixed> $args
+     */
+    private static function goesOn(array $args, ?string $cursor, int $joined): bool
+    {
+        $byCursor = array_key_exists('cursor', $args);
+        $byOffset = array_key_exists('offset', $args);
+        if ($cursor === null || $byCursor === $byOffset) {
+            return false;
+        }
+
+        return $byCursor ? $args['cursor'] === $cursor : $args['offset'] === $joined;
+    }
+
+    /**
      * @param array<string, mixed> $p
      * @param array<string, mixed> $args
      * @param array<string, mixed> $c
@@ -153,10 +181,22 @@ final class DiagnosticJudge
     {
         return ($p['ok'] ?? null) !== true || !is_string($p['content'] ?? null)
             || !is_int($p['offset'] ?? null) || !is_int($p['next_offset'] ?? null) || !is_int($p['total_bytes'] ?? null)
-            || ($args['path'] ?? null) !== $c['path'] || !array_key_exists('next_cursor', $p)
+            || ($args['path'] ?? null) !== $c['path']
             || $p['next_offset'] !== $p['offset'] + strlen($p['content'])
             || $p['offset'] < 0 || $p['next_offset'] > $p['total_bytes'] || $p['next_offset'] <= $p['offset']
             || ($total !== null && $total !== $p['total_bytes'])
+            || self::hasInvalidNextCursor($p);
+    }
+
+    /**
+     * A page says the cursor of the next one, which is text, or null when it is the last.
+     *
+     * @param array<string, mixed> $p
+     */
+    private static function hasInvalidNextCursor(array $p): bool
+    {
+        return !array_key_exists('next_cursor', $p)
+            || ($p['next_cursor'] !== null && !is_string($p['next_cursor']))
             || (($p['next_cursor'] === null) !== ($p['next_offset'] === $p['total_bytes']));
     }
 

@@ -31,6 +31,7 @@ use Milpa\AppRuntime\Agent\SubAgentSpawner;
 use Milpa\AppRuntime\Agent\TransitionGate;
 use Milpa\AppRuntime\Identity\FileEnrollmentStore;
 use Milpa\AppRuntime\Identity\IdentityConfig;
+use Milpa\AppRuntime\Operations\Agent\RoleShelf;
 use Milpa\AppRuntime\Policy\PolicyConfig;
 use Milpa\AppRuntime\Support\Operations;
 use Milpa\Command\InvocationContext;
@@ -109,7 +110,7 @@ final class GovernedDoor
             // Operation and no producer», which is the genuinely-UNJUDGEABLE case it fails closed
             // on — safe, but not what a recipe's internal producer tools deserve. Wiring them here
             // lets the gate judge them by their declared contract, exactly as the agent gate does.
-            contractProducers: self::contractProducers($store, $session->id),
+            contractProducers: self::contractProducers($store, $session->id, $root),
             houseRoot: $root,
         );
 
@@ -191,11 +192,12 @@ final class GovernedDoor
      * exactly (greenhouse decisions/0078): built from THIS session's id, so the recipe path judges
      * its internal producer tools by their declared contract instead of allowing them by name — the
      * same seam the agent gate has always had. The runner throws by construction: a gate RESOLVES
-     * contracts here, it never runs a child.
+     * contracts here, it never runs a child — and it knows the app's roles, as the agent gate does, to
+     * refuse a delegation to one that is not there (greenhouse decisions/0571).
      *
      * @return list<ContractProducer>
      */
-    private static function contractProducers(SessionStore $store, string $sessionId): array
+    private static function contractProducers(SessionStore $store, string $sessionId, string $root): array
     {
         $producers = [new SessionBookkeeping($store, $sessionId)];
 
@@ -204,6 +206,7 @@ final class GovernedDoor
                 $store,
                 $sessionId,
                 static fn (): array => throw new \LogicException('a gate resolves contracts; it does not run a child'),
+                roles: RoleShelf::at($root),
             );
         }
 

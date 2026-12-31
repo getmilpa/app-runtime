@@ -58,7 +58,7 @@ use Milpa\Console\McpProjector;
  * Igual que en `SessionBookkeeping`: un id que el modelo pudiera nombrar es uno que puede errar, y
  * colgarle un hijo a otra sesión no es una equivocación recuperable.
  */
-final class SubAgentSpawner implements ContractProducer
+final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
 {
     /**
      * WHAT CHANGES THE HOUSE FOR EVERY SESSION IS ASKED FOR ONCE, BY THE PARENT: each tool with the reason a child reads
@@ -138,6 +138,39 @@ final class SubAgentSpawner implements ContractProducer
         return null;
     }
 
+    /**
+     * A delegation that names a role or an artifact this app does not declare cannot start: it is refused before the
+     * person its contract asks for is asked (greenhouse decisions/0571). Any other delegation keeps that question.
+     */
+    public function foreknownRefusal(string $tool, array $arguments): ?string
+    {
+        $undeclared = $tool === 'agent_spawn'
+            ? SubAgentBriefBuilder::undeclaredName($arguments, $this->roles, $this->artifacts)
+            : null;
+
+        return $undeclared === null ? null : $undeclared . ' Nothing ran and nobody was asked.';
+    }
+
+    /**
+     * The roles this app declares, by name, or that there are none: a free phrase was never one of them.
+     *
+     * @return array{type: string, enum?: list<string>, description: string}
+     */
+    private function roleSchema(): array
+    {
+        $declared = $this->roles->names();
+        if ($declared === []) {
+            return ['type' => 'string', 'description' => 'Optional declared role name. This app declares no roles — omit this field.'];
+        }
+
+        return [
+            'type' => 'string',
+            'enum' => $declared,
+            'description' => 'Optional: the declared role the sub-agent works as, by name. A role brings its own '
+                . 'prompt and restrictions. Omit this field to delegate without one.',
+        ];
+    }
+
     /** La herramienta que el padre ve en su catálogo. El hijo no la recibe: profundidad 1 por construcción. */
     public function operation(): Operation
     {
@@ -188,10 +221,7 @@ final class SubAgentSpawner implements ContractProducer
                             . 'the enforced form of «do X before you start» — asking in `must` delivers the sentence, '
                             . 'this changes what it can do.',
                     ],
-                    'role' => [
-                        'type' => 'string',
-                        'description' => 'Optional: the role of the specialist (e.g. «security reviewer of plugins»).',
-                    ],
+                    'role' => $this->roleSchema(),
                     'produces' => [
                         'type' => 'string',
                         'enum' => $this->artifacts->kinds(),

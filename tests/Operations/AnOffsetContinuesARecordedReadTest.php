@@ -164,7 +164,11 @@ final class AnOffsetContinuesARecordedReadTest extends TestCase
         self::assertStringContainsString('the next_offset of the page before', $properties['offset']['description']);
         self::assertStringContainsString('not with cursor', $properties['offset']['description']);
         self::assertSame('string', $properties['cursor']['type']);
-        self::assertStringContainsString('or pass next_offset as offset', $properties['cursor']['description']);
+        self::assertStringContainsString('next_cursor, unchanged', $properties['cursor']['description']);
+        self::assertStringContainsString('Grants no permission', $properties['cursor']['description']);
+        $order = array_flip(array_keys($properties));
+        self::assertLessThan($order['cursor'], $order['offset'], 'the number a model copies right is read before the token it retypes wrong');
+        self::assertStringContainsString('Go on by passing next_offset as the integer offset', $this->operations[$operation]->description);
         self::assertNotContains('offset', $this->operations[$operation]->inputSchema['required']);
         $keys = ['cursor' => 1, 'offset' => 1];
         self::assertSame(array_intersect_key($this->operations['agent:result']->inputSchema['properties'], $keys), array_intersect_key($properties, $keys), 'both readers go on in the same way');

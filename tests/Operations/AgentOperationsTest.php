@@ -20,6 +20,7 @@ use Milpa\Agent\SessionStore;
 use Milpa\Agent\Todo;
 use Milpa\Agent\TodoStatus;
 use Milpa\AppRuntime\Operations\AgentOperations;
+use Milpa\AppRuntime\Operations\ConfigOperations;
 use Milpa\Container\DIContainer;
 use Milpa\EventStore\InMemoryEventStore;
 use PHPUnit\Framework\TestCase;
@@ -54,6 +55,24 @@ final class AgentOperationsTest extends TestCase
         self::assertStringContainsString('`SecretOverlay` automatically merges them into `Milpa\\Runtime\\Config`', $prompt);
         self::assertStringContainsString('$container->get(Config::class)->get(\'section.key\')', $prompt);
         self::assertStringContainsString('`SecretOverlay::declared($root)` lists only declared paths without exposing values.', $prompt);
+    }
+
+    /**
+     * A resident that was given a key file wrote its own reader over an invented file under `var/`: the prompt said
+     * where a secret lives and never how one that comes in a file gets there.
+     */
+    public function testTheSystemPromptSaysHowACredentialInAFileIsDeclaredAndRead(): void
+    {
+        $prompt = (string) (new \ReflectionMethod($this->operations, 'systemPrompt'))->invoke($this->operations);
+
+        self::assertStringContainsString('A credential in a file: `provider:declare --key=<section.key> --file=<path>`; read it from Config, never from a file you invent under `var/`.', $prompt);
+
+        $declare = null;
+        foreach ((new ConfigOperations(new DIContainer()))->operations() as $operation) {
+            $declare = $operation->name === 'provider:declare' ? $operation : $declare;
+        }
+        self::assertNotNull($declare, 'the prompt names an operation this house has');
+        self::assertSame(['key', 'file'], array_values(array_intersect(['key', 'file'], array_keys($declare->inputSchema['properties'] ?? []))), 'with the inputs it is told to take');
     }
 
     /** Declaring writes the obligation to the SESSION — it outlives the invocation that typed it. */

@@ -48,7 +48,6 @@ final class AnExampleShowsTheFormTest extends TestCase
         'plugins_lock' => 'a tool of the house, as a session calls it',
         'plan' => 'a tool this package declares',
         'write a plan before you start' => 'an obligation about order, said of that tool',
-        'security reviewer of plugins' => 'a role, said with the house\'s own word',
         'governed-discovery' => 'a skill this package ships',
         'agent.apiKey' => 'the config path this package reads its provider key from',
         'agent.instructions' => 'a config key this package declares',
