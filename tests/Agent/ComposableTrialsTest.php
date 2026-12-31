@@ -36,6 +36,8 @@ use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
 use Milpa\DevTools\Operations\EditHandler;
 use Milpa\DevTools\Operations\ImplementHandler;
+use Milpa\DevTools\Operations\SourceReadHandler;
+use Milpa\DevTools\Support\RootResolver;
 use Milpa\EventStore\InMemoryEventStore;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 use Milpa\ToolRuntime\ToolRegistry;
@@ -229,7 +231,14 @@ final class ComposableTrialsTest extends TestCase
         file_put_contents($root . '/src/A.php', "<?php // changed on host\n");
         $stale = $registry->call('implement', ['plugin' => 'Alpha', 'class' => 'Op', 'content' => '<?php', 'workspace' => $ws], $ctx);
         self::assertFalse($stale->success);
-        self::assertStringContainsString('stale', (string) $stale->error);
+        self::assertSame(
+            "Trial workspace «{$ws}» is stale because the host changed since it was created; discard it or pass workspace=\"new\" to start a fresh trial. "
+            . "Its files can still be read (source_read or source_page with workspace=\"{$ws}\"), to carry over what is needed. Nothing ran.",
+            $stale->error,
+        );
+        $read = (new SourceReadHandler(new RootResolver($root)))->handle(['path' => 'src/Plugins/Alpha/Operations/Op.php', 'workspace' => $ws]);
+        self::assertTrue($read['ok'], (string) ($read['error'] ?? ''));
+        self::assertSame(file_get_contents($router->workspace($ws)->copy . '/src/Plugins/Alpha/Operations/Op.php'), $read['content'] ?? null, 'and they can: a stale trial is closed to writing alone');
 
         // 6. Already-promoted workspace fails closed with explicit message.
         $promotedId = 'w1111222233334444';
@@ -356,6 +365,24 @@ final class ComposableTrialsTest extends TestCase
         // Single-fault negative control: mutating the non-withheld sibling DOES stale the open workspace.
         file_put_contents($root . '/storage/audit-backup/signed-effects.jsonl', "{\"id\":\"bk-2\"}\n");
         self::assertFalse($ws->hasCurrentInputs(), 'mutating a non-withheld sibling must still flip hasCurrentInputs() to false');
+    }
+
+    /** What `capabilities:enable` says of itself: either file it writes closes the trials opened before it. */
+    public function testWhatEnablingACapabilityWritesStalesTheTrialsAlreadyOpen(): void
+    {
+        foreach (['composer.lock' => '{"packages":[{"name":"milpa/live"}]}', 'config/operations.php' => "<?php return ['Provider'];\n"] as $written => $content) {
+            $root = $this->root();
+            file_put_contents($root . '/composer.lock', '{"packages":[]}');
+            [$registry, $router] = $this->buildRegistry($root, new TrialRunner(bwrap: $this->fakeExecBwrap()));
+            $ws = (string) ($registry->call('make', ['what' => 'operation', 'plugin' => 'Alpha', 'name' => 'Op', 'workspace' => 'new'])->data['workspace'] ?? '');
+            self::assertTrue($router->workspace($ws)?->hasCurrentInputs(), 'the control: open, and current');
+
+            file_put_contents($root . '/' . $written, $content);
+
+            $after = $registry->call('make', ['what' => 'operation', 'plugin' => 'Alpha', 'name' => 'Second', 'workspace' => $ws]);
+            self::assertFalse($after->success, $written);
+            self::assertStringContainsString("Trial workspace «{$ws}» is stale", (string) $after->error);
+        }
     }
 
     public function testEditOnTrialBornClassInThisSessionsWorkspaceDoesNotPauseForIntentWhilePreExistingHostClassStillDoes(): void

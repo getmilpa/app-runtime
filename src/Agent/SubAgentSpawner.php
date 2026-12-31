@@ -464,7 +464,9 @@ final class SubAgentSpawner implements ContractProducer
                 // escribe son datos, no código ni configuración.
                 subject: Subject::Data,
             ),
-            namedTarget: 'to',
+            // NO `namedTarget`: `to` is the id of a session, drawn after the person wrote the prompt, so holding it to
+            // ADR-0044 asked on every message and was answered by nobody (getmilpa/framework#270). Who may be written
+            // to is not left open by that: message() reads it from the stream, and refuses anyone but parent or child.
         );
     }
 

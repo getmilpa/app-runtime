@@ -27,7 +27,8 @@ the current file, possibly a scaffold. Otherwise repair and resubmit the full bo
 Promote accepted trials before their consumers.
 
 Start agent_result(session,seq) without cursor; cursor:"" is invalid. Copy returned
-next_cursor unchanged for later pages until null. After an argument
+next_cursor unchanged for later pages until null, or pass next_offset as offset
+instead of cursor. After an argument
 rejection, correct the named argument and use an offered tool. A rejected argument
 alone does not prove a missing framework capability.
 

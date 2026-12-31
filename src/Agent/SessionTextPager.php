@@ -62,7 +62,11 @@ final class SessionTextPager
     }
 
     /**
-     * Validates an optional continuation cursor against `$identity` and UTF-8 boundaries in `$content`.
+     * Validates where a read goes on: a continuation cursor against `$identity`, or the plain `offset` a page gave as
+     * its `next_offset` — one of the two, and either only at a UTF-8 boundary of `$content`.
+     *
+     * An offset binds nothing, and needs to bind nothing: the call and its text are named beside it on every read, and
+     * the page says the text's hash.
      *
      * @param array<string, mixed>      $input
      * @param array<string, int|string> $identity
@@ -77,23 +81,36 @@ final class SessionTextPager
         string $mismatchError,
         string $boundaryTarget,
     ): int|string {
-        if (!\array_key_exists('cursor', $input)) {
+        $byCursor = \array_key_exists('cursor', $input);
+        if (\array_key_exists('offset', $input)) {
+            $offset = $input['offset'];
+
+            return match (true) {
+                $byCursor => 'pass either cursor or offset, not both',
+                \is_int($offset) && self::isBoundary($content, $offset) => $offset,
+                default => "{$label} offset must be an integer from 0 to " . \strlen($content)
+                    . ", at a UTF-8 byte boundary of the {$boundaryTarget}: pass the next_offset of the page before",
+            };
+        }
+        if (!$byCursor) {
             return 0;
         }
         $cursor = self::decodeCursor($input['cursor'], $identity, $required);
         if ($cursor === null || !\is_int($cursor['offset'] ?? null)) {
-            return "invalid {$label} cursor";
+            return "invalid {$label} cursor — pass next_offset as integer offset instead, or omit cursor to start from 0";
         }
         $offset = $cursor['offset'];
         unset($cursor['offset']);
         if ($cursor !== $identity) {
             return $mismatchError;
         }
-        if ($offset < 0 || $offset > \strlen($content) || !mb_check_encoding(substr($content, 0, $offset), 'UTF-8')) {
-            return "{$label} cursor offset must be a UTF-8 byte boundary inside the {$boundaryTarget}";
-        }
 
-        return $offset;
+        return self::isBoundary($content, $offset) ? $offset : "{$label} cursor offset must be a UTF-8 byte boundary inside the {$boundaryTarget}";
+    }
+
+    private static function isBoundary(string $content, int $offset): bool
+    {
+        return $offset >= 0 && $offset <= \strlen($content) && mb_check_encoding(substr($content, 0, $offset), 'UTF-8');
     }
 
     /**
