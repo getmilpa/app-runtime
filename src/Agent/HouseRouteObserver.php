@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Agent;
 
 use Milpa\AppRuntime\Config\SecretRedaction;
 use Milpa\AppRuntime\Entity\SeedDeclarations;
+use Milpa\AppRuntime\Operations\ObservedRequestHeaders;
 use Milpa\AppRuntime\Support\BootedPlugins;
 use Milpa\AppRuntime\Support\ChildProcess;
 use Milpa\AppRuntime\Support\PhpBinary;
@@ -484,7 +485,14 @@ final class HouseRouteObserver
      * `$confined` runs the request where nothing but `$root` can be written, with no network — what a request that
      * may write needs, because a copy links the house's `vendor/` and secrets (§9). Only a GET is ever `served`.
      *
+     * `$headers` travel only `$confined`, and only those {@see ObservedRequestHeaders} lets through: a request that
+     * carries any is not an anonymous visitor's, so it is never `served` either (getmilpa/framework#286).
+     *
+     * @param array<string, string> $headers
+     *
      * @return array{entry: array<string, mixed>, excerpt: ?string, truncated: int}
+     *
+     * @throws \LogicException when the headers cannot be sent; nothing was written, and no request was made
      */
     public function observeRoute(
         string $root,
@@ -494,8 +502,10 @@ final class HouseRouteObserver
         ?string $body = null,
         ?string $contentType = null,
         bool $confined = false,
-        ?string $secretsRoot = null
+        ?string $secretsRoot = null,
+        array $headers = []
     ): array {
+        $told = $headers === [] ? null : self::headersFile($root, $headers, $confined);
         $excerpt = max(0, min($excerpt, self::EXCERPT_MAX));
         $sent = null;
         if ($body !== null) {
@@ -503,8 +513,14 @@ final class HouseRouteObserver
             $sent = rtrim($root, '/') . '/var/route-observe-body-' . bin2hex(random_bytes(4));
             file_put_contents($sent, $body);
         }
-        // The body file stays where it was written: `route:observe` only ever sends one inside a copy it throws away.
-        ['entry' => $entry, 'answer' => $answer] = $this->request($root, $path, $excerpt, $method, $sent, $contentType, $confined, $secretsRoot);
+        try {
+            // The body file stays where it was written: `route:observe` only ever sends one inside a copy it throws away.
+            ['entry' => $entry, 'answer' => $answer] = $this->request($root, $path, $excerpt, $method, $sent, $contentType, $confined, $secretsRoot, $told);
+        } finally {
+            if ($told !== null) {
+                @unlink($told);
+            }
+        }
         $bytes = \is_int($answer['bytes'] ?? null) ? $answer['bytes'] : null;
         if ($bytes !== null) {
             $entry += ['bytes' => $bytes, 'sha256' => \is_string($answer['sha256'] ?? null) ? $answer['sha256'] : null];
@@ -515,20 +531,47 @@ final class HouseRouteObserver
     }
 
     /**
+     * The headers of one request, judged, in a file of the copy: an argument or a variable of the process is read by
+     * whoever lists them. The caller removes it.
+     *
+     * @param array<string, string> $headers
+     */
+    private static function headersFile(string $root, array $headers, bool $confined): string
+    {
+        if (!$confined) {
+            throw new \LogicException('A request with headers is observed only in a confined copy of the house.');
+        }
+        $judged = ObservedRequestHeaders::read($headers);
+        if (\is_string($judged)) {
+            throw new \InvalidArgumentException($judged);
+        }
+        $var = rtrim($root, '/') . '/var';
+        if (is_link($var)) {
+            throw new \LogicException('The headers of a request are written in the var/ of the copy, and this one is a symbolic link.');
+        }
+        $file = $var . '/route-observe-headers-' . bin2hex(random_bytes(4));
+        file_put_contents($file, json_encode($judged, \JSON_THROW_ON_ERROR));
+
+        return $file;
+    }
+
+    /**
      * Request one path in a process of the house, and say what a browser was answered.
      *
-     * Only a GET answered 200 by a process that finished cleanly carries `predicate: served`. A 5xx or a process
-     * that died carries the `cause` the house logged, when it logged one. The subject is the path without its query.
+     * Only a GET with no headers of its own (`$headersFile`), answered 200 by a process that finished cleanly, carries
+     * `predicate: served`. A 5xx or a process that died carries the `cause` the house logged, when it logged one. The
+     * subject is the path without its query.
      *
      * @return array{entry: array<string, mixed>, answer: array<string, mixed>}
      */
-    private function request(string $root, string $path, int $excerpt, string $method, ?string $bodyFile, ?string $contentType, bool $confined, ?string $secretsRoot = null): array
+    private function request(string $root, string $path, int $excerpt, string $method, ?string $bodyFile, ?string $contentType, bool $confined, ?string $secretsRoot = null, ?string $headersFile = null): array
     {
         $subject = explode('?', $path, 2)[0];
         // A mounted screen is judged on the whole page it served (greenhouse decisions/0576), so the whole page is asked.
         $screen = self::screenAt($root, $subject);
-        $judged = $method === 'GET' && $screen !== null;
-        $arguments = ['request', $root, $method, $path, (string) ($judged ? max($excerpt, self::JUDGED_MAX) : $excerpt), ...($bodyFile !== null ? [$bodyFile, (string) $contentType] : [])];
+        $anonymous = $method === 'GET' && $headersFile === null;
+        $judged = $anonymous && $screen !== null;
+        $arguments = ['request', $root, $method, $path, (string) ($judged ? max($excerpt, self::JUDGED_MAX) : $excerpt), ...($bodyFile !== null || $headersFile !== null ? [(string) $bodyFile, (string) $contentType] : []), ...($headersFile !== null ? [$headersFile] : [])];
         [$exit, $answer, $stderr] = $this->run($arguments, $confined ? $root : null, $secretsRoot);
         $page = $judged && \is_string($answer['head'] ?? null) ? (string) base64_decode($answer['head'], true) : null;
         if ($judged) {
@@ -537,7 +580,7 @@ final class HouseRouteObserver
         }
         $status = \is_int($answer['status'] ?? null) ? $answer['status'] : null;
         $entry = ['route' => $method . ' ' . $path, 'subject' => $subject, 'status' => $status, 'environment' => ['kind' => 'house']];
-        if ($status === 200 && $exit === 0 && $method === 'GET') {
+        if ($status === 200 && $exit === 0 && $anonymous) {
             $entry = ['predicate' => 'served', ...$entry, 'servedAt' => $subject,
                 'bytes' => \is_int($answer['bytes'] ?? null) ? $answer['bytes'] : null,
                 'sha256' => \is_string($answer['sha256'] ?? null) ? $answer['sha256'] : null,
