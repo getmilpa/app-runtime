@@ -374,7 +374,8 @@ final class TrialRouter
                 : "Trial workspace «{$raw}» does not exist or was discarded; pass workspace=\"new\" to start a fresh composable trial. Nothing ran.";
         }
         if (!$workspace->hasCurrentInputs()) {
-            return "Trial workspace «{$raw}» is stale because the host changed since it was created; discard it or pass workspace=\"new\" to start a fresh trial. Nothing ran.";
+            return "Trial workspace «{$raw}» is stale because the host changed since it was created; discard it or pass workspace=\"new\" to start a fresh trial. "
+                . "Its files can still be read (source_read or source_page with workspace=\"{$raw}\"), to carry over what is needed. Nothing ran.";
         }
         $bound = self::boundPlugin($workspace);
 

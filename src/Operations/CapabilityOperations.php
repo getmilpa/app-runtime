@@ -258,7 +258,9 @@ final readonly class CapabilityOperations implements CommandProvider
                 subject: Subject::Executable,
                 escalatesOn: ['capability'],
             ),
-            description: 'Install an opt-in capability or wire an installed-but-unwired package (`wired: false`) by name — one step instead of three',
+            description: 'Install an opt-in capability or wire an installed-but-unwired package (`wired: false`) by name — one step instead of three. '
+                . 'It changes files a trial is copied from (composer.lock, config/), so every trial already open goes stale: '
+                . 'enable what the work needs before opening one, or promote the open one first.',
             handler: fn (array $input, ?InvocationContext $context = null, ?ToolContext $authority = null): array => $this->enable($input, $context, $authority),
             inputSchema: [
                 'type' => 'object',

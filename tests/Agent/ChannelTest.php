@@ -17,8 +17,11 @@ namespace Milpa\AppRuntime\Tests\Agent;
 use Milpa\Agent\AutonomyMode;
 use Milpa\Agent\PendingQuestion;
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Agent\SessionToolGate;
 use Milpa\AppRuntime\Agent\SubAgentSpawner;
+use Milpa\Command\Operation;
 use Milpa\EventStore\InMemoryEventStore;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -168,13 +171,95 @@ final class ChannelTest extends TestCase
         );
     }
 
-    /** The tool declares its target as nameable: «avísale» does not say to whom (ADR-0044). */
-    public function testTheOperationDeclaresWhoItIsTalkingToAsANameableTarget(): void
+    /**
+     * WHO A MESSAGE REACHES IS READ FROM THE STREAM, AND NOBODY IS ASKED TO NAME IT (getmilpa/framework#270).
+     *
+     * The target was held to ADR-0044 as a thing somebody selects, so the person's prompt had to say it. It is the id
+     * of a session, drawn at random after that prompt was written: no prompt ever names one. Three legs of three
+     * paused to ask whether a child might speak to the parent that delegated to it, and the child waited for good.
+     */
+    public function testTheOperationAsksNobodyToNameWhoItIsTalkingTo(): void
     {
         $operation = $this->spawner()->messageOperation();
 
         self::assertSame('agent_message', $operation->name);
-        self::assertSame('to', $operation->namedTarget);
+        self::assertNull($operation->namedTarget);
         self::assertContains('to', $operation->inputSchema['required'] ?? []);
+    }
+
+    /** @return iterable<string, array{AutonomyMode}> */
+    public static function modes(): iterable
+    {
+        foreach (AutonomyMode::cases() as $mode) {
+            yield $mode->value => [$mode];
+        }
+    }
+
+    /** Through the gate a real leg goes through: the child speaks, its parent hears it, and no question is left behind. */
+    #[DataProvider('modes')]
+    public function testAChildSpeaksToItsParentWithNoQuestionAsked(AutonomyMode $mode): void
+    {
+        $this->store->start('work-9f3ac1d27b', 'the big task', $mode);
+        $this->store->start('work-9f3ac1d27b.sub-77', 'find the router', $mode, parentId: 'work-9f3ac1d27b');
+
+        foreach ([['work-9f3ac1d27b.sub-77', 'work-9f3ac1d27b'], ['work-9f3ac1d27b', 'work-9f3ac1d27b.sub-77']] as [$from, $to]) {
+            [$refused, $result] = $this->throughTheGate($from, $to, "it is in config/ ({$from})");
+
+            self::assertNull($refused, (string) $refused);
+            self::assertSame(['ok' => true, 'to' => $to, 'delivered' => true], $result);
+            self::assertNull($this->store->load($from)?->question);
+            self::assertStringContainsString("it is in config/ ({$from})", (string) json_encode($this->store->load($to)?->window(), JSON_UNESCAPED_SLASHES));
+        }
+    }
+
+    /** Without the question, what refuses a target outside the tree is what always knew it: the stream. */
+    public function testWhoIsNotInTheTreeIsStillRefusedPastTheGate(): void
+    {
+        $this->store->start('parent.sub-b2', 'a sibling', AutonomyMode::Auto, parentId: 'parent');
+        $this->store->start('parent.sub-a1.sub-c3', 'a grandchild', AutonomyMode::Auto, parentId: 'parent.sub-a1');
+        $this->store->start('parent.sub-d4', 'a child that ended', AutonomyMode::Auto, parentId: 'parent');
+        $this->store->end('parent.sub-d4', 'delivered its report');
+        $cases = [
+            ['parent', 'stranger', 'neither a child nor the parent'],
+            ['parent.sub-a1', 'parent.sub-b2', 'neither a child nor the parent'],
+            ['parent', 'parent.sub-a1.sub-c3', 'neither a child nor the parent'],
+            ['parent.sub-a1.sub-c3', 'parent', 'neither a child nor the parent'],
+            ['parent', 'parent', 'neither a child nor the parent'],
+            ['parent', 'parent.sub-nope', 'does not exist'],
+            ['parent', 'parent.sub-d4', 'has already ended'],
+        ];
+
+        foreach ($cases as [$from, $to, $why]) {
+            $before = $this->store->stream($to);
+            [, $result] = $this->throughTheGate($from, $to, 'a word');
+
+            self::assertFalse($result['ok'] ?? null, "{$from} → {$to}");
+            self::assertStringContainsString($why, (string) $result['error']);
+            self::assertEquals($before, $this->store->stream($to), 'and nothing was written there');
+        }
+    }
+
+    /**
+     * The gate a leg of `$from` runs its tools through, and then the tool, as that leg would.
+     *
+     * @return array{?string, array<string, mixed>}
+     */
+    private function throughTheGate(string $from, string $to, string $text): array
+    {
+        $session = $this->store->load($from);
+        self::assertNotNull($session);
+        $message = $this->spawner($from)->messageOperation();
+        // The same question the message used to raise, still raised for an operation that selects what it touches.
+        $selects = new Operation('notes.delete', 'Deletes', static fn (array $i): array => ['ok' => true], mutating: true, namedTarget: 'to');
+        $gate = new SessionToolGate($this->store, $session, [$message, $selects], petition: $session->goal);
+
+        $refused = $gate->refuse('agent_message', ['to' => $to, 'message' => $text]);
+        $result = $refused === null ? ($message->handler)(['to' => $to, 'message' => $text]) : [];
+        self::assertNotNull(
+            (new SessionToolGate(new SessionStore(new InMemoryEventStore()), $session, [$message, $selects], petition: $session->goal))->refuse('notes_delete', ['to' => $to]),
+            'the control: this gate does ask who, when somebody has to say',
+        );
+
+        return [$refused, $result];
     }
 }

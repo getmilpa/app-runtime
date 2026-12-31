@@ -145,6 +145,20 @@ final class CapabilityContractTest extends TestCase
         self::assertSame('composer require milpa/agent', $preview['command'], 'the line shown IS the line that would run');
     }
 
+    /**
+     * WHAT IT COSTS AN OPEN TRIAL IS SAID WHERE IT IS CHOSEN (getmilpa/framework#270): a leg enabled a package midway
+     * through its work and found out only afterwards, by every trial it had open being refused as stale. That the refusal
+     * is real is measured in {@see \Milpa\AppRuntime\Tests\Agent\ComposableTrialsTest}.
+     */
+    public function testItsDescriptionSaysWhatInstallingDoesToAnOpenTrial(): void
+    {
+        $description = $this->enable()->description;
+
+        self::assertStringStartsWith('Install an opt-in capability or wire an installed-but-unwired package (`wired: false`) by name — one step instead of three. ', $description);
+        self::assertStringContainsString('It changes files a trial is copied from (composer.lock, config/), so every trial already open goes stale', $description);
+        self::assertStringContainsString('enable what the work needs before opening one, or promote the open one first', $description);
+    }
+
     /** A dry run lowers only this call to read-only; the real install keeps its declared ceiling. */
     public function testDryRunDoesNotDemandConsentButTheRealInstallStillDoes(): void
     {
