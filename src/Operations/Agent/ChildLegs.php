@@ -34,6 +34,7 @@ final readonly class ChildLegs
         private AgentHost $host,
         private LegSettings $settings,
         private SeatWiring $seat,
+        private SeatConfinement $confinement,
         private SessionNotebooks $notebooks,
         private ToolTable $table,
         private RoleShelf $roles,
@@ -96,16 +97,20 @@ final readonly class ChildLegs
             return ['answer' => 'this app exposed no operation as a tool', 'steps' => 0, 'termination' => RunEnd::Blocked->value];
         }
 
+        // Seat the house's call policy and confine the child registry through the same seam as a parent leg
+        // so trial-eligible mutations never bypass confinement onto the live house.
+        $tools = $this->confinement->seat($registry, $store, $errand->session, $kernel);
+
         // The intake observer is created inside the nested run, so the child's session, window and voice follow it and then
         // return to the parent: left behind, they would append the child's intake to the wrong stream.
         $taken = 0;
         $parent = $this->host->scope();
-        $this->host->enter($parent->speakingFor($errand->session, $errand->declaredWindow, $store->load($errand->session)));
         try {
+            $this->host->enter($parent->speakingFor($errand->session, $errand->declaredWindow, $store->load($errand->session)));
             $answer = $this->host->ask(new TurnRequest(
                 $errand->brief,
                 $steps,
-                $registry,
+                $tools->registry,
                 $credential,
                 static function () use (&$taken): void {
                     ++$taken;
@@ -118,6 +123,7 @@ final readonly class ChildLegs
                 $this->host->planBoard($errand->session, $store),
             ));
         } finally {
+            ($tools->giveBack)();
             $this->host->enter($this->host->scope()->speakingFor($parent->intakeSession, $parent->declaredWindow, $parent->promptSession));
             $this->recordHowItEnded($errand->session);
         }

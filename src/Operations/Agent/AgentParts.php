@@ -157,7 +157,8 @@ final readonly class AgentParts
     public function leg(): LegRunner
     {
         $closure = $this->closure();
-        $children = new ChildLegs($this->host, $this->settings(), $this->seat, $this->notebooks(), $this->table(), $this->roles(), $this->skills());
+        $confinement = new SeatConfinement($this->host, $this->house, $this->seat, $this->gates());
+        $children = new ChildLegs($this->host, $this->settings(), $this->seat, $confinement, $this->notebooks(), $this->table(), $this->roles(), $this->skills());
 
         return new LegRunner(
             $this->memo,
@@ -168,7 +169,7 @@ final readonly class AgentParts
                 $this->house,
                 $this->settings(),
                 $this->seat,
-                $this->gates(),
+                $confinement,
                 $this->notebooks(),
                 $this->table(),
                 $children,
