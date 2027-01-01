@@ -23,6 +23,36 @@ final readonly class ExplorationReceipt
     /** Bounded model-call allowance since the last material progress event, preserved across continuations. */
     public const CALL_LIMIT = 12;
 
+    /** Deterministic read-only discovery tools whose structured JSON payloads carry bounded exploration novelty. */
+    private const DISCOVERY_TOOLS = [
+        'artifact_contract',
+        'operation_contract',
+        'entity_contract',
+        'contract_search',
+        'components_catalogue',
+        'discover',
+        'routes_list',
+        'plugins_list',
+        'capabilities',
+        'house_start',
+        'house_context',
+    ];
+
+    /** Volatile metadata keys stripped recursively before fingerprinting structured discovery reads. */
+    private const VOLATILE_KEYS = [
+        'path',
+        'workspace',
+        'seq',
+        'session',
+        'cursor',
+        'offset',
+        'next_offset',
+        'elapsed',
+        'timestamp',
+        'at',
+        'generated_at',
+    ];
+
     /** @param list<string> $identities New content fingerprints observed in the last model round. */
     private function __construct(
         public int $calls,
@@ -40,38 +70,26 @@ final readonly class ExplorationReceipt
      */
     public static function of(array $events): self
     {
-        $last = 0;
-        foreach ($events as $event) {
-            $last = max($last, $event->seq);
-        }
+        $last = $events === [] ? 0 : max(0, ...array_map(static fn (Event $event): int => $event->seq, $events));
         $lastProgress = self::lastProgressSeq($events, $last);
 
-        $calls = 0;
-        $modelSeq = 0;
-        $stall = 0;
-        $seen = [];
-        $identities = [];
+        $calls = $modelSeq = $stall = 0;
+        $seen = $identities = [];
         foreach ($events as $event) {
             if ($event->type === 'session.progress_stalled') {
                 $stall = $event->seq;
-            }
-            if ($event->type === 'session.model_called') {
-                if ($event->seq > $lastProgress) {
-                    ++$calls;
-                }
+            } elseif ($event->type === 'session.model_called') {
+                $calls += $event->seq > $lastProgress ? 1 : 0;
                 $modelSeq = $event->seq;
                 $identities = [];
-            }
-            if ($event->type !== 'session.tool_called') {
-                continue;
-            }
-            $identity = self::identity($event->payload);
-            if ($identity === null || isset($seen[$identity])) {
-                continue;
-            }
-            $seen[$identity] = true;
-            if ($modelSeq > 0) {
-                $identities[] = $identity;
+            } elseif ($event->type === 'session.tool_called') {
+                $identity = self::identity($event->payload);
+                if ($identity !== null && !isset($seen[$identity])) {
+                    $seen[$identity] = true;
+                    if ($modelSeq > 0) {
+                        $identities[] = $identity;
+                    }
+                }
             }
         }
 
@@ -135,26 +153,97 @@ final readonly class ExplorationReceipt
     /** @param array<string, mixed> $payload A recorded native tool result. */
     private static function identity(array $payload): ?string
     {
-        if (($payload['ok'] ?? null) !== true || ($payload['mutating'] ?? null) !== false
-            || ($payload['awaitingConfirmation'] ?? false) !== false) {
+        $result = self::decodedReadResult($payload);
+        if ($result === null) {
             return null;
         }
-        $field = match ($payload['tool'] ?? null) {
+        $tool = $payload['tool'] ?? null;
+        $field = match ($tool) {
             'source_read', 'source_page' => 'content',
             'skill_load' => 'body',
             default => null,
         };
-        if ($field === null || !\is_string($payload['result'] ?? null)) {
-            return null;
+        if ($field !== null) {
+            // A page is an observation, not a claim that the whole source reached the model.
+            // Different overlapping pages may contain novelty; the hard call ceiling still applies.
+            return ($result['ok'] ?? null) === true && \is_string($result[$field] ?? null) && trim($result[$field]) !== ''
+                ? hash('sha256', $result[$field])
+                : null;
         }
-        $result = json_decode($payload['result'], true);
-        if (!\is_array($result) || ($result['ok'] ?? null) !== true
-            || !\is_string($result[$field] ?? null) || trim($result[$field]) === '') {
+        if (!\is_string($tool) || !\in_array($tool, self::DISCOVERY_TOOLS, true)
+            || (\array_key_exists('ok', $result) && $result['ok'] !== true)) {
             return null;
         }
 
-        // A page is an observation, not a claim that the whole source reached the model.
-        // Different overlapping pages may contain novelty; the hard call ceiling still applies.
-        return hash('sha256', $result[$field]);
+        return self::structuredFingerprint($tool, $result);
+    }
+
+    /**
+     * Strip volatile metadata keys recursively, canonicalize key order, and hash `$tool\0$canonicalJson`.
+     *
+     * @param array<mixed> $result
+     */
+    private static function structuredFingerprint(string $tool, array $result): ?string
+    {
+        $payload = $result;
+        unset($payload['ok']);
+        $stripped = self::stripVolatile($payload);
+        if (!\is_array($stripped) || $stripped === []) {
+            return null;
+        }
+        $canonical = json_encode($stripped, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE);
+
+        return \is_string($canonical) ? hash('sha256', $tool . "\0" . $canonical) : null;
+    }
+
+    private static function stripVolatile(mixed $value): mixed
+    {
+        if (!\is_array($value) || $value === []) {
+            return $value;
+        }
+        if (array_is_list($value)) {
+            $list = [];
+            foreach ($value as $item) {
+                $hadContent = \is_array($item) && $item !== [];
+                $cleaned = self::stripVolatile($item);
+                if ($hadContent && $cleaned === []) {
+                    continue;
+                }
+                $list[] = $cleaned;
+            }
+
+            return $list;
+        }
+        $out = [];
+        foreach ($value as $key => $item) {
+            if (\is_string($key) && \in_array($key, self::VOLATILE_KEYS, true)) {
+                continue;
+            }
+            $hadContent = \is_array($item) && $item !== [];
+            $cleaned = self::stripVolatile($item);
+            if ($hadContent && $cleaned === []) {
+                continue;
+            }
+            $out[$key] = $cleaned;
+        }
+        ksort($out);
+
+        return $out;
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     *
+     * @return array<mixed>|null
+     */
+    private static function decodedReadResult(array $payload): ?array
+    {
+        if (($payload['ok'] ?? null) !== true || ($payload['mutating'] ?? null) !== false
+            || ($payload['awaitingConfirmation'] ?? false) !== false || !\is_string($payload['result'] ?? null)) {
+            return null;
+        }
+        $result = json_decode($payload['result'], true);
+
+        return \is_array($result) ? $result : null;
     }
 }

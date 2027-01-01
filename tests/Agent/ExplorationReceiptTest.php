@@ -301,4 +301,144 @@ final class ExplorationReceiptTest extends TestCase
         self::assertTrue($answer['stalled']);
         self::assertSame('pending', $answer['recovery']);
     }
+
+    /** @return iterable<string, array{string}> */
+    public static function structuredDiscoveryTools(): iterable
+    {
+        foreach ([
+            'artifact_contract',
+            'operation_contract',
+            'entity_contract',
+            'contract_search',
+            'components_catalogue',
+            'discover',
+            'routes_list',
+            'plugins_list',
+            'capabilities',
+            'house_start',
+            'house_context',
+        ] as $tool) {
+            yield $tool => [$tool];
+        }
+    }
+
+    #[DataProvider('structuredDiscoveryTools')]
+    public function testStructuredDiscoveryToolsPermitBoundedExplorationAndDedupeCanonicalContent(string $tool): void
+    {
+        $this->round('', [
+            'tool' => $tool,
+            'result' => json_encode([
+                'ok' => true,
+                'b' => ['nested' => 1, 'timestamp' => '2026-01-01T00:00:00Z'],
+                'a' => [['name' => 'item', 'seq' => 4, 'path' => 'src/A.php']],
+                'cursor' => 'c1',
+                'elapsed' => 12,
+                'workspace' => 'w1',
+            ], \JSON_THROW_ON_ERROR),
+        ]);
+        $first = ExplorationReceipt::of($this->sessions->stream('s'));
+        self::assertTrue($first->permitsExploration());
+        self::assertCount(1, $first->identities);
+
+        // Same semantic payload with reordered keys and changed volatile metadata must dedupe.
+        $this->round('', [
+            'tool' => $tool,
+            'result' => json_encode([
+                'a' => [['name' => 'item', 'seq' => 99, 'path' => 'src/B.php', 'at' => '2026-02-02']],
+                'b' => ['nested' => 1, 'generated_at' => '2026-02-02T00:00:00Z'],
+                'ok' => true,
+                'cursor' => 'c2',
+                'offset' => 10,
+                'next_offset' => 20,
+                'session' => 's-other',
+                'elapsed' => 99,
+            ], \JSON_THROW_ON_ERROR),
+        ]);
+        $second = ExplorationReceipt::of($this->sessions->stream('s'));
+        self::assertFalse($second->permitsExploration());
+        self::assertSame([], $second->identities);
+    }
+
+    public function testStructuredDiscoveryReadsDeferPrematureStallUpToCallLimitAndExcludeEmptyReplayOrFailedReads(): void
+    {
+        $probe = new SessionProgressProbe($this->events, 's');
+        $tools = [
+            ['house_start', ['app' => 'demo']],
+            ['house_context', ['routes' => ['/']]],
+            ['plugins_list', ['plugins' => ['Blog']]],
+            ['routes_list', ['routes' => ['/blog']]],
+            ['capabilities', ['capabilities' => ['web']]],
+            ['discover', ['operations' => ['posts:list']]],
+            ['artifact_contract', ['artifact' => 'Post']],
+            ['operation_contract', ['operation' => 'posts:list']],
+            ['entity_contract', ['entity' => 'Post']],
+            ['contract_search', ['matches' => ['Post']]],
+            ['components_catalogue', ['components' => ['data-table']]],
+        ];
+
+        // 11 distinct structured discovery reads defer stall cleanly without triggering CALL_LIMIT.
+        foreach ($tools as $index => [$tool, $payload]) {
+            $this->round('', [
+                'tool' => $tool,
+                'result' => json_encode($payload, \JSON_THROW_ON_ERROR),
+            ]);
+            self::assertNull($probe->afterStep($index + 1), "step " . ($index + 1) . " ({$tool}) should defer stall");
+        }
+
+        // 12th call hits CALL_LIMIT even with unseen structured content.
+        $this->round('', [
+            'tool' => 'discover',
+            'result' => json_encode(['operations' => ['posts:create']], \JSON_THROW_ON_ERROR),
+        ]);
+        $capped = $probe->afterStep(12);
+        self::assertNotNull($capped);
+        self::assertTrue($capped['stalled']);
+        self::assertSame('pending', $capped['recovery']);
+    }
+
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function rejectedStructuredReads(): iterable
+    {
+        yield 'self-log agent_result' => [['tool' => 'agent_result', 'result' => '{"ok":true,"data":"replayed"}']];
+        yield 'self-log agent_argument' => [['tool' => 'agent_argument', 'result' => '{"ok":true,"data":"replayed"}']];
+        yield 'empty object payload' => [['tool' => 'plugins_list', 'result' => '{}']];
+        yield 'empty list payload' => [['tool' => 'routes_list', 'result' => '[]']];
+        yield 'ok true only payload' => [['tool' => 'plugins_list', 'result' => '{"ok":true}']];
+        yield 'volatile-only payload with ok true' => [['tool' => 'house_context', 'result' => '{"ok":true,"path":"a","workspace":"w1","seq":1,"session":"s","cursor":"c","offset":0,"next_offset":1,"elapsed":2,"timestamp":3,"at":4,"generated_at":5}']];
+        yield 'nested volatile-only map payload' => [['tool' => 'house_context', 'result' => '{"ok":true,"meta":{"cursor":"c1","elapsed":5,"nested":{"at":"2026-01-01"}}}']];
+        yield 'nested volatile-only list payload' => [['tool' => 'discover', 'result' => '{"ok":true,"items":[{"timestamp":1},{"cursor":"c2"}]}']];
+        yield 'inner ok false' => [['tool' => 'capabilities', 'result' => '{"ok":false,"capabilities":["web"]}']];
+        yield 'inner ok integer zero' => [['tool' => 'capabilities', 'result' => '{"ok":0,"capabilities":["web"]}']];
+        yield 'inner ok null' => [['tool' => 'capabilities', 'result' => '{"ok":null,"capabilities":["web"]}']];
+        yield 'inner ok string false' => [['tool' => 'capabilities', 'result' => '{"ok":"false","capabilities":["web"]}']];
+        yield 'envelope ok false' => [['tool' => 'discover', 'ok' => false, 'result' => '{"operations":["a"]}']];
+        yield 'mutating read' => [['tool' => 'discover', 'mutating' => true, 'result' => '{"operations":["a"]}']];
+        yield 'awaiting confirmation' => [['tool' => 'discover', 'awaitingConfirmation' => true, 'result' => '{"operations":["a"]}']];
+    }
+
+    /** @param array<string, mixed> $overrides */
+    #[DataProvider('rejectedStructuredReads')]
+    public function testExcludedEmptyOrFailedStructuredReadsNeverPermitExploration(array $overrides): void
+    {
+        $this->round('', $overrides);
+        $receipt = ExplorationReceipt::of($this->sessions->stream('s'));
+        self::assertFalse($receipt->permitsExploration());
+        self::assertSame([], $receipt->identities);
+    }
+
+    public function testStructuredDiscoveryReadsCannotReopenRecoveryAfterAStall(): void
+    {
+        $probe = new SessionProgressProbe($this->events, 's');
+        for ($step = 1; $step <= 4; ++$step) {
+            $this->round('same');
+            $answer = $probe->afterStep($step);
+        }
+        self::assertSame('pending', $answer['recovery']);
+
+        $this->round('', ['tool' => 'routes_list', 'result' => '{"ok":true,"routes":["/blog"]}']);
+        $receipt = ExplorationReceipt::of($this->sessions->stream('s'));
+        self::assertTrue($receipt->recovering);
+        self::assertFalse($receipt->permitsExploration());
+        self::assertSame('pending', $probe->afterStep(5)['recovery']);
+    }
 }

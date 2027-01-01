@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Operations;
 
 use Milpa\AppRuntime\Agent\AppliedTrials;
+use Milpa\AppRuntime\Agent\CandidateTreeInspector;
 use Milpa\AppRuntime\Agent\KeyedDeclarations;
 use Milpa\AppRuntime\Agent\PluginAuthoringPolicy;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
@@ -149,12 +150,19 @@ final readonly class TrialPromotionPlan
     }
 
     /**
+     * Resolve stale trial destinations against keyed declaration stores before writing to the house.
+     *
      * @param array<string, Change> $diff
      *
      * @return array{merges: array<string, Merge>}|array{ok: false, error: string, stale?: list<string>, conflicts?: array<string, list<string>>}
      */
-    private static function resolve(TrialWorkspace $ws, array $diff): array
+    public static function resolve(TrialWorkspace $ws, array $diff): array
     {
+        // Reject linked targets or symlinked parent directories before any read or hash of the house tree.
+        foreach (array_keys($diff) as $relative) {
+            CandidateTreeInspector::regularPath($ws->root, $relative);
+        }
+
         // NO MERGE OF WHAT ACTUALLY COLLIDES (greenhouse decisions/0467, refining 0068). A moved keyed
         // declaration store is judged per key: the keys this trial touched merge into the house when the
         // house did not move them; a key both sides changed is a conflict, named. Any other moved file is

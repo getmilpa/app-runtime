@@ -17,6 +17,7 @@ namespace Milpa\AppRuntime\Agent;
 use Milpa\Agent\Principal;
 use Milpa\Agent\Session;
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Operations\TrialPromotionPlan;
 use Milpa\AppRuntime\Operations\TrialPromotionStagingGuard;
 use Milpa\Command\Effect\ProfileComposition;
 use Milpa\Command\Operation;
@@ -62,24 +63,24 @@ final class SessionPromotionConsent
      */
     public function promotableFromAnswer(string $workspace): bool
     {
-        $root = $this->trialRouter?->root() ?? $this->houseRoot;
-        if (preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/', $workspace) !== 1 || $root === null) {
-            return false;
-        }
-        $trial = TrialWorkspace::open($root, $workspace);
+        $root = $this->validRoot($workspace);
+        $trial = $root === null ? null : TrialWorkspace::open($root, $workspace);
         if ($trial === null) {
             return false;
         }
-        $diff = $trial->diff();
-        if ($diff === []) {
-            return false;
-        }
-        $staging = $this->stagingState($trial, $diff);
-        if (!$staging->promotable() || $staging->manualOnly()) {
-            return false;
-        }
+        try {
+            $diff = $trial->diff();
+            if ($diff === []) {
+                return false;
+            }
+            $staging = $this->stagingState($trial, $diff);
 
-        return !$this->alreadyApproved($workspace, WhatAPromotionLands::digestOf($diff));
+            return $staging->promotable() && !$staging->manualOnly()
+                && isset(TrialPromotionPlan::resolve($trial, $diff)['merges'])
+                && !$this->alreadyApproved($workspace, WhatAPromotionLands::digestOf($diff));
+        } catch (\RuntimeException) {
+            return false;
+        }
     }
 
     /**
@@ -122,15 +123,14 @@ final class SessionPromotionConsent
         // A FOREIGN SESSION ARGUMENT IS REFUSED BEFORE ANYTHING LANDS (greenhouse decisions/0640, A2): the
         // promotion belongs to the session whose person consented to it, never to another session named by
         // an agent's argument. Naming this gate's own session is accepted and recorded by the gate.
-        if (\array_key_exists('session', $arguments) && $arguments['session'] !== null && $arguments['session'] !== '') {
-            if (! \is_string($arguments['session']) || $arguments['session'] !== $this->session->id) {
-                $named = \is_string($arguments['session']) ? $arguments['session'] : get_debug_type($arguments['session']);
+        $namedSession = $arguments['session'] ?? null;
+        if ($namedSession !== null && $namedSession !== '' && $namedSession !== $this->session->id) {
+            $named = \is_string($namedSession) ? $namedSession : get_debug_type($namedSession);
 
-                return "This promotion names session «{$named}», not this session «{$this->session->id}», so nothing was promoted. Omit `session` or name «{$this->session->id}».";
-            }
+            return "This promotion names session «{$named}», not this session «{$this->session->id}», so nothing was promoted. Omit `session` or name «{$this->session->id}».";
         }
-        $root = $this->trialRouter?->root() ?? $this->houseRoot;
-        if (! \is_string($workspace) || preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/', $workspace) !== 1 || $root === null) {
+        $root = $this->validRoot($workspace);
+        if (!\is_string($workspace) || $root === null) {
             return 'This promotion names no trial the house can show a person, so it does not run. Promote a trial by the workspace its run returned.';
         }
         $trial = TrialWorkspace::open($root, $workspace);
@@ -140,7 +140,11 @@ final class SessionPromotionConsent
                 ? null
                 : "There is no trial «{$workspace}» in this house, so there is nothing to promote.";
         }
-        $diff = $trial->diff();
+        try {
+            $diff = $trial->diff();
+        } catch (\RuntimeException $error) {
+            return "Trial «{$workspace}» cannot be promoted: {$error->getMessage()}";
+        }
         $digest = WhatAPromotionLands::digestOf($diff);
         if ($diff === []) {
             // Nothing to land, nothing to ask. The empty diff is what is admitted: if the trial gains a change before
@@ -159,7 +163,14 @@ final class SessionPromotionConsent
                 return "Trial «{$workspace}» is in staging state «{$staging->name}», so it is not offered for promotion from an answer.";
             }
         }
-
+        try {
+            $resolution = TrialPromotionPlan::resolve($trial, $diff);
+        } catch (\RuntimeException $error) {
+            return "Trial «{$workspace}» cannot be promoted: {$error->getMessage()}";
+        }
+        if (!isset($resolution['merges'])) {
+            return self::staleRefusal($workspace, $resolution);
+        }
         if ($this->alreadyApproved($workspace, $digest)) {
             if (!$askingFromAnswer) {
                 $this->promotionDigests[$workspace] = $digest;
@@ -168,14 +179,41 @@ final class SessionPromotionConsent
             return null;
         }
 
+        return $this->pauseForConsent($operacion, $arguments, $composicion, $trial, $digest, \count($diff), $askingFromAnswer);
+    }
+
+    private function validRoot(mixed $workspace): ?string
+    {
+        return \is_string($workspace) && preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/', $workspace) === 1
+            ? ($this->trialRouter?->root() ?? $this->houseRoot)
+            : null;
+    }
+
+    /**
+     * @param array{ok: false, error: string, stale?: list<string>, conflicts?: array<string, list<string>>} $resolution
+     */
+    private static function staleRefusal(string $workspace, array $resolution): string
+    {
+        $details = $resolution['stale'] ?? [];
+        foreach ($resolution['conflicts'] ?? [] as $path => $keys) {
+            $details[] = $path . ' (' . implode(', ', $keys) . ')';
+        }
+        sort($details);
+        $list = $details === [] ? 'the target moved since the trial' : implode(', ', $details);
+
+        return "Trial «{$workspace}» cannot be promoted because the house moved since the trial ({$list}); this is a new proposal. Rehearse the change in a fresh trial; nothing was promoted.";
+    }
+
+    /** @param array<string, mixed> $arguments */
+    private function pauseForConsent(Operation $operacion, array $arguments, ?ProfileComposition $composicion, TrialWorkspace $trial, string $digest, int $files, bool $askingFromAnswer): string
+    {
         $asked = $this->questions->permission('sandbox:promote', $arguments);
-        $files = \count($diff);
         // ATTRIBUTION AND CONSEQUENCE OF NO (greenhouse decisions/0641, B + C): a question raised by
         // the house from prose says it is the house's, and every promotion question says that saying
         // no discards the trial (0071).
         $lead = $askingFromAnswer
-            ? "The answer names trial «{$workspace}», which is not promoted"
-            : "The agent wants to promote trial «{$workspace}» into the house";
+            ? "The answer names trial «{$trial->id}», which is not promoted"
+            : "The agent wants to promote trial «{$trial->id}» into the house";
 
         return $this->questions->pause($this->questions->withFact(
             // WHAT THE YES DOES, SAID (the first independent review of decisions/0628, L6): it covers these changes of
@@ -197,8 +235,8 @@ final class SessionPromotionConsent
             'What it lands boots in the live house with the house\'s secrets, so a person says yes to these exact changes, in every mode.',
             [
                 'digest' => $digest,
-                'lands' => WhatAPromotionLands::forAPerson($trial, $this->houseRoot ?? $root),
-                'judged' => WhatAPromotionLands::judged($this->sessions->stream($this->session->id), $workspace),
+                'lands' => WhatAPromotionLands::forAPerson($trial, $this->houseRoot ?? $trial->root),
+                'judged' => WhatAPromotionLands::judged($this->sessions->stream($this->session->id), $trial->id),
             ],
         ));
     }

@@ -38,8 +38,11 @@ use Milpa\AppRuntime\Web\ScreenStore;
  */
 final class KeyedDeclarations
 {
+    /** Relative path of the house's plugin declaration registry. */
+    public const PLUGIN_REGISTRY_PATH = 'config/plugins.php';
+
     /** The declaration stores with identity, relative to the house root. Only these, measured first. */
-    public const PATHS = [ScreenStore::DEFAULT_PATH, ComponentWords::PATH];
+    public const PATHS = [ScreenStore::DEFAULT_PATH, ComponentWords::PATH, self::PLUGIN_REGISTRY_PATH];
 
     /** Whether `$rel` is a store judged per key. */
     public static function handles(string $rel): bool
@@ -72,8 +75,12 @@ final class KeyedDeclarations
     public static function merge(string $root, string $trialDir, string $copyDir, string $rel, array $baseline): ?array
     {
         $basePath = $trialDir . '/base/' . $rel;
-        if (\array_key_exists($rel, $baseline) && ! is_file($basePath)) {
+        $baseExisted = \array_key_exists($rel, $baseline);
+        if ($baseExisted && ! is_file($basePath)) {
             return null;
+        }
+        if ($rel === self::PLUGIN_REGISTRY_PATH) {
+            return PluginRegistryMerge::merge($basePath, $copyDir . '/' . $rel, $root . '/' . $rel, $baseExisted);
         }
         $base = self::read($basePath);
         $proposed = self::read($copyDir . '/' . $rel);
@@ -83,19 +90,18 @@ final class KeyedDeclarations
             return null;
         }
 
-        $touched = [];
-        foreach (array_unique([...array_keys($base), ...array_keys($proposed)]) as $key) {
-            if (self::canonical($base[$key] ?? null) !== self::canonical($proposed[$key] ?? null)) {
-                $touched[] = (string) $key;
-            }
-        }
-        $conflicts = array_values(array_filter(
-            $touched,
-            static fn (string $key): bool => self::canonical($house[$key] ?? null) !== self::canonical($base[$key] ?? null),
-        ));
-
+        $touched = $conflicts = [];
         $merged = $house;
-        foreach ($touched as $key) {
+        foreach (array_unique([...array_keys($base), ...array_keys($proposed)]) as $key) {
+            $key = (string) $key;
+            $baseValue = self::canonical($base[$key] ?? null);
+            if ($baseValue === self::canonical($proposed[$key] ?? null)) {
+                continue;
+            }
+            $touched[] = $key;
+            if (self::canonical($house[$key] ?? null) !== $baseValue) {
+                $conflicts[] = $key;
+            }
             if (\array_key_exists($key, $proposed)) {
                 $merged[$key] = $proposed[$key];
             } else {
@@ -121,6 +127,9 @@ final class KeyedDeclarations
      */
     private static function read(string $path): ?array
     {
+        if (is_link($path)) {
+            return null;
+        }
         if (! is_file($path)) {
             return [];
         }
