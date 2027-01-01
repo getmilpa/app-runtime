@@ -102,4 +102,49 @@ HTML;
             'inline_scripts' => 7,
         ], HtmlDocumentMetrics::inspect($html));
     }
+
+    public function testSkipsTemplateContentsAndDisabledFieldsetDescendantsExceptFirstDirectLegend(): void
+    {
+        $html = <<<'HTML'
+<!DOCTYPE html>
+<html>
+<body>
+    <template tabindex="0">
+        <style>body { color: red; }</style>
+        <script>alert(1);</script>
+        <button style="color: blue" onclick="noop()">Inside template</button>
+        <a href="/template-link">Template link</a>
+    </template>
+    <fieldset disabled>
+        <legend>
+            <button>Allowed in first legend</button>
+            <fieldset disabled>
+                <input type="text" name="nested-disabled">
+            </fieldset>
+        </legend>
+        <legend>
+            <button>Disabled in second legend</button>
+        </legend>
+        <button>Disabled in fieldset body</button>
+        <input type="text" tabindex="0">
+        <select><option>Disabled select</option></select>
+        <textarea>Disabled textarea</textarea>
+    </fieldset>
+    <fieldset disabled>
+        <div>
+            <legend><button>Non-direct legend is still disabled</button></legend>
+        </div>
+    </fieldset>
+</body>
+</html>
+HTML;
+
+        // Only the <button> inside the first direct <legend> of the first disabled fieldset is focusable.
+        // Everything inside <template> (including style, script, onclick, button, link) is ignored.
+        self::assertSame([
+            'focusable_elements' => 1,
+            'inline_styles' => 0,
+            'inline_scripts' => 0,
+        ], HtmlDocumentMetrics::inspect($html));
+    }
 }

@@ -55,9 +55,10 @@ final readonly class SessionToolIntent
         }
 
         $plural = $campo . 's';
+        $allowsPlural = $deliveryTarget === null && self::acceptsPluralTarget($operacion, $campo, $plural);
         $valor = $arguments[$campo] ?? null;
         $hasSingle = \is_string($valor) && trim($valor) !== '';
-        $pluralItems = self::nonEmptyListItems($arguments[$plural] ?? null);
+        $pluralItems = $allowsPlural ? self::nonEmptyListItems($arguments[$plural] ?? null) : [];
 
         if (!$hasSingle && $pluralItems === []) {
             return null;
@@ -67,17 +68,17 @@ final readonly class SessionToolIntent
         $claims = $this->confirmedClaimArguments($operacion);
 
         if ($hasSingle && $pluralItems === []) {
-            return $this->isTargetConfirmed($operacion, $arguments, $campo, $plural, $valor, trim($valor), $deliveryTarget, $standing, $claims)
+            return $this->isTargetConfirmed($operacion, $arguments, $campo, $plural, $allowsPlural, $valor, trim($valor), $deliveryTarget, $standing, $claims)
                 ? null
                 : $valor;
         }
 
         $unconfirmed = [];
-        if ($hasSingle && !$this->isTargetConfirmed($operacion, $arguments, $campo, $plural, $valor, trim($valor), $deliveryTarget, $standing, $claims)) {
+        if ($hasSingle && !$this->isTargetConfirmed($operacion, $arguments, $campo, $plural, $allowsPlural, $valor, trim($valor), $deliveryTarget, $standing, $claims)) {
             $unconfirmed[] = trim($valor);
         }
         foreach ($pluralItems as $item) {
-            if (!$this->isTargetConfirmed($operacion, $arguments, $campo, $plural, $item, $item, $deliveryTarget, $standing, $claims)) {
+            if (!$this->isTargetConfirmed($operacion, $arguments, $campo, $plural, $allowsPlural, $item, $item, $deliveryTarget, $standing, $claims)) {
                 $unconfirmed[] = $item;
             }
         }
@@ -85,6 +86,28 @@ final readonly class SessionToolIntent
         $unconfirmed = array_values(array_unique($unconfirmed));
 
         return $unconfirmed === [] ? null : implode(', ', $unconfirmed);
+    }
+
+    /**
+     * Whether `$operacion` declares `$plural` as an array alternative while singular `$campo` is optional.
+     * Fails closed (`false`) when no schema is declared, `$plural` is not an array property, or `$campo` is required.
+     */
+    private static function acceptsPluralTarget(Operation $operacion, string $campo, string $plural): bool
+    {
+        $schema = $operacion->inputSchema;
+        if ($schema === null) {
+            return false;
+        }
+        $properties = $schema['properties'] ?? null;
+        if (!\is_array($properties) || !\is_array($properties[$plural] ?? null)) {
+            return false;
+        }
+        if (($properties[$plural]['type'] ?? null) !== 'array') {
+            return false;
+        }
+        $required = \is_array($schema['required'] ?? null) ? $schema['required'] : [];
+
+        return !\in_array($campo, $required, true);
     }
 
     /**
@@ -99,6 +122,7 @@ final readonly class SessionToolIntent
         array $arguments,
         string $campo,
         string $plural,
+        bool $allowsPlural,
         string $rawValue,
         string $trimmedValue,
         ?string $deliveryTarget,
@@ -143,13 +167,13 @@ final readonly class SessionToolIntent
             return true;
         }
 
-        // A confirmed claim names the target on replay (singular or plural). Privileged operations
-        // still need permission. Adding an unconfirmed item to a previously confirmed batch stays unconfirmed.
+        // A confirmed claim names the target on replay (singular, or plural when the operation schema accepts plural).
+        // Privileged operations still need permission. Adding an unconfirmed item to a confirmed batch stays unconfirmed.
         foreach ($claims as $claim) {
             if (\is_string($claim[$campo] ?? null) && trim($claim[$campo]) === $trimmedValue) {
                 return true;
             }
-            if (\in_array($trimmedValue, self::nonEmptyListItems($claim[$plural] ?? null), true)) {
+            if ($allowsPlural && \in_array($trimmedValue, self::nonEmptyListItems($claim[$plural] ?? null), true)) {
                 return true;
             }
         }

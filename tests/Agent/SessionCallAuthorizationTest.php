@@ -17,10 +17,14 @@ namespace Milpa\AppRuntime\Tests\Agent;
 use Milpa\Agent\SessionPolicy;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\AffirmativeAnswer;
+use Milpa\AppRuntime\Agent\DeliveryExpectation;
+use Milpa\AppRuntime\Agent\ObservedExecutor;
 use Milpa\AppRuntime\Agent\SessionCallAuthorization;
 use Milpa\AppRuntime\Agent\SessionGateQuestions;
+use Milpa\AppRuntime\Agent\SessionToolGate;
 use Milpa\AppRuntime\Agent\SessionToolIntent;
 use Milpa\AppRuntime\Agent\SessionWorkspaceEvidence;
+use Milpa\AppRuntime\Operations\HttpExposureOperations;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Externality;
@@ -29,6 +33,7 @@ use Milpa\Command\Effect\ProfileComposition;
 use Milpa\Command\Effect\Reversibility;
 use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
+use Milpa\Container\DIContainer;
 use Milpa\EventStore\InMemoryEventStore;
 use PHPUnit\Framework\TestCase;
 
@@ -120,6 +125,7 @@ final class SessionCallAuthorizationTest extends TestCase
             'notes:archive',
             'Archive one or more notes.',
             static fn (): array => [],
+            inputSchema: self::pluralOperationSchema(),
             mutating: true,
             namedTarget: 'operation',
             effects: new EffectProfile(
@@ -170,6 +176,7 @@ final class SessionCallAuthorizationTest extends TestCase
             'http:expose',
             'Expose operations over HTTP.',
             static fn (): array => [],
+            inputSchema: self::pluralOperationSchema(),
             mutating: true,
             namedTarget: 'operation',
             createsNamedTarget: true,
@@ -207,6 +214,13 @@ final class SessionCallAuthorizationTest extends TestCase
         self::assertNull($afterBatch->unconfirmedTarget($privilegedBatchOp, $args));
         self::assertSame('demo:three', $afterBatch->unconfirmedTarget($privilegedBatchOp, ['operations' => ['demo:one', 'demo:two', 'demo:three']]));
         self::assertFalse($afterBatch->admits($privilegedBatchOp, $args, $privilegedBatchOp->effectCeiling()));
+
+        // Real HttpExposureOperations (`http:expose` / `http:unexpose`) schemas satisfy acceptsPluralTarget fail-closed.
+        foreach ((new HttpExposureOperations(new DIContainer(), sys_get_temp_dir()))->operations() as $realOp) {
+            if (\in_array($realOp->name, ['http:expose', 'http:unexpose'], true)) {
+                self::assertSame('demo:one, demo:two', $intent->unconfirmedTarget($realOp, $args));
+            }
+        }
     }
 
     public function testSessionToolGatePausesOnceForBatchTargetsAndReplaysCleanlyAfterYes(): void
@@ -215,6 +229,7 @@ final class SessionCallAuthorizationTest extends TestCase
             'notes:archive',
             'Archive one or more notes.',
             static fn (): array => [],
+            inputSchema: self::pluralOperationSchema(),
             mutating: true,
             namedTarget: 'operation',
             effects: new EffectProfile(
@@ -228,7 +243,7 @@ final class SessionCallAuthorizationTest extends TestCase
 
         $session = $this->store->load('s');
         self::assertNotNull($session);
-        $gate = new \Milpa\AppRuntime\Agent\SessionToolGate($this->store, $session, [$batchOp], petition: 'Archive the reports.');
+        $gate = new SessionToolGate($this->store, $session, [$batchOp], petition: 'Archive the reports.');
 
         $args = ['operations' => ['a:one', 'b:two']];
         $paused = $gate->refuse('notes_archive', $args);
@@ -243,7 +258,7 @@ final class SessionCallAuthorizationTest extends TestCase
         $this->store->answer('s', $pending->id, AffirmativeAnswer::YES);
         $reloaded = $this->store->load('s');
         self::assertNotNull($reloaded);
-        $replayedGate = new \Milpa\AppRuntime\Agent\SessionToolGate($this->store, $reloaded, [$batchOp], petition: 'Archive the reports.');
+        $replayedGate = new SessionToolGate($this->store, $reloaded, [$batchOp], petition: 'Archive the reports.');
         self::assertNull($replayedGate->refuse('notes_archive', $args));
 
         // Adding a third unconfirmed item MUST pause again for 'c:three'.
@@ -252,6 +267,97 @@ final class SessionCallAuthorizationTest extends TestCase
         $pendingExpanded = $this->store->load('s')?->question;
         self::assertSame('target_not_named', $pendingExpanded?->reason);
         self::assertStringContainsString('c:three', (string) $pendingExpanded?->question);
+    }
+
+    public function testPluralFallbackNeverFiresForSingleTargetSchemasNullSchemasOrScreenDraftDeliveryTargets(): void
+    {
+        [$intent] = $this->judges();
+
+        // 1. Single-target operation with required `plugin` and an unrelated optional `plugins` array property.
+        $singlePluginOp = new Operation(
+            'plugin:check',
+            'Check one plugin with optional sibling plugins metadata.',
+            static fn (): array => [],
+            inputSchema: [
+                'type' => 'object',
+                'required' => ['plugin'],
+                'properties' => [
+                    'plugin' => ['type' => 'string'],
+                    'plugins' => ['type' => 'array', 'items' => ['type' => 'string']],
+                ],
+            ],
+            mutating: true,
+            namedTarget: 'plugin',
+        );
+        self::assertNull($intent->unconfirmedTarget($singlePluginOp, ['plugins' => ['Unrelated']]));
+        self::assertNull($intent->unconfirmedTarget($singlePluginOp, ['plugin' => 'Ledger', 'plugins' => ['Unrelated']]));
+
+        // 2. Operation without inputSchema fails closed to single-target only (never inspects plural key).
+        self::assertNull($intent->unconfirmedTarget($this->operation, ['names' => ['Unrelated']]));
+        self::assertNull($intent->unconfirmedTarget($this->operation, ['name' => 'Ledger', 'names' => ['Unrelated']]));
+
+        // 3. `screen:draft` with active delivery target (`focus`): neither missing `name` with `names`
+        //    nor matching `name` with extra `names` crashes or triggers a bogus delivery_target_mismatch.
+        $events = new InMemoryEventStore();
+        $store = new SessionStore($events);
+        $store->start('s-draft', 'Build the screen.');
+        $expected = DeliveryExpectationTest::target();
+        $expected['screen']['name'] = 'home';
+        DeliveryExpectation::record($events, 's-draft', $expected, ObservedExecutor::unknown());
+
+        $screenDraft = new Operation(
+            'screen:draft',
+            'Draft a screen.',
+            static fn (): array => [],
+            inputSchema: [
+                'type' => 'object',
+                'required' => ['name'],
+                'properties' => [
+                    'name' => ['type' => 'string'],
+                    'names' => ['type' => 'array', 'items' => ['type' => 'string']],
+                ],
+            ],
+            mutating: true,
+            namedTarget: 'name',
+            effects: new EffectProfile(
+                Mutation::Ephemeral,
+                Externality::None,
+                Reversibility::Guaranteed,
+                Authority::WriteAsUser,
+                subject: Subject::Data,
+                rollbackContract: 'screen:draft',
+            ),
+        );
+
+        $session = $store->load('s-draft');
+        self::assertNotNull($session);
+        $draftIntent = new SessionToolIntent($session, 'Build it.', new SessionWorkspaceEvidence($store, $session, null));
+        self::assertNull($draftIntent->unconfirmedTarget($screenDraft, ['names' => ['other']], 'home'));
+        self::assertNull($draftIntent->unconfirmedTarget($screenDraft, ['name' => 'home', 'names' => ['other']], 'home'));
+
+        $gate = new SessionToolGate($store, $session, [$screenDraft], petition: 'Build it.');
+        // Missing `name` + stray `names` must NOT crash with Undefined array key "name" or throw delivery_target_mismatch.
+        $gate->refuse('screen_draft', ['names' => ['other']]);
+        // Exact `name` + stray `names` must NOT throw bogus delivery_target_mismatch {"expected":"home","received":"home"}.
+        $gate->refuse('screen_draft', ['name' => 'home', 'names' => ['other']]);
+
+        // Mismatched `name` MUST still throw delivery_target_mismatch with exact expected/received.
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('delivery_target_mismatch');
+        $gate->refuse('screen_draft', ['name' => 'wrong', 'names' => ['other']]);
+    }
+
+    /** @return array<string, mixed> */
+    private static function pluralOperationSchema(): array
+    {
+        return [
+            'type' => 'object',
+            'additionalProperties' => false,
+            'properties' => [
+                'operation' => ['type' => 'string', 'minLength' => 1],
+                'operations' => ['type' => 'array', 'minItems' => 1, 'items' => ['type' => 'string', 'minLength' => 1]],
+            ],
+        ];
     }
 
     /** @return array{SessionToolIntent, SessionCallAuthorization, SessionGateQuestions} */

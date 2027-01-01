@@ -629,9 +629,9 @@ final class HouseRouteObserver
     {
         if (
             !\is_array($raw)
-            || !\is_int($raw['focusable_elements'] ?? null)
-            || !\is_int($raw['inline_styles'] ?? null)
-            || !\is_int($raw['inline_scripts'] ?? null)
+            || !\is_int($raw['focusable_elements'] ?? null) || $raw['focusable_elements'] < 0
+            || !\is_int($raw['inline_styles'] ?? null) || $raw['inline_styles'] < 0
+            || !\is_int($raw['inline_scripts'] ?? null) || $raw['inline_scripts'] < 0
         ) {
             return null;
         }

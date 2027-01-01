@@ -68,17 +68,19 @@ final class HtmlDocumentMetrics
                 return null;
             }
 
-            /** @var array<int, \DOMElement> $focusable */
-            $focusable = [];
+            $focusable = 0;
             $inlineStyles = 0;
             $inlineScripts = 0;
 
             foreach ($dom->getElementsByTagName('*') as $element) {
+                if (self::isInsideTemplate($element)) {
+                    continue;
+                }
+
                 $tag = strtolower($element->tagName);
 
                 if (self::isKeyboardFocusable($element, $tag)) {
-                    // Retain the wrapper reference so PHP does not recycle its spl_object_id mid-traversal.
-                    $focusable[spl_object_id($element)] = $element;
+                    ++$focusable;
                 }
 
                 if ($tag === 'style') {
@@ -101,7 +103,7 @@ final class HtmlDocumentMetrics
             }
 
             return [
-                'focusable_elements' => \count($focusable),
+                'focusable_elements' => $focusable,
                 'inline_styles' => $inlineStyles,
                 'inline_scripts' => $inlineScripts,
             ];
@@ -113,7 +115,7 @@ final class HtmlDocumentMetrics
 
     private static function isKeyboardFocusable(\DOMElement $element, string $tag): bool
     {
-        if (self::isHiddenOrInert($element)) {
+        if ($tag === 'template' || self::isHiddenOrInert($element)) {
             return false;
         }
 
@@ -126,7 +128,7 @@ final class HtmlDocumentMetrics
             return false;
         }
 
-        if (\in_array($tag, self::DISABLEABLE_CONTROLS, true) && $element->hasAttribute('disabled')) {
+        if (\in_array($tag, self::DISABLEABLE_CONTROLS, true) && ($element->hasAttribute('disabled') || self::isInDisabledFieldset($element))) {
             return false;
         }
 
@@ -140,6 +142,52 @@ final class HtmlDocumentMetrics
             'summary' => $element->parentNode instanceof \DOMElement && strtolower($element->parentNode->tagName) === 'details',
             default => false,
         };
+    }
+
+    private static function isInsideTemplate(\DOMElement $element): bool
+    {
+        $node = $element->parentNode;
+        while ($node instanceof \DOMElement) {
+            if (strtolower($node->tagName) === 'template') {
+                return true;
+            }
+            $node = $node->parentNode;
+        }
+
+        return false;
+    }
+
+    /**
+     * HTML Living Standard: a form control is disabled by an ancestor `<fieldset disabled>` unless
+     * it is a descendant of that fieldset's first direct `<legend>` child element.
+     */
+    private static function isInDisabledFieldset(\DOMElement $element): bool
+    {
+        $childOnPath = $element;
+        $parent = $element->parentNode;
+        while ($parent instanceof \DOMElement) {
+            if (strtolower($parent->tagName) === 'fieldset' && $parent->hasAttribute('disabled')) {
+                $firstLegend = self::firstLegendChild($parent);
+                if ($firstLegend === null || !$firstLegend->isSameNode($childOnPath)) {
+                    return true;
+                }
+            }
+            $childOnPath = $parent;
+            $parent = $parent->parentNode;
+        }
+
+        return false;
+    }
+
+    private static function firstLegendChild(\DOMElement $fieldset): ?\DOMElement
+    {
+        foreach ($fieldset->childNodes as $child) {
+            if ($child instanceof \DOMElement && strtolower($child->tagName) === 'legend') {
+                return $child;
+            }
+        }
+
+        return null;
     }
 
     private static function isHiddenOrInert(\DOMElement $element): bool

@@ -365,7 +365,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
         // receipt must neither count as progress nor escape the identical-failure guard above.
         if ($duda !== null) {
             $error = 'delivery_target_mismatch: screen:draft.name does not match the caller delivery target. '
-                . json_encode(['expected' => $deliveryTarget, 'received' => $arguments['name']], \JSON_THROW_ON_ERROR)
+                . json_encode(['expected' => $deliveryTarget, 'received' => $arguments['name'] ?? null], \JSON_THROW_ON_ERROR)
                 . '. No draft was created. Correct the name to match the declared target; a different '
                 . 'delivery requires a caller decision, not an invented target.';
             $this->recordRefusal($tool, $arguments, $error);
