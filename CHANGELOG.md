@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.259.4](https://github.com/getmilpa/app-runtime/compare/v0.259.3...v0.259.4) (2027-01-01)
+
+
+### Bug Fixes
+
+* confine sub-agents in trials, surface child failures and effects, renew exploration, and guard explicit-route closure ([#1071](https://github.com/getmilpa/app-runtime/issues/1071)) ([9da32eb](https://github.com/getmilpa/app-runtime/commit/9da32eb5e657595c9d243e29c09097dea2048724))
+
 ## [0.259.3](https://github.com/getmilpa/app-runtime/compare/v0.259.2...v0.259.3) (2027-01-01)
 
 
