@@ -518,7 +518,8 @@ final class HouseStandingJudge
         return IdentityKey::normalize(substr($principal, 4));
     }
 
-    private function now(): \DateTimeImmutable
+    /** The moment this judge decides at — and the one whoever shows where a grant stands has to ask for. */
+    public function now(): \DateTimeImmutable
     {
         return $this->clock === null ? new \DateTimeImmutable() : ($this->clock)();
     }
