@@ -205,18 +205,37 @@ final class StaleHouseTestRun
         }
 
         $output = \is_array($result['output'] ?? null) ? $result['output'] : $result;
+        if (!self::isGreenUnscopedOutput($output)) {
+            return null;
+        }
+
+        return self::classifyFullTest($event->seq, $arguments, $result, $pendingRun);
+    }
+
+    /** @param array<mixed> $output */
+    private static function isGreenUnscopedOutput(array $output): bool
+    {
         if (($output['ok'] ?? null) !== true
             || ($output['ran'] ?? null) !== true
             || !\is_int($output['tests'] ?? null)
             || $output['tests'] < 1
             || ($output['errors'] ?? null) !== 0
             || ($output['failures'] ?? null) !== 0) {
-            return null;
-        }
-        if (\array_key_exists('command', $output) && self::commandIsScoped($output['command'])) {
-            return null;
+            return false;
         }
 
+        return !\array_key_exists('command', $output) || !self::commandIsScoped($output['command']);
+    }
+
+    /**
+     * @param array<mixed>                                                            $arguments
+     * @param array<mixed>                                                            $result
+     * @param array{workspace: string, operation: string, report: ?array<mixed>}|null $pendingRun
+     *
+     * @return FullTest
+     */
+    private static function classifyFullTest(int $seq, array $arguments, array $result, ?array $pendingRun): array
+    {
         $resultWorkspace = \is_string($result['workspace'] ?? null) && $result['workspace'] !== '' ? $result['workspace'] : null;
         $ranInTrialFlag = ($result['ran_in_trial'] ?? false) === true;
         $matchedPending = $pendingRun !== null
@@ -238,7 +257,7 @@ final class StaleHouseTestRun
             && $argWorkspace !== 'new';
 
         return [
-            'seq' => $event->seq,
+            'seq' => $seq,
             'inTrial' => $inTrial,
             'workspace' => $workspace,
             'emptyDiff' => $inTrial && $report === [] && $noReportedChanges,
