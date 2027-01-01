@@ -59,7 +59,7 @@ final class HouseWork
 
     /** Where state never lives: code, configuration, dependencies, the record of decisions, authority, the house's own records. */
     private const NEVER_UNDER = [
-        'src', 'config', 'vendor', '.milpa', 'storage/identity', 'storage/proposals', 'var/trials', 'var/work', 'var/passkey',
+        'src', 'config', 'vendor', '.milpa', 'storage/identity', 'storage/proposals', 'var/trials', 'var/work', 'var/passkey', 'var/agent', 'var/agent-runs', 'var/exercises', 'var/boot-candidates',
         'public', 'bin', 'tests', 'resources', 'node_modules',
     ];
 

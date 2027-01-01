@@ -14,7 +14,15 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Agent;
 
+use Milpa\AppRuntime\Agent\HouseWork;
 use Milpa\AppRuntime\Agent\TrialRunner;
+use Milpa\Command\Effect\Authority;
+use Milpa\Command\Effect\EffectProfile;
+use Milpa\Command\Effect\Externality;
+use Milpa\Command\Effect\Mutation;
+use Milpa\Command\Effect\Reversibility;
+use Milpa\Command\Effect\Subject;
+use Milpa\Command\Operation;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -178,6 +186,35 @@ final class WorkRunsConfinedToItsStateTest extends TestCase
         $this->expectExceptionMessage('scratch');
 
         $this->runner->work($this->root, \dirname(__DIR__) . '/Fixtures/work-runner.php', 'herramientas.agregar', [], ['var/herramientas.json'], $this->root . '/var/scratch-link');
+    }
+
+    public function testDiscoveredCustomVarJsonStoreIsWritableUnderRealConfinement(): void
+    {
+        require_once \dirname(__DIR__) . '/Fixtures/work-plugins.php';
+        mkdir($this->root . '/src/Plugins/Prestamos/Entities', 0o755, true);
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Entities/Herramienta.php', '<?php // entity');
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', "<?php\n\$p = (new \\Milpa\\Runtime\\Support\\RootResolver())->resolve() . '/var/training_sessions.json';\n");
+        file_put_contents($this->root . '/var/training_sessions.json', '[]');
+
+        $work = new HouseWork($this->root, [new \App\Plugins\Prestamos\PlainPlugin()], null, $this->runner);
+        $op = new Operation(
+            name: 'herramientas.agregar',
+            description: 'Add',
+            handler: static fn (): array => ['ok' => true],
+            mutating: true,
+            effects: new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::ManualRecovery, Authority::WriteAsUser, subject: Subject::Data),
+        );
+        $plan = $work->planFor($op);
+        self::assertNotNull($plan);
+        self::assertSame(['var/herramientas.json', 'var/training_sessions.json'], $plan->state);
+
+        $ok = $this->work(['fixture' => 'write', 'path' => 'var/training_sessions.json'], $plan->state);
+        self::assertSame(0, $ok->exit, $ok->stderr . $ok->stdout);
+        self::assertTrue($ok->output['wrote'] ?? false);
+
+        $denied = $this->work(['fixture' => 'write', 'path' => 'var/socios.json'], $plan->state);
+        self::assertSame(1, $denied->exit);
+        self::assertFalse($denied->output['wrote'] ?? null);
     }
 
     public function testNoStateNoRun(): void

@@ -253,6 +253,7 @@ final class WorkInTheDomainSaysWhereItsStateLivesTest extends TestCase
             'config/plugins.php', 'config/app.php', 'config', 'src/Plugins/Prestamos/Prestamos.php', 'src', 'vendor/autoload.php', 'vendor/milpa/datos.json', 'public/datos.json',
             '.milpa/decisions/x.md', 'storage/identity/enrollments.json', 'storage/identity/applied-trials.json', 'storage/identity',
             'var/agent-sessions.jsonl', 'var/trials/w1/copy/x.json', 'var/trials', 'var/work/a/pre/x', 'var/passkey/credentials.json',
+            'var/agent/state.json', 'var/agent-runs/run.json', 'var/exercises/e1/x.json', 'var/boot-candidates/b1/x.json',
             'var', 'storage', 'public/index.php', 'bin/coa', 'tests/x.json', 'composer.json', 'composer.lock', '.env', '.env.local', 'milpa.lock',
             'storage/plugins.json', 'resources/x.json', '.git/config', '.GIT/x.json', 'packages/x/.git', 'storage/datos/.git/commondir', 'node_modules/x/data.json', 'var/datos\\x.json',
             'var/hook.php', 'var/data/Clase.PHP', '.', '', '/etc/passwd', '../outside.json', 'var/../config/app.php', 'var//x.json', "var/x\0.json",
@@ -345,6 +346,116 @@ final class WorkInTheDomainSaysWhereItsStateLivesTest extends TestCase
 
         file_put_contents($this->root . '/var/herramientas.json', '[]');
         self::assertNull($this->work()->planFor(self::operation('herramientas.agregar'))?->asks);
+    }
+
+    public function testDiscoversCustomVarJsonStoresFromPluginClassWithoutExecutingIt(): void
+    {
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', <<<'PHP'
+<?php
+declare(strict_types=1);
+namespace App\Plugins\Prestamos;
+throw new \RuntimeException('plugin class must never be executed during store discovery');
+// 'var/from_comment.json'
+/** "var/from_docblock.json" */
+final class Prestamos
+{
+    public function boot(): void
+    {
+        $root = (new \Milpa\Runtime\Support\RootResolver())->resolve();
+        $a = ['path' => (new \Milpa\Runtime\Support\RootResolver())->resolve() . '/var/training_sessions.json'];
+        $b = ['path' => 'var/custom_items.json'];
+        $c = ['path' => "var/nested/workout_logs.json"];
+        $d = ['path' => "{$root}/var/interp_store.json"];
+        $dupDefault = ['path' => $root . '/var/herramientas.json'];
+        $dupCustom = ['path' => 'var/training_sessions.json'];
+    }
+}
+PHP);
+
+        $plan = $this->work()->planFor(self::operation('herramientas.agregar'));
+
+        self::assertNotNull($plan);
+        self::assertNull($plan->refused);
+        self::assertSame([
+            'var/custom_items.json',
+            'var/herramientas.json',
+            'var/interp_store.json',
+            'var/nested/workout_logs.json',
+            'var/training_sessions.json',
+        ], $plan->state);
+        self::assertSame('entities', $plan->source);
+        self::assertTrue($plan->confined);
+    }
+
+    public function testCustomStoreDiscoveryRejectsUnsafePathsSymlinksTraversalsAndAbsolutePathsFailClosed(): void
+    {
+        file_put_contents($this->root . '/config/app.json', '{}');
+        symlink($this->root . '/config/app.json', $this->root . '/var/symlink_store.json');
+        symlink($this->root . '/config', $this->root . '/var/linkdir');
+
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', <<<'PHP'
+<?php
+declare(strict_types=1);
+namespace App\Plugins\Prestamos;
+final class Prestamos
+{
+    public function boot(): void
+    {
+        $root = '/house';
+        $paths = [
+            'var/training_sessions.json',
+            'var/symlink_store.json',
+            'var/linkdir/escaped.json',
+            '../outside.json',
+            'var/../config/app.json',
+            'var/sub/../../config/app.json',
+            'config/app.json',
+            'src/Plugins/Prestamos/data.json',
+            '.env',
+            'var/.env.json',
+            'var/.git/config.json',
+            'var/agent/state.json',
+            'var/agent-runs/lease.json',
+            'var/trials/w1/copy.json',
+            'var/work/pre.json',
+            'var/passkey/credentials.json',
+            'var/exercises/e1/data.json',
+            'var/boot-candidates/b1/data.json',
+            'var/agent-sessions.jsonl',
+            '/var/absolute_only.json',
+            '/etc/passwd.json',
+            '/tmp' . '/var/concat_from_literal.json',
+            "var/null_escape\0.json",
+            "var/hex_null\x00.json",
+            'var\\backslash.json',
+            'var/sub\\backslash.json',
+            $root . '/var/agent/concat_agent.json',
+            $root . '/var/../config/concat_trav.json',
+        ];
+    }
+}
+PHP);
+
+        $plan = $this->work()->planFor(self::operation('herramientas.agregar'));
+
+        self::assertNotNull($plan);
+        self::assertNull($plan->refused);
+        self::assertSame(
+            ['var/herramientas.json', 'var/training_sessions.json'],
+            $plan->state,
+            'only the default entity store and validated custom var/*.json store survive fail-closed filtering',
+        );
+    }
+
+    public function testCustomStoreDiscoveryIgnoresSymlinkedPluginFile(): void
+    {
+        $outside = $this->root . '/outside-plugin.php';
+        file_put_contents($outside, "<?php\n\$p = 'var/from_symlink_plugin.json';\n");
+        symlink($outside, $this->root . '/src/Plugins/Prestamos/Prestamos.php');
+
+        $plan = $this->work()->planFor(self::operation('herramientas.agregar'));
+
+        self::assertSame(['var/herramientas.json'], $plan?->state);
     }
 
     /** The house's work layer over a fixture plugin that provides the two domain operations. */
