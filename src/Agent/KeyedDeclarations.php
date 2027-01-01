@@ -83,19 +83,18 @@ final class KeyedDeclarations
             return null;
         }
 
-        $touched = [];
-        foreach (array_unique([...array_keys($base), ...array_keys($proposed)]) as $key) {
-            if (self::canonical($base[$key] ?? null) !== self::canonical($proposed[$key] ?? null)) {
-                $touched[] = (string) $key;
-            }
-        }
-        $conflicts = array_values(array_filter(
-            $touched,
-            static fn (string $key): bool => self::canonical($house[$key] ?? null) !== self::canonical($base[$key] ?? null),
-        ));
-
+        $touched = $conflicts = [];
         $merged = $house;
-        foreach ($touched as $key) {
+        foreach (array_unique([...array_keys($base), ...array_keys($proposed)]) as $key) {
+            $key = (string) $key;
+            $baseValue = self::canonical($base[$key] ?? null);
+            if ($baseValue === self::canonical($proposed[$key] ?? null)) {
+                continue;
+            }
+            $touched[] = $key;
+            if (self::canonical($house[$key] ?? null) !== $baseValue) {
+                $conflicts[] = $key;
+            }
             if (\array_key_exists($key, $proposed)) {
                 $merged[$key] = $proposed[$key];
             } else {

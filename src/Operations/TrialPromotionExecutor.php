@@ -59,7 +59,7 @@ final readonly class TrialPromotionExecutor
      */
     public function execute(array $input, ?InvocationContext $context = null, ?ToolContext $authority = null): array
     {
-        $id = self::workspaceId($input);
+        $id = is_string($input['workspace'] ?? null) ? $input['workspace'] : '';
         $ws = TrialWorkspace::open($this->root, $id);
         if ($ws === null) {
             return $this->closedTrial($id);
@@ -68,14 +68,13 @@ final readonly class TrialPromotionExecutor
         try {
             $diff = $ws->diff();
             $approved = $authority?->extra[TrialOperations::APPROVED_PROMOTION] ?? null;
-            $refusal = $this->refusal($ws, $diff, $input, $authority, $approved);
-            if ($refusal !== null) {
+            if (($refusal = $this->refusal($ws, $diff, $input, $authority, $approved)) !== null) {
                 return $refusal;
             }
-            $watch = TrialPromotionStagingGuard::inspect($ws, $diff, fn () => TrialPromotionSession::select(
+            $watch = TrialPromotionStagingGuard::inspect($ws, $diff, fn (): ?TrialPromotionSession => TrialPromotionSession::select(
                 $authority,
                 $input,
-                fn () => $this->sessions ?? SessionStores::forPromotion($this->container, $this->root),
+                $this->sessionStore(...),
             ));
             // Stale detection hashes moved destinations. Reject a linked
             // target or parent before that first read of the house.
@@ -96,8 +95,7 @@ final readonly class TrialPromotionExecutor
         }
 
         $routes = ['regressed' => [], 'unjudged' => []];
-        $failure = $this->applyToHost($plan, $routes, $watch);
-        if ($failure !== null) {
+        if (($failure = $this->applyToHost($plan, $routes, $watch)) !== null) {
             return $failure;
         }
 
@@ -105,9 +103,7 @@ final readonly class TrialPromotionExecutor
         // present) the gate records `trial_promoted` in its own session; on direct doors (CLI, MCP, HTTP)
         // the handler records it in the signed `session` argument using the same digest format and reports
         // explicitly when no record was written (F14).
-        $directRecord = $approved instanceof \Closure
-            ? []
-            : $this->recordPromotion($plan, $input, $authority);
+        $directRecord = $approved instanceof \Closure ? [] : $this->recordPromotion($plan, $input, $authority);
 
         // DISCARD-ON-PROMOTE (decisions/0071): the consequence has crossed the door (0068); the copy
         // is spent. Collapse it — free the ~656 KB, keep the tiny pre-image for manual undo (0069).
@@ -151,12 +147,6 @@ final readonly class TrialPromotionExecutor
         }
 
         return $others;
-    }
-
-    /** @param array<string, mixed> $input */
-    private static function workspaceId(array $input): string
-    {
-        return is_string($input['workspace'] ?? null) ? $input['workspace'] : '';
     }
 
     /**
@@ -364,7 +354,7 @@ final readonly class TrialPromotionExecutor
             return ['recorded' => false, 'record_reason' => 'no session named'];
         }
 
-        $store =  $this->sessions ?? SessionStores::forPromotion($this->container, $this->root);
+        $store = $this->sessionStore();
         if ($store === null) {
             return ['recorded' => false, 'record_reason' => 'no session store available'];
         }
@@ -373,14 +363,16 @@ final readonly class TrialPromotionExecutor
             'workspace' => $plan->workspace->id,
             'paths' => $plan->paths,
             'diff_digest' => WhatAPromotionLands::digestOf($plan->diff),
-            'by' => $authority !== null && $authority->channel !== '' ? $authority->channel : self::surface($input['by'] ?? null),
+            'by' => $authority !== null && $authority->channel !== ''
+                ? $authority->channel
+                : (is_string($input['by'] ?? null) && $input['by'] !== '' ? $input['by'] : 'cli'),
         ]);
 
         return ['recorded' => true];
     }
 
-    private static function surface(mixed $by): string
+    private function sessionStore(): ?SessionStore
     {
-        return is_string($by) && $by !== '' ? $by : 'cli';
+        return $this->sessions ?? SessionStores::forPromotion($this->container, $this->root);
     }
 }

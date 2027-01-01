@@ -40,38 +40,26 @@ final readonly class ExplorationReceipt
      */
     public static function of(array $events): self
     {
-        $last = 0;
-        foreach ($events as $event) {
-            $last = max($last, $event->seq);
-        }
+        $last = $events === [] ? 0 : max(0, ...array_map(static fn (Event $event): int => $event->seq, $events));
         $lastProgress = self::lastProgressSeq($events, $last);
 
-        $calls = 0;
-        $modelSeq = 0;
-        $stall = 0;
-        $seen = [];
-        $identities = [];
+        $calls = $modelSeq = $stall = 0;
+        $seen = $identities = [];
         foreach ($events as $event) {
             if ($event->type === 'session.progress_stalled') {
                 $stall = $event->seq;
-            }
-            if ($event->type === 'session.model_called') {
-                if ($event->seq > $lastProgress) {
-                    ++$calls;
-                }
+            } elseif ($event->type === 'session.model_called') {
+                $calls += $event->seq > $lastProgress ? 1 : 0;
                 $modelSeq = $event->seq;
                 $identities = [];
-            }
-            if ($event->type !== 'session.tool_called') {
-                continue;
-            }
-            $identity = self::identity($event->payload);
-            if ($identity === null || isset($seen[$identity])) {
-                continue;
-            }
-            $seen[$identity] = true;
-            if ($modelSeq > 0) {
-                $identities[] = $identity;
+            } elseif ($event->type === 'session.tool_called') {
+                $identity = self::identity($event->payload);
+                if ($identity !== null && !isset($seen[$identity])) {
+                    $seen[$identity] = true;
+                    if ($modelSeq > 0) {
+                        $identities[] = $identity;
+                    }
+                }
             }
         }
 
@@ -135,8 +123,8 @@ final readonly class ExplorationReceipt
     /** @param array<string, mixed> $payload A recorded native tool result. */
     private static function identity(array $payload): ?string
     {
-        if (($payload['ok'] ?? null) !== true || ($payload['mutating'] ?? null) !== false
-            || ($payload['awaitingConfirmation'] ?? false) !== false) {
+        $result = self::decodedReadResult($payload);
+        if ($result === null) {
             return null;
         }
         $field = match ($payload['tool'] ?? null) {
@@ -144,11 +132,7 @@ final readonly class ExplorationReceipt
             'skill_load' => 'body',
             default => null,
         };
-        if ($field === null || !\is_string($payload['result'] ?? null)) {
-            return null;
-        }
-        $result = json_decode($payload['result'], true);
-        if (!\is_array($result) || ($result['ok'] ?? null) !== true
+        if ($field === null || ($result['ok'] ?? null) !== true
             || !\is_string($result[$field] ?? null) || trim($result[$field]) === '') {
             return null;
         }
@@ -156,5 +140,21 @@ final readonly class ExplorationReceipt
         // A page is an observation, not a claim that the whole source reached the model.
         // Different overlapping pages may contain novelty; the hard call ceiling still applies.
         return hash('sha256', $result[$field]);
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     *
+     * @return array<mixed>|null
+     */
+    private static function decodedReadResult(array $payload): ?array
+    {
+        if (($payload['ok'] ?? null) !== true || ($payload['mutating'] ?? null) !== false
+            || ($payload['awaitingConfirmation'] ?? false) !== false || !\is_string($payload['result'] ?? null)) {
+            return null;
+        }
+        $result = json_decode($payload['result'], true);
+
+        return \is_array($result) ? $result : null;
     }
 }
