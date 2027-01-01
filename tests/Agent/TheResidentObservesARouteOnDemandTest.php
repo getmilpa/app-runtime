@@ -651,7 +651,7 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         self::assertSame(['dup'], $bad['observed'][0]['html']['duplicate_id_samples'] ?? null);
         self::assertSame(1, $bad['observed'][0]['html']['duplicate_landmarks'] ?? null);
         self::assertSame(['navigation:(unlabelled)'], $bad['observed'][0]['html']['duplicate_landmark_samples'] ?? null);
-        self::assertStringContainsString("blocked by this response's Content-Security-Policy", (string) ($bad['note'] ?? ''));
+        self::assertStringContainsString('1 inline style blocked by Content-Security-Policy', (string) ($bad['note'] ?? ''));
         self::assertStringContainsString('1 duplicate HTML id (`dup`)', (string) ($bad['note'] ?? ''));
         self::assertStringContainsString('1 duplicate ARIA landmark (navigation:(unlabelled))', (string) ($bad['note'] ?? ''));
 
@@ -673,13 +673,15 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         $store->recordToolCall('s', 'route_observe', ['path' => '/blog'], (string) json_encode($reportOnly));
         self::assertTrue($this->closure($store)['verified'], implode('; ', $this->closure($store)['reasons']));
 
-        // 3. Strict CSP with matching nonce on <style> and unique IDs/landmarks passes closure cleanly.
+        // 3. Strict CSP with matching nonce on <style> and unique IDs/landmarks passes closure cleanly with zero noisy warning.
         $this->controller(
             '<!DOCTYPE html><html><head><style nonce="ok123">body{}</style></head><body><nav aria-label="Primary"><a id="a1" href="/a">A</a></nav><nav aria-label="Footer"><a id="a2" href="/b">B</a></nav></body></html>',
             headers: ['Content-Security-Policy' => "default-src 'self'; style-src 'self' 'nonce-ok123'"],
         );
         $fixed = $this->observe(['path' => '/blog']);
         self::assertFalse($fixed['observed'][0]['html']['csp_blocks_inline_styles'] ?? true);
+        self::assertTrue($fixed['observed'][0]['html']['csp_present'] ?? false);
+        self::assertStringNotContainsString('HTML check', (string) ($fixed['note'] ?? ''), 'nonced inline style permitted by active CSP emits no noisy warning');
         self::assertSame(0, $fixed['observed'][0]['html']['duplicate_ids'] ?? null);
         self::assertSame(0, $fixed['observed'][0]['html']['duplicate_landmarks'] ?? null);
         $store->recordToolCall('s', 'route_observe', ['path' => '/blog'], (string) json_encode($fixed));
@@ -694,6 +696,16 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         self::assertTrue($intersected['observed'][0]['html']['csp_blocks_inline_styles'] ?? false);
         $store->recordToolCall('s', 'route_observe', ['path' => '/blog'], (string) json_encode($intersected));
         self::assertFalse($this->closure($store)['verified']);
+
+        // 5. Blocked inline style attribute under strict nonce CSP reports accurate attribute remediation (no false nonce hint).
+        $this->controller(
+            '<!DOCTYPE html><html><head><style nonce="ok123">body{}</style></head><body><a href="/" style="color:red">Home</a></body></html>',
+            headers: ['Content-Security-Policy' => "style-src 'self' 'nonce-ok123'"],
+        );
+        $attrBlocked = $this->observe(['path' => '/blog']);
+        self::assertTrue($attrBlocked['observed'][0]['html']['csp_blocks_inline_styles'] ?? false);
+        self::assertStringContainsString('1 inline style attribute blocked by Content-Security-Policy', (string) ($attrBlocked['note'] ?? ''));
+        self::assertStringContainsString('CSP nonces do not apply to style attributes', (string) ($attrBlocked['note'] ?? ''));
     }
 
     private function trial(string $id): void

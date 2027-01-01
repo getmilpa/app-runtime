@@ -207,16 +207,17 @@ final class HouseWork
         if (SecretFiles::isInsideRepository($path)) {
             return 'nothing under .git/ is state';
         }
+        $low = strtolower($path);
         foreach (self::NEVER_UNDER as $place) {
-            if ($path === $place || str_starts_with($path, $place . '/')) {
+            if ($low === $place || str_starts_with($low, $place . '/')) {
                 return "nothing under {$place}/ is state";
             }
         }
-        if (\in_array($path, self::NEVER, true) || str_starts_with(basename($path), '.env') || strtolower(pathinfo($path, \PATHINFO_EXTENSION)) === 'php') {
+        if (\in_array($low, self::NEVER, true) || str_starts_with(basename($low), '.env') || pathinfo($low, \PATHINFO_EXTENSION) === 'php') {
             return 'it is one of the house\'s own files, or code';
         }
-        if (\in_array($path, self::SHARED, true)) {
-            return "{$path}/ holds the house's own records: a state lives inside it, in a file or a directory of its own";
+        if (\in_array($low, self::SHARED, true)) {
+            return "{$low}/ holds the house's own records: a state lives inside it, in a file or a directory of its own";
         }
         $walked = rtrim($root, '/');
         foreach ($segments as $segment) {

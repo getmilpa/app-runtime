@@ -29,6 +29,12 @@ final class HtmlCspPolicy
     private const SCRIPT_ELEMENT_CHAIN = ['script-src-elem', 'script-src', 'default-src'];
     private const SCRIPT_ATTR_CHAIN = ['script-src-attr', 'script-src', 'default-src'];
 
+    /** W3C CSP3 base64-value nonce source grammar. */
+    private const NONCE_PATTERN = "/\\A'nonce-([A-Za-z0-9+\\/_-]+={0,2})'\\z/i";
+
+    /** W3C CSP3 hash source grammar. */
+    private const HASH_PATTERN = "/\\A'(sha(?:256|384|512))-([A-Za-z0-9+\\/_-]+={0,2})'\\z/i";
+
     /** @var list<array<string, list<string>>> */
     private array $policies;
 
@@ -78,6 +84,14 @@ final class HtmlCspPolicy
     }
 
     /**
+     * Whether at least one enforcing `Content-Security-Policy` directive policy was parsed.
+     */
+    public function isPresent(): bool
+    {
+        return $this->policies !== [];
+    }
+
+    /**
      * Whether an inline `<style>` element (optionally carrying `$nonce` and `$textContent`) is allowed by every policy.
      */
     public function allowsInlineStyleElement(?string $nonce = null, ?string $textContent = null): bool
@@ -86,11 +100,11 @@ final class HtmlCspPolicy
     }
 
     /**
-     * Whether an inline `style="..."` attribute is allowed by every policy.
+     * Whether an inline `style="..."` attribute (optionally hashed under `'unsafe-hashes'`) is allowed by every policy.
      */
-    public function allowsInlineStyleAttribute(): bool
+    public function allowsInlineStyleAttribute(?string $value = null): bool
     {
-        return $this->allPoliciesAllow(self::STYLE_ATTR_CHAIN, isScript: false, isElement: false, nonce: null, textContent: null);
+        return $this->allPoliciesAllow(self::STYLE_ATTR_CHAIN, isScript: false, isElement: false, nonce: null, textContent: $value);
     }
 
     /**
@@ -102,11 +116,11 @@ final class HtmlCspPolicy
     }
 
     /**
-     * Whether an inline `on*` event handler attribute is allowed by every policy.
+     * Whether an inline `on*` event handler attribute (optionally hashed under `'unsafe-hashes'`) is allowed by every policy.
      */
-    public function allowsInlineScriptAttribute(): bool
+    public function allowsInlineScriptAttribute(?string $value = null): bool
     {
-        return $this->allPoliciesAllow(self::SCRIPT_ATTR_CHAIN, isScript: true, isElement: false, nonce: null, textContent: null);
+        return $this->allPoliciesAllow(self::SCRIPT_ATTR_CHAIN, isScript: true, isElement: false, nonce: null, textContent: $value);
     }
 
     /**
@@ -191,9 +205,12 @@ final class HtmlCspPolicy
     private static function directiveAllows(array $sources, bool $isScript, bool $isElement, ?string $nonce, ?string $textContent): bool
     {
         $hasUnsafeInline = false;
+        $hasUnsafeHashes = false;
         $hasNonceOrHash = false;
         $hasStrictDynamic = false;
-        $normalizedNonce = $nonce !== null ? trim($nonce) : '';
+        $matchedHash = false;
+        // W3C CSP3 §6.6.1.1: nonce comparison is exact without stripping surrounding whitespace.
+        $exactNonce = $nonce ?? '';
 
         foreach ($sources as $token) {
             $lower = strtolower($token);
@@ -201,25 +218,32 @@ final class HtmlCspPolicy
                 $hasUnsafeInline = true;
                 continue;
             }
+            if ($lower === "'unsafe-hashes'") {
+                $hasUnsafeHashes = true;
+                continue;
+            }
             if ($isScript && $lower === "'strict-dynamic'") {
                 $hasStrictDynamic = true;
                 continue;
             }
-            if (preg_match("/\\A'nonce-([^']+)'\\z/i", $token, $match) === 1) {
+            if (preg_match(self::NONCE_PATTERN, $token, $match) === 1) {
                 $hasNonceOrHash = true;
-                if ($isElement && $normalizedNonce !== '' && $match[1] === $normalizedNonce) {
+                if ($isElement && $exactNonce !== '' && $match[1] === $exactNonce) {
                     return true;
                 }
                 continue;
             }
-            if (preg_match("/\\A'(sha(?:256|384|512))-([A-Za-z0-9+\\/_-]+={0,2})'\\z/i", $token, $match) === 1) {
+            if (preg_match(self::HASH_PATTERN, $token, $match) === 1) {
                 $hasNonceOrHash = true;
-                if ($isElement && $textContent !== null && self::matchesHash(strtolower($match[1]), $match[2], $textContent)) {
-                    return true;
+                if ($textContent !== null && self::matchesHash(strtolower($match[1]), $match[2], $textContent)) {
+                    $matchedHash = true;
                 }
             }
         }
 
+        if ($matchedHash && ($isElement || $hasUnsafeHashes)) {
+            return true;
+        }
         if (!$hasUnsafeInline || $hasNonceOrHash) {
             return false;
         }

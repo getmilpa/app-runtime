@@ -19,7 +19,7 @@ namespace Milpa\AppRuntime\Agent;
  * duplicate HTML IDs, and duplicate ARIA landmarks.
  *
  * @phpstan-type BaseMetrics array{focusable_elements: int, inline_styles: int, inline_scripts: int, duplicate_ids: int, duplicate_id_samples: list<string>, duplicate_landmarks: int, duplicate_landmark_samples: list<string>}
- * @phpstan-type CspMetrics array{focusable_elements: int, inline_styles: int, inline_scripts: int, duplicate_ids: int, duplicate_id_samples: list<string>, duplicate_landmarks: int, duplicate_landmark_samples: list<string>, csp_blocks_inline_styles: bool, csp_blocks_inline_scripts: bool}
+ * @phpstan-type CspMetrics array{focusable_elements: int, inline_styles: int, inline_scripts: int, duplicate_ids: int, duplicate_id_samples: list<string>, duplicate_landmarks: int, duplicate_landmark_samples: list<string>, csp_blocks_inline_styles: bool, csp_blocks_inline_scripts: bool, csp_present?: true, blocked_inline_style_elements?: int, blocked_inline_style_attrs?: int, blocked_inline_script_elements?: int, blocked_inline_script_attrs?: int}
  *
  * @internal
  */
@@ -67,14 +67,22 @@ final class HtmlDocumentMetrics
         if ($analyzed === null) {
             return null;
         }
-        unset($analyzed['csp_blocks_inline_styles'], $analyzed['csp_blocks_inline_scripts']);
+        unset(
+            $analyzed['csp_blocks_inline_styles'],
+            $analyzed['csp_blocks_inline_scripts'],
+            $analyzed['csp_present'],
+            $analyzed['blocked_inline_style_elements'],
+            $analyzed['blocked_inline_style_attrs'],
+            $analyzed['blocked_inline_script_elements'],
+            $analyzed['blocked_inline_script_attrs'],
+        );
 
         return $analyzed;
     }
 
     /**
-     * Parses `$html` and also evaluates whether `$csp` blocks any inline style or inline script present on the page
-     * (honoring matching CSP nonces and hashes so nonced elements do not false-positive).
+     * Parses `$html` and evaluates whether `$csp` blocks any inline style or inline script present on the page
+     * (honoring matching CSP nonces, hashes, and `'unsafe-hashes'`).
      *
      * @return CspMetrics|null
      */
@@ -99,19 +107,26 @@ final class HtmlDocumentMetrics
             }
 
             $elements = self::activeElements($dom);
-            [$focusable, $inlineStyles, $inlineScripts, $blockedStyles, $blockedScripts] = self::countElements($elements, $csp);
+            $counts = self::countElements($elements, $csp);
             $landmarks = HtmlLandmarkInspector::inspect($elements, self::MAX_SAMPLES);
+            $blockedStyles = $counts['blocked_style_elems'] + $counts['blocked_style_attrs'];
+            $blockedScripts = $counts['blocked_script_elems'] + $counts['blocked_script_attrs'];
 
             return [
-                'focusable_elements' => $focusable,
-                'inline_styles' => $inlineStyles,
-                'inline_scripts' => $inlineScripts,
+                'focusable_elements' => $counts['focusable'],
+                'inline_styles' => $counts['styles'],
+                'inline_scripts' => $counts['scripts'],
                 'duplicate_ids' => $landmarks['duplicate_ids'],
                 'duplicate_id_samples' => $landmarks['duplicate_id_samples'],
                 'duplicate_landmarks' => $landmarks['duplicate_landmarks'],
                 'duplicate_landmark_samples' => $landmarks['duplicate_landmark_samples'],
-                'csp_blocks_inline_styles' => $csp !== null && ($inlineStyles > 0 ? $blockedStyles > 0 : $csp->blocksInlineStyles()),
-                'csp_blocks_inline_scripts' => $csp !== null && ($inlineScripts > 0 ? $blockedScripts > 0 : $csp->blocksInlineScripts()),
+                'csp_blocks_inline_styles' => $csp !== null && ($counts['styles'] > 0 ? $blockedStyles > 0 : $csp->blocksInlineStyles()),
+                'csp_blocks_inline_scripts' => $csp !== null && ($counts['scripts'] > 0 ? $blockedScripts > 0 : $csp->blocksInlineScripts()),
+                ...($csp !== null && $csp->isPresent() ? ['csp_present' => true] : []),
+                ...($counts['blocked_style_elems'] > 0 ? ['blocked_inline_style_elements' => $counts['blocked_style_elems']] : []),
+                ...($counts['blocked_style_attrs'] > 0 ? ['blocked_inline_style_attrs' => $counts['blocked_style_attrs']] : []),
+                ...($counts['blocked_script_elems'] > 0 ? ['blocked_inline_script_elements' => $counts['blocked_script_elems']] : []),
+                ...($counts['blocked_script_attrs'] > 0 ? ['blocked_inline_script_attrs' => $counts['blocked_script_attrs']] : []),
             ];
         } finally {
             libxml_clear_errors();
@@ -137,40 +152,47 @@ final class HtmlDocumentMetrics
     /**
      * @param list<\DOMElement> $elements
      *
-     * @return array{int, int, int, int, int}
+     * @return array{focusable: int, styles: int, scripts: int, blocked_style_elems: int, blocked_style_attrs: int, blocked_script_elems: int, blocked_script_attrs: int}
      */
     private static function countElements(array $elements, ?HtmlCspPolicy $csp): array
     {
-        $focusable = 0;
-        $inlineStyles = 0;
-        $inlineScripts = 0;
-        $blockedStyles = 0;
-        $blockedScripts = 0;
+        $counts = [
+            'focusable' => 0,
+            'styles' => 0,
+            'scripts' => 0,
+            'blocked_style_elems' => 0,
+            'blocked_style_attrs' => 0,
+            'blocked_script_elems' => 0,
+            'blocked_script_attrs' => 0,
+        ];
 
         foreach ($elements as $element) {
             $tag = strtolower($element->tagName);
             if (self::isKeyboardFocusable($element, $tag)) {
-                ++$focusable;
+                ++$counts['focusable'];
             }
             if ($tag === 'style') {
-                ++$inlineStyles;
+                ++$counts['styles'];
                 if ($csp !== null && !$csp->allowsInlineStyleElement($element->hasAttribute('nonce') ? $element->getAttribute('nonce') : null, $element->textContent)) {
-                    ++$blockedStyles;
+                    ++$counts['blocked_style_elems'];
                 }
             }
             if ($tag === 'script' && self::isExecutableInlineScript($element)) {
-                ++$inlineScripts;
+                ++$counts['scripts'];
                 if ($csp !== null && !$csp->allowsInlineScriptElement($element->hasAttribute('nonce') ? $element->getAttribute('nonce') : null, $element->textContent)) {
-                    ++$blockedScripts;
+                    ++$counts['blocked_script_elems'];
                 }
             }
-            self::countInlineAttributes($element, $csp, $inlineStyles, $inlineScripts, $blockedStyles, $blockedScripts);
+            self::countInlineAttributes($element, $csp, $counts);
         }
 
-        return [$focusable, $inlineStyles, $inlineScripts, $blockedStyles, $blockedScripts];
+        return $counts;
     }
 
-    private static function countInlineAttributes(\DOMElement $element, ?HtmlCspPolicy $csp, int &$inlineStyles, int &$inlineScripts, int &$blockedStyles, int &$blockedScripts): void
+    /**
+     * @param array{focusable: int, styles: int, scripts: int, blocked_style_elems: int, blocked_style_attrs: int, blocked_script_elems: int, blocked_script_attrs: int} $counts
+     */
+    private static function countInlineAttributes(\DOMElement $element, ?HtmlCspPolicy $csp, array &$counts): void
     {
         if (!$element->hasAttributes()) {
             return;
@@ -178,14 +200,14 @@ final class HtmlDocumentMetrics
         foreach ($element->attributes as $attribute) {
             $attrName = strtolower($attribute->name);
             if ($attrName === 'style') {
-                ++$inlineStyles;
-                if ($csp !== null && !$csp->allowsInlineStyleAttribute()) {
-                    ++$blockedStyles;
+                ++$counts['styles'];
+                if ($csp !== null && !$csp->allowsInlineStyleAttribute($attribute->value)) {
+                    ++$counts['blocked_style_attrs'];
                 }
             } elseif (preg_match('/\Aon[a-z]+\z/i', $attrName) === 1) {
-                ++$inlineScripts;
-                if ($csp !== null && !$csp->allowsInlineScriptAttribute()) {
-                    ++$blockedScripts;
+                ++$counts['scripts'];
+                if ($csp !== null && !$csp->allowsInlineScriptAttribute($attribute->value)) {
+                    ++$counts['blocked_script_attrs'];
                 }
             }
         }
@@ -294,6 +316,9 @@ final class HtmlDocumentMetrics
     private static function isExecutableInlineScript(\DOMElement $element): bool
     {
         if ($element->hasAttribute('src') && trim($element->getAttribute('src')) !== '') {
+            return false;
+        }
+        if (trim($element->textContent) === '') {
             return false;
         }
         $type = strtolower(trim(explode(';', $element->getAttribute('type'), 2)[0]));

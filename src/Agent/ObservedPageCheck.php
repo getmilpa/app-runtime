@@ -62,17 +62,10 @@ final class ObservedPageCheck
             return null;
         }
 
-        $issues = [];
-        if ($html['inline_styles'] > 0 && $html['csp_blocks_inline_styles']) {
-            $n = $html['inline_styles'];
-            $issues[] = "{$n} inline " . ($n === 1 ? 'style' : 'styles')
-                . ' blocked by Content-Security-Policy (move styles to an external stylesheet or add a matching nonce)';
-        }
-        if ($html['inline_scripts'] > 0 && $html['csp_blocks_inline_scripts']) {
-            $n = $html['inline_scripts'];
-            $issues[] = "{$n} inline " . ($n === 1 ? 'script' : 'scripts')
-                . ' blocked by Content-Security-Policy (move scripts to an external file or add a matching nonce)';
-        }
+        $issues = array_values(array_filter([
+            HtmlObservation::blockedInlineDetail($html, isScript: false),
+            HtmlObservation::blockedInlineDetail($html, isScript: true),
+        ]));
         if ($html['duplicate_ids'] > 0) {
             $n = $html['duplicate_ids'];
             $samples = HtmlObservation::formatSamples($html['duplicate_id_samples'] ?? [], $n, quoted: true);

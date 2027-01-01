@@ -16,6 +16,8 @@ namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\AppRuntime\Agent\HtmlCspPolicy;
 use Milpa\AppRuntime\Agent\HtmlDocumentMetrics;
+use Milpa\AppRuntime\Agent\HtmlLandmarkInspector;
+use Milpa\AppRuntime\Agent\HtmlObservation;
 use PHPUnit\Framework\TestCase;
 
 final class HtmlDocumentMetricsTest extends TestCase
@@ -278,6 +280,130 @@ HTML;
         );
         self::assertNotNull($styleAttr);
         self::assertTrue($styleAttr['csp_blocks_inline_styles'], 'nonces never allow style attributes');
+        self::assertSame(1, $styleAttr['blocked_inline_style_attrs'] ?? null);
+        self::assertArrayNotHasKey('blocked_inline_style_elements', $styleAttr);
         self::assertTrue($styleAttr['csp_blocks_inline_scripts'], 'policy still reports script blocking when 0 inline scripts');
+
+        // 3 allowed nonced <style> + 1 blocked <style> reports 1 blocked element, not 4.
+        $mixed = HtmlDocumentMetrics::inspectWithCsp(
+            '<html><head><style nonce="abc">a{}</style><style nonce="abc">b{}</style><style nonce="abc">c{}</style><style>d{}</style></head><body><a href="/">Home</a></body></html>',
+            $noncePolicy,
+        );
+        self::assertNotNull($mixed);
+        self::assertSame(4, $mixed['inline_styles']);
+        self::assertSame(1, $mixed['blocked_inline_style_elements'] ?? null);
+        self::assertTrue($mixed['csp_blocks_inline_styles']);
+        $note = HtmlObservation::note(['subject' => '/page', 'html' => $mixed]);
+        self::assertStringContainsString('1 inline style blocked by Content-Security-Policy', $note);
+        self::assertStringNotContainsString('4 inline styles', $note);
+
+        // When active CSP already permits all inline styles via nonce, no misleading advisory note is emitted.
+        $allAllowedNote = HtmlObservation::note(['subject' => '/page', 'html' => $allowed]);
+        self::assertSame('', $allAllowedNote);
+
+        // Blocked style attribute note must not falsely suggest adding a CSP nonce.
+        $attrNote = HtmlObservation::note(['subject' => '/page', 'html' => $styleAttr]);
+        self::assertStringContainsString('1 inline style attribute blocked by Content-Security-Policy', $attrNote);
+        self::assertStringContainsString('CSP nonces do not apply to style attributes', $attrNote);
+
+        // Empty/whitespace inline <script> elements are ignored.
+        $emptyScripts = HtmlDocumentMetrics::inspect('<html><body><script></script><script>   </script><script type="importmap">{"imports":{}}</script><a href="/">Home</a></body></html>');
+        self::assertNotNull($emptyScripts);
+        self::assertSame(0, $emptyScripts['inline_scripts']);
+    }
+
+    public function testNumericAndOversizedMultilineDuplicateIdsArePreservedAndBounded(): void
+    {
+        $hugeId = "line-one\n\t" . str_repeat('x', 500);
+        $html = '<!DOCTYPE html><html><body>'
+            . '<div id="42">first</div><div id="42">second</div>'
+            . '<div id="' . $hugeId . '">a</div><div id="' . $hugeId . '">b</div>'
+            . '</body></html>';
+
+        $metrics = HtmlDocumentMetrics::inspect($html);
+        self::assertNotNull($metrics);
+        self::assertSame(2, $metrics['duplicate_ids']);
+        self::assertSame('42', $metrics['duplicate_id_samples'][0]);
+        self::assertLessThanOrEqual(HtmlLandmarkInspector::MAX_LABEL_CHARS, mb_strlen($metrics['duplicate_id_samples'][1], 'UTF-8'));
+        self::assertStringNotContainsString("\n", $metrics['duplicate_id_samples'][1]);
+
+        $normalized = HtmlObservation::normalize([
+            'focusable_elements' => 1,
+            'inline_styles' => 0,
+            'inline_scripts' => 0,
+            'duplicate_ids' => 2,
+            'duplicate_id_samples' => [42, "raw\n" . str_repeat('z', 200)],
+            'duplicate_landmarks' => 0,
+        ]);
+        self::assertNotNull($normalized);
+        self::assertSame('42', $normalized['duplicate_id_samples'][0] ?? null);
+        self::assertLessThanOrEqual(HtmlLandmarkInspector::MAX_LABEL_CHARS, mb_strlen($normalized['duplicate_id_samples'][1] ?? '', 'UTF-8'));
+        self::assertStringNotContainsString("\n", $normalized['duplicate_id_samples'][1] ?? '');
+    }
+
+    public function testHtmlAamLandmarkEdgeCasesAvoidFalsePositivesAndCatchNormalizedDuplicates(): void
+    {
+        // Valid HTML-AAM patterns that must produce 0 duplicate landmarks and 0 duplicate IDs:
+        $validHtml = <<<'HTML'
+<!DOCTYPE html>
+<html>
+<body>
+    <header>Site Header</header>
+    <nav title="Primary"><a href="/a">A</a></nav>
+    <nav title="Secondary"><a href="/b">B</a></nav>
+    <main>
+        <article><aside>Article note 1</aside></article>
+        <article><aside>Article note 2</aside></article>
+        <section><aside>Section note 1</aside></section>
+        <section><aside>Section note 2</aside></section>
+        <div role="region">Unlabelled explicit region 1</div>
+        <div role="region">Unlabelled explicit region 2</div>
+        <div role="form">Unlabelled explicit form 1</div>
+        <div role="form">Unlabelled explicit form 2</div>
+        <div role="	article
+">
+            <header>Role-scoped header</header>
+            <footer>Role-scoped footer</footer>
+        </div>
+        <dialog>
+            <header>Closed dialog header</header>
+            <footer>Closed dialog footer</footer>
+        </dialog>
+        <noscript>
+            <nav id="ns-dup"><a href="/n1">N1</a></nav>
+            <nav id="ns-dup"><a href="/n2">N2</a></nav>
+        </noscript>
+    </main>
+    <footer>Site Footer</footer>
+</body>
+</html>
+HTML;
+        $clean = HtmlDocumentMetrics::inspect($validHtml);
+        self::assertNotNull($clean);
+        self::assertSame(0, $clean['duplicate_ids']);
+        self::assertSame(0, $clean['duplicate_landmarks'], implode(', ', $clean['duplicate_landmark_samples']));
+
+        // Individually verify hidden, aria-hidden, and closed dialog suppress duplicate landmarks.
+        self::assertSame(0, HtmlDocumentMetrics::inspect('<nav>A</nav><nav hidden>B</nav>')['duplicate_landmarks'] ?? null);
+        self::assertSame(0, HtmlDocumentMetrics::inspect('<nav>A</nav><nav aria-hidden="true">B</nav>')['duplicate_landmarks'] ?? null);
+        self::assertSame(1, HtmlDocumentMetrics::inspect('<header>Top</header><dialog open><header>Open</header></dialog>')['duplicate_landmarks'] ?? null);
+
+        // Role fallback token (`role="foo navigation"`), case-insensitive landmark name collision, and multi-ID aria-labelledby.
+        $edgeDuplicates = <<<'HTML'
+<!DOCTYPE html>
+<html>
+<body>
+    <span id="p1">Primary</span><span id="p2">Menu</span>
+    <div role="foo navigation" aria-labelledby="p1 p2">A</div>
+    <nav aria-label="primary menu">B</nav>
+    <div role="region" aria-label="Panel">1</div>
+    <div role="region" aria-label="panel">2</div>
+</body>
+</html>
+HTML;
+        $dups = HtmlDocumentMetrics::inspect($edgeDuplicates);
+        self::assertNotNull($dups);
+        self::assertSame(2, $dups['duplicate_landmarks']);
+        self::assertSame(['navigation:"Primary Menu"', 'region:"Panel"'], $dups['duplicate_landmark_samples']);
     }
 }

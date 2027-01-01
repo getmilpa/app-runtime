@@ -27,6 +27,11 @@ namespace Milpa\AppRuntime\Agent;
  *     duplicate_landmark_samples?: list<string>,
  *     csp_blocks_inline_styles: bool,
  *     csp_blocks_inline_scripts: bool,
+ *     csp_present?: true,
+ *     blocked_inline_style_elements?: int,
+ *     blocked_inline_style_attrs?: int,
+ *     blocked_inline_script_elements?: int,
+ *     blocked_inline_script_attrs?: int,
  * }
  *
  * @internal
@@ -50,10 +55,11 @@ final class HtmlObservation
             return null;
         }
 
-        $duplicateIds = \is_int($raw['duplicate_ids'] ?? null) && $raw['duplicate_ids'] >= 0 ? $raw['duplicate_ids'] : 0;
-        $duplicateLandmarks = \is_int($raw['duplicate_landmarks'] ?? null) && $raw['duplicate_landmarks'] >= 0 ? $raw['duplicate_landmarks'] : 0;
+        $duplicateIds = self::nonNegativeInt($raw['duplicate_ids'] ?? null);
+        $duplicateLandmarks = self::nonNegativeInt($raw['duplicate_landmarks'] ?? null);
         $idSamples = self::normalizeSamples($raw['duplicate_id_samples'] ?? null);
         $landmarkSamples = self::normalizeSamples($raw['duplicate_landmark_samples'] ?? null);
+        $optional = self::optionalCspFields($raw);
 
         return [
             'focusable_elements' => $raw['focusable_elements'],
@@ -65,6 +71,7 @@ final class HtmlObservation
             ...($landmarkSamples !== [] ? ['duplicate_landmark_samples' => $landmarkSamples] : []),
             'csp_blocks_inline_styles' => ($raw['csp_blocks_inline_styles'] ?? false) === true,
             'csp_blocks_inline_scripts' => ($raw['csp_blocks_inline_scripts'] ?? false) === true,
+            ...$optional,
         ];
     }
 
@@ -125,6 +132,48 @@ final class HtmlObservation
     }
 
     /**
+     * Builds an accurate description + remediation hint for blocked inline styles or scripts,
+     * distinguishing `<style>`/`<script>` elements from inline attributes where CSP nonces do not apply.
+     *
+     * @param NormalizedHtml $html
+     */
+    public static function blockedInlineDetail(array $html, bool $isScript): ?string
+    {
+        $blockedFlag = $isScript ? $html['csp_blocks_inline_scripts'] : $html['csp_blocks_inline_styles'];
+        $total = $isScript ? $html['inline_scripts'] : $html['inline_styles'];
+        if (!$blockedFlag || $total <= 0) {
+            return null;
+        }
+
+        $elems = $isScript ? ($html['blocked_inline_script_elements'] ?? 0) : ($html['blocked_inline_style_elements'] ?? 0);
+        $attrs = $isScript ? ($html['blocked_inline_script_attrs'] ?? 0) : ($html['blocked_inline_style_attrs'] ?? 0);
+        $noun = $isScript ? 'script' : 'style';
+        $externalTarget = $isScript ? 'an external script' : 'an external stylesheet';
+
+        if ($attrs > 0 && $elems === 0) {
+            $attrLabel = $isScript
+                ? ($attrs === 1 ? 'inline event handler attribute' : 'inline event handler attributes')
+                : ($attrs === 1 ? 'inline style attribute' : 'inline style attributes');
+            $attrKind = $isScript ? 'event handler attributes' : 'style attributes';
+
+            return "{$attrs} {$attrLabel} blocked by Content-Security-Policy (move to {$externalTarget}; CSP nonces do not apply to {$attrKind})";
+        }
+
+        if ($elems > 0 && $attrs > 0) {
+            $blocked = $elems + $attrs;
+            $tag = $isScript ? '<script>' : '<style>';
+            $attrWord = $isScript ? 'event handler' : 'style attribute';
+
+            return "{$blocked} inline {$noun}s ({$elems} {$tag}, {$attrs} {$attrWord}) blocked by Content-Security-Policy (move to {$externalTarget})";
+        }
+
+        $count = $elems > 0 ? $elems : $total;
+
+        return "{$count} inline " . ($count === 1 ? $noun : $noun . 's')
+            . " blocked by Content-Security-Policy (move to {$externalTarget} or add a matching nonce)";
+    }
+
+    /**
      * @param NormalizedHtml $html
      */
     private static function inlineNote(string $subject, array $html): string
@@ -135,29 +184,27 @@ final class HtmlObservation
             return '';
         }
 
-        $blockedParts = [];
-        $advisoryParts = [];
-        if ($styles > 0) {
-            $label = $styles . ' inline ' . ($styles === 1 ? 'style' : 'styles');
-            if ($html['csp_blocks_inline_styles']) {
-                $blockedParts[] = $label;
-            } else {
-                $advisoryParts[] = $label;
-            }
-        }
-        if ($scripts > 0) {
-            $label = $scripts . ' inline ' . ($scripts === 1 ? 'script' : 'scripts');
-            if ($html['csp_blocks_inline_scripts']) {
-                $blockedParts[] = $label;
-            } else {
-                $advisoryParts[] = $label;
-            }
+        $blockedDetails = array_values(array_filter([
+            self::blockedInlineDetail($html, isScript: false),
+            self::blockedInlineDetail($html, isScript: true),
+        ]));
+        $notes = '';
+        if ($blockedDetails !== []) {
+            $notes .= " HTML check on {$subject}: " . implode('; ', $blockedDetails) . '.';
         }
 
-        $notes = '';
-        if ($blockedParts !== []) {
-            $notes .= " HTML check on {$subject}: " . implode(' and ', $blockedParts)
-                . " blocked by this response's Content-Security-Policy — move inline styles/scripts to external files or add a matching nonce.";
+        // When an enforcing CSP header is already present and permits the page's inline styles/scripts
+        // (via matching nonces, hashes, or 'unsafe-inline'), do not emit a misleading advisory warning.
+        if (($html['csp_present'] ?? false) === true) {
+            return $notes;
+        }
+
+        $advisoryParts = [];
+        if ($styles > 0 && !$html['csp_blocks_inline_styles']) {
+            $advisoryParts[] = $styles . ' inline ' . ($styles === 1 ? 'style' : 'styles');
+        }
+        if ($scripts > 0 && !$html['csp_blocks_inline_scripts']) {
+            $advisoryParts[] = $scripts . ' inline ' . ($scripts === 1 ? 'script' : 'scripts');
         }
         if ($advisoryParts !== []) {
             $notes .= " HTML check on {$subject}: " . implode(' and ', $advisoryParts)
@@ -165,6 +212,32 @@ final class HtmlObservation
         }
 
         return $notes;
+    }
+
+    private static function nonNegativeInt(mixed $value): int
+    {
+        return \is_int($value) && $value >= 0 ? $value : 0;
+    }
+
+    /**
+     * @param array<mixed> $raw
+     *
+     * @return array{csp_present?: true, blocked_inline_style_elements?: int, blocked_inline_style_attrs?: int, blocked_inline_script_elements?: int, blocked_inline_script_attrs?: int}
+     */
+    private static function optionalCspFields(array $raw): array
+    {
+        $fields = [];
+        if (($raw['csp_present'] ?? false) === true) {
+            $fields['csp_present'] = true;
+        }
+        foreach (['blocked_inline_style_elements', 'blocked_inline_style_attrs', 'blocked_inline_script_elements', 'blocked_inline_script_attrs'] as $key) {
+            $count = self::nonNegativeInt($raw[$key] ?? null);
+            if ($count > 0) {
+                $fields[$key] = $count;
+            }
+        }
+
+        return $fields;
     }
 
     /**
@@ -177,8 +250,15 @@ final class HtmlObservation
         }
         $samples = [];
         foreach ($raw as $item) {
-            if (\is_string($item) && $item !== '') {
-                $samples[] = $item;
+            if (\is_int($item)) {
+                $item = (string) $item;
+            }
+            if (!\is_string($item)) {
+                continue;
+            }
+            $clean = HtmlLandmarkInspector::sanitizeSample($item);
+            if ($clean !== '') {
+                $samples[] = $clean;
                 if (\count($samples) >= HtmlDocumentMetrics::MAX_SAMPLES) {
                     break;
                 }

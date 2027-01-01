@@ -352,7 +352,6 @@ final class HouseObservedClosure
                 unset($unlisted['html:' . $subject]);
                 continue;
             }
-            $unlisted['html:' . $subject] = ObservedPageCheck::htmlViolation($entry, $subject, $seq);
             // Learn the bytes even when the route is unnamed. A copy on a named route is still a scaffold.
             $whose = $scaffolds->body($subject, \is_string($entry['sha256'] ?? null) ? $entry['sha256'] : null, $prior === null ? $generated : null);
             $receipt = ['subject' => $subject, 'seq' => $seq];
@@ -365,6 +364,7 @@ final class HouseObservedClosure
                 // A visual receipt without a reading stays explicitly unjudged (0579).
                 $content = \is_array($entry['content'] ?? null) ? $entry['content'] : null;
                 $unlisted[$subject] = $content === null ? null : ObservedPageCheck::doesNotList($content, $subject, $seq);
+                $unlisted['html:' . $subject] = ObservedPageCheck::htmlViolation($entry, $subject, $seq);
                 $served ??= self::servedRouteReceipt($receipt, $content, \is_array($entry['surface'] ?? null) ? $entry['surface'] : null);
             }
         }

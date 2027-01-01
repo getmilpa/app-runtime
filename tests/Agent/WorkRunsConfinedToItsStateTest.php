@@ -193,7 +193,7 @@ final class WorkRunsConfinedToItsStateTest extends TestCase
         require_once \dirname(__DIR__) . '/Fixtures/work-plugins.php';
         mkdir($this->root . '/src/Plugins/Prestamos/Entities', 0o755, true);
         file_put_contents($this->root . '/src/Plugins/Prestamos/Entities/Herramienta.php', '<?php // entity');
-        file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', "<?php\n\$p = (new \\Milpa\\Runtime\\Support\\RootResolver())->resolve() . '/var/training_sessions.json';\n");
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', "<?php\n\$cfg = ['driver' => 'file', 'path' => (new \\Milpa\\Runtime\\Support\\RootResolver())->resolve() . '/var/training_sessions.json'];\n");
         file_put_contents($this->root . '/var/training_sessions.json', '[]');
 
         $work = new HouseWork($this->root, [new \App\Plugins\Prestamos\PlainPlugin()], null, $this->runner);

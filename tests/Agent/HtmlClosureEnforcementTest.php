@@ -215,6 +215,105 @@ final class HtmlClosureEnforcementTest extends TestCase
         self::assertStringContainsString('1 duplicate HTML id (`dup`)', $served['reason']);
     }
 
+    public function testClosureHoldsOnlyOnGoalNamedRoutesAndNon200ClearsStaleHtmlViolation(): void
+    {
+        // Goal writes GET /blog: an unnamed route '/' with a duplicate landmark must NOT block /blog.
+        $store = new SessionStore(new InMemoryEventStore());
+        $store->start('s', 'Build the blog: serve GET /blog', AutonomyMode::Auto);
+        $store->recordToolCall('s', 'sandbox_promote', ['workspace' => 'w1'], (string) json_encode([
+            'ok' => true,
+            'evidence' => ['predicate' => 'promoted', 'subject' => 'w1', 'environment' => ['kind' => 'house'], 'paths' => ['src/Plugins/Blog/Controller.php']],
+            'observed' => [
+                [
+                    'predicate' => 'served',
+                    'route' => 'GET /',
+                    'subject' => '/',
+                    'status' => 200,
+                    'environment' => ['kind' => 'house'],
+                    'servedAt' => '/',
+                    'bytes' => 60,
+                    'sha256' => hash('sha256', 'root-dup'),
+                    'html' => [
+                        'focusable_elements' => 1,
+                        'inline_styles' => 0,
+                        'inline_scripts' => 0,
+                        'duplicate_ids' => 0,
+                        'duplicate_landmarks' => 1,
+                        'duplicate_landmark_samples' => ['navigation:(unlabelled)'],
+                        'csp_blocks_inline_styles' => false,
+                        'csp_blocks_inline_scripts' => false,
+                    ],
+                ],
+                [
+                    'predicate' => 'served',
+                    'route' => 'GET /blog',
+                    'subject' => '/blog',
+                    'status' => 200,
+                    'environment' => ['kind' => 'house'],
+                    'servedAt' => '/blog',
+                    'bytes' => 80,
+                    'sha256' => hash('sha256', 'blog-clean'),
+                    'html' => [
+                        'focusable_elements' => 2,
+                        'inline_styles' => 0,
+                        'inline_scripts' => 0,
+                        'duplicate_ids' => 0,
+                        'duplicate_landmarks' => 0,
+                        'csp_blocks_inline_styles' => false,
+                        'csp_blocks_inline_scripts' => false,
+                    ],
+                ],
+            ],
+        ]), mutating: true);
+
+        $session = $store->load('s');
+        self::assertNotNull($session);
+        $verdict = ClosureVerdict::derive($session, $store->facts('s'), $store->stream('s'));
+        self::assertTrue($verdict['verified'], 'unnamed route HTML defect must not hold a goal targeting /blog: ' . implode('; ', $verdict['reasons']));
+
+        // Now /blog itself has a duplicate landmark -> holds closure; later 404 clears the stale HTML violation.
+        $store->recordToolCall('s', 'route_observe', ['path' => '/blog'], (string) json_encode([
+            'ok' => true,
+            'observed' => [[
+                'predicate' => 'served',
+                'route' => 'GET /blog',
+                'subject' => '/blog',
+                'status' => 200,
+                'environment' => ['kind' => 'house'],
+                'servedAt' => '/blog',
+                'bytes' => 81,
+                'sha256' => hash('sha256', 'blog-dup'),
+                'html' => [
+                    'focusable_elements' => 2,
+                    'inline_styles' => 0,
+                    'inline_scripts' => 0,
+                    'duplicate_ids' => 0,
+                    'duplicate_landmarks' => 1,
+                    'duplicate_landmark_samples' => ['main:(unlabelled)'],
+                    'csp_blocks_inline_styles' => false,
+                    'csp_blocks_inline_scripts' => false,
+                ],
+            ]],
+        ]));
+        $held = ClosureVerdict::derive($session, $store->facts('s'), $store->stream('s'));
+        self::assertFalse($held['verified']);
+        self::assertStringContainsString('1 duplicate ARIA landmark (main:(unlabelled))', implode('; ', $held['reasons']));
+
+        $store->recordToolCall('s', 'route_observe', ['path' => '/blog'], (string) json_encode([
+            'ok' => true,
+            'observed' => [[
+                'route' => 'GET /blog',
+                'subject' => '/blog',
+                'status' => 404,
+                'environment' => ['kind' => 'house'],
+            ]],
+        ]));
+        $after404 = ClosureVerdict::derive($session, $store->facts('s'), $store->stream('s'));
+        self::assertFalse($after404['verified']);
+        self::assertStringNotContainsString('duplicate ARIA landmark', implode('; ', $after404['reasons']), 'non-200 clears stale HTML violation');
+        self::assertStringContainsString('HTTP 404', implode('; ', $after404['reasons']));
+    }
+
     /**
      * @param list<array<string, mixed>> $htmlSequence
      *
