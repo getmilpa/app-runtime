@@ -93,7 +93,7 @@ final class HtmlDocumentMetrics
                         $attrName = strtolower($attribute->name);
                         if ($attrName === 'style') {
                             ++$inlineStyles;
-                        } elseif (preg_match('/^on[a-z]+$/i', $attrName) === 1) {
+                        } elseif (preg_match('/\Aon[a-z]+\z/i', $attrName) === 1) {
                             ++$inlineScripts;
                         }
                     }
