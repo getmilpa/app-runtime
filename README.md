@@ -42,6 +42,10 @@ answers there as if it had none. Credential, host, framing and proxy headers are
 path or the method, and an answer from a copy is never recorded as served by the house. A host that cannot confine the copy
 refuses to make the request.
 
+A `405` carries in `allow` the methods the response named, and its note gives the arguments that rehearse one of them. A
+`screen-served` claim covers only a route that answers an anonymous `GET` with `200`, so a route that takes no `GET` closes its
+todo with `test-passed` or `artifact-created`.
+
 ## Declared screen pages
 
 With `LivePlugin` enabled and `live.secret` configured, `GET /live/page?component=<name>` returns a
@@ -1195,6 +1199,10 @@ worked in it:
 
 After plugins boot, `AppKernel` fills missing bindings for installed packages.
 A service registered by `config/boot.php` or a plugin wins for its own contract.
+The PSR-17 factories come earlier, before any plugin boots, so `boot()`, controllers and middleware can ask for
+`ResponseFactoryInterface`, `StreamFactoryInterface`, `ServerRequestFactoryInterface`, `UriFactoryInterface` and
+`UploadedFileFactoryInterface`. All five share one `Nyholm\Psr7\Factory\Psr17Factory`. Bind another implementation in
+`config/boot.php`: by the time a plugin boots they are taken, and binding a different one there stops the boot.
 
 * `milpa/sql` (0.2.2 or newer) uses `config/app.php`'s `sql` configuration
   or a lazy SQLite connection to `var/app.sqlite`. A missing database stays

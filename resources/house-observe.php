@@ -313,9 +313,14 @@ register_shutdown_function(static function () use ($head): void {
     $status = http_response_code();
     // The Content-Type the response named, as it named it (decisions/0579): none named is none said.
     $contentType = null;
+    // The methods an `Allow` named, in however many lines it came (getmilpa/framework#290). What is no method name is
+    // left out: a byte that is not UTF-8 would lose the whole answer below.
+    $allow = [];
     foreach (\is_array($GLOBALS['__milpaHouseObservedHeaders'] ?? null) ? $GLOBALS['__milpaHouseObservedHeaders'] : [] as $line) {
         if (\is_string($line) && stripos($line, 'content-type:') === 0) {
             $contentType = trim(substr($line, 13));
+        } elseif (\is_string($line) && stripos($line, 'allow:') === 0) {
+            $allow = [...$allow, ...(array) preg_grep('/\A[A-Za-z][\w-]*\z/', array_map('trim', explode(',', substr($line, 6))))];
         }
     }
     fwrite(\STDOUT, HOUSE_OBSERVE_MARK . json_encode([
@@ -324,6 +329,7 @@ register_shutdown_function(static function () use ($head): void {
         'bytes' => \strlen($body),
         'sha256' => hash('sha256', $body),
         'contentType' => $contentType,
+        ...($allow !== [] ? ['allow' => implode(', ', array_unique($allow))] : []),
         ...($head > 0 ? ['head' => base64_encode(substr($body, 0, $head))] : []),
     ]) . "\n");
 });

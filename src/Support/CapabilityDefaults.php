@@ -28,10 +28,17 @@ use Milpa\Sql\ConnectionInterface;
 use Milpa\Sql\MigrationProviderInterface;
 use Milpa\Sql\PdoConnection;
 use Milpa\Sql\SqlConfig;
+use Nyholm\Psr7\Factory\Psr17Factory;
+use Psr\Http\Message\ResponseFactoryInterface;
+use Psr\Http\Message\ServerRequestFactoryInterface;
+use Psr\Http\Message\StreamFactoryInterface;
+use Psr\Http\Message\UploadedFileFactoryInterface;
+use Psr\Http\Message\UriFactoryInterface;
 
 /**
  * Fill unbound capability contracts after plugins finish booting, so a plugin can bind its own.
- * The OpenAPI source is the one contract a mounted route needs earlier: see beforeRoutes().
+ * Two contracts are needed earlier: the PSR-17 factories, by any plugin that boots (see beforePlugins()),
+ * and the OpenAPI source, by a mounted route (see beforeRoutes()).
  * The objects below defer opening files, reading declarations and querying providers until use.
  *
  * @internal
@@ -40,6 +47,32 @@ final class CapabilityDefaults
 {
     /** The name that the skeleton's OperationsHttpPlugin declares in its metadata. */
     private const HTTP_PLUGIN = 'OperationsHttp';
+
+    /** What a plugin, a controller or a middleware asks for to build a PSR-7 message. */
+    private const PSR17 = [
+        ResponseFactoryInterface::class,
+        StreamFactoryInterface::class,
+        ServerRequestFactoryInterface::class,
+        UriFactoryInterface::class,
+        UploadedFileFactoryInterface::class,
+    ];
+
+    /**
+     * Share one PSR-17 factory under every contract `config/boot.php` left unbound (getmilpa/framework#289).
+     *
+     * It comes before every plugin because any of them may ask for it inside its own boot(). The container redefines
+     * nothing, so from then on a plugin may bind the same factory again and no other: another implementation is
+     * bound in `config/boot.php`.
+     */
+    public static function beforePlugins(DIContainerInterface $container): void
+    {
+        $factory = new Psr17Factory();
+        foreach (self::PSR17 as $contract) {
+            if (self::missing($container, $contract)) {
+                $container->registerService($contract, $factory);
+            }
+        }
+    }
 
     /**
      * Fill the OpenAPI source for a house that mounts its document in `config/http.php`.

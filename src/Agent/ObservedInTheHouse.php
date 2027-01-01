@@ -34,7 +34,7 @@ final class ObservedInTheHouse
      *
      * @param list<Event> $stream the session's own stream, in order
      *
-     * @return array<string, array{seq: int, status: ?int, served: bool}>
+     * @return array<string, array{seq: int, status: ?int, served: bool, allow: ?string}>
      */
     public static function last(array $stream): array
     {
@@ -53,7 +53,12 @@ final class ObservedInTheHouse
                     continue;
                 }
                 $status = \is_int($entry['status'] ?? null) ? $entry['status'] : null;
-                $last[$entry['subject']] = ['seq' => $event->seq, 'status' => $status, 'served' => ($entry['predicate'] ?? null) === 'served' && $status === 200];
+                $last[$entry['subject']] = [
+                    'seq' => $event->seq,
+                    'status' => $status,
+                    'served' => ($entry['predicate'] ?? null) === 'served' && $status === 200,
+                    'allow' => \is_string($entry['allow'] ?? null) ? $entry['allow'] : null,
+                ];
             }
         }
 
@@ -69,12 +74,12 @@ final class ObservedInTheHouse
      * receipt says what the page listed, a page that lists. The `content` and `surface` handed back are the
      * house's own reading of the receipt, never computed here: what the page listed; «unjudged» for a page the
      * house saw served and did not read, which closes and says so (greenhouse decisions/0579); and nothing for
-     * what is no page.
+     * what is no page. An answer that was not a 200 is handed back with its `status` and the methods it allowed.
      *
      * @param list<Event>                                          $stream  the session's own stream, in order
      * @param (\Closure(string, array<string, mixed>): ?bool)|null $lasting whether a call's own declaration says it lasts
      *
-     * @return array{covers: true, seq: int, content?: array<string, mixed>|string, surface?: array<string, mixed>}|array{covers: false, reason: string}|null
+     * @return array{covers: true, seq: int, content?: array<string, mixed>|string, surface?: array<string, mixed>}|array{covers: false, reason: string, status?: ?int, allow?: ?string}|null
      */
     public static function served(array $stream, SessionFacts $facts, string $subject, ?\Closure $lasting = null): ?array
     {
@@ -84,7 +89,8 @@ final class ObservedInTheHouse
         }
         if (!$last['served']) {
             return ['covers' => false, 'reason' => "the house answered «{$subject}» with "
-                . ($last['status'] === null ? 'nothing' : "HTTP {$last['status']}") . " at seq {$last['seq']}"];
+                . ($last['status'] === null ? 'nothing' : "HTTP {$last['status']}") . " at seq {$last['seq']}",
+                'status' => $last['status'], 'allow' => $last['allow']];
         }
 
         $closure = HouseObservedClosure::of($stream, $facts, static fn (string $observed): bool => $observed === $subject, $lasting);

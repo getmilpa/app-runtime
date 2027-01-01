@@ -327,6 +327,31 @@ final readonly class TrialRouteObservation
     }
 
     /**
+     * What to do about a 405, in place of asking the same again (getmilpa/framework#290): the methods the path takes,
+     * and the arguments that rehearse one of them.
+     *
+     * @param string  $route     the request that was refused, as its entry names it: «GET /<path>»
+     * @param ?string $allow     the methods the answer named, as its entry carries them
+     * @param ?string $workspace the rehearsal that answered, or null when the house itself did
+     */
+    public static function refusedMethod(string $route, ?string $allow, ?string $workspace = null): string
+    {
+        [$asked, $path] = explode(' ', $route, 2);
+        $where = $workspace === null ? 'workspace="house" (or a trial)' : 'workspace="' . $workspace . '"';
+        if ($allow === null) {
+            return "{$path} takes no {$asked}. route:observe sends GET unless told otherwise: for another method, pass method (POST, PUT, "
+                . "PATCH or DELETE) and {$where}, plus body and headers if the route reads them.";
+        }
+        $takes = "{$path} takes no {$asked} (Allow: {$allow})";
+        $method = current(array_diff(array_intersect(explode(', ', $allow), self::METHODS), [$asked]));
+
+        return $method === false
+            ? $takes . ', and route:observe sends only ' . implode(', ', self::METHODS) . '.'
+            : "{$takes}. To rehearse one it takes, call route:observe with method=\"{$method}\" and {$where}"
+                . ($method === 'GET' ? '.' : ', plus body and headers if it reads them.');
+    }
+
+    /**
      * The result of `route:observe`: the entries under `observed`, the first excerpt beside them, one sentence each.
      *
      * @param non-empty-list<array{entry: array<string, mixed>, excerpt: ?string, truncated: int}> $seen
@@ -337,6 +362,7 @@ final readonly class TrialRouteObservation
     {
         $said = [];
         $guarded = '';
+        $refused = [];
         foreach ($seen as $i => $one) {
             if ($workspace !== null) {
                 $seen[$i]['entry']['environment'] = ['kind' => 'trial', 'workspace' => $workspace];
@@ -345,6 +371,9 @@ final readonly class TrialRouteObservation
             $status = $one['entry']['status'] ?? null;
             if (is_int($status) && (in_array($status, [401, 403], true) || ($status >= 300 && $status < 400))) {
                 $guarded = ' A route that asks who you are answers an anonymous visitor this way: nobody\'s credentials travel.';
+            }
+            if ($status === 405) {
+                $refused[$one['entry']['route']] = ' ' . self::refusedMethod($one['entry']['route'], $one['entry']['allow'] ?? null, $workspace);
             }
         }
         $who = $workspace === null
@@ -359,7 +388,7 @@ final readonly class TrialRouteObservation
             'observed' => array_column($seen, 'entry'),
             ...self::excerpt($seen[0]),
             ...($after !== [] ? ['then' => $after] : []),
-            'note' => implode('; then ', $said) . '. ' . $who . ', through its front controller, as an anonymous visitor.' . $guarded,
+            'note' => implode('; then ', $said) . '. ' . $who . ', through its front controller, as an anonymous visitor.' . $guarded . implode('', $refused),
         ];
     }
 }

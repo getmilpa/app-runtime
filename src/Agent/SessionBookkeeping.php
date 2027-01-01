@@ -20,6 +20,7 @@ use Milpa\Agent\SessionFacts;
 use Milpa\Agent\SessionStore;
 use Milpa\Agent\Todo;
 use Milpa\Agent\TodoStatus;
+use Milpa\AppRuntime\Operations\TrialRouteObservation;
 use Milpa\Command\Operation;
 use Milpa\Console\McpProjector;
 use Milpa\EventStore\Event;
@@ -662,8 +663,13 @@ final readonly class SessionBookkeeping implements ContractProducer
             // and what that reading says of the page («unjudged», decisions/0579) is carried, never left out.
             $observed = ObservedInTheHouse::served($stream, $facts, $reference, $this->lasting);
             if ($observed !== null && !$observed['covers']) {
-                $refusal = "the claim is refused: {$observed['reason']}. When it holds, have the house look again with "
-                    . 'route:observe {"path":' . json_encode($reference, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) . '} and claim again';
+                // The same GET gets the same 405 (getmilpa/framework#290): looking again would never close it.
+                $refusal = "the claim is refused: {$observed['reason']}" . (($observed['status'] ?? null) === 405
+                    ? ', and screen-served covers only a route that answers an anonymous GET with 200. '
+                        . TrialRouteObservation::refusedMethod('GET ' . $reference, $observed['allow'] ?? null)
+                        . ' What closes its todo is test-passed or artifact-created'
+                    : '. When it holds, have the house look again with route:observe {"path":'
+                        . json_encode($reference, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) . '} and claim again');
             }
 
             return $observed === null || !$observed['covers'] ? null : [
