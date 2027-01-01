@@ -65,7 +65,7 @@ final readonly class HttpExposureOperations implements CommandProvider
         return [
             new DryRunOperation(
                 name: 'http:expose',
-                description: 'Expose one declared HTTP-capable operation in config/http.php so OperationsHttpPlugin serves it and openapi:export includes it. Refuses wildcards, unknown or non-HTTP operations, and guarded operations without an OperationHttpPolicy.',
+                description: 'Expose one (`operation`) or more (`operations`) declared HTTP-capable operations atomically in config/http.php so OperationsHttpPlugin serves them and openapi:export includes them. Refuses wildcards, duplicates, unknown or non-HTTP operations, and guarded operations without an OperationHttpPolicy before writing a single byte.',
                 handler: fn (array $input): array => self::perform($input, $this->expose(...)),
                 inputSchema: self::operationSchema(),
                 mutating: true,
@@ -80,20 +80,20 @@ final readonly class HttpExposureOperations implements CommandProvider
                 ),
                 surfaces: ['cli', 'mcp'],
                 preconditions: Conditions::of([
-                    'operation-declared' => '`operation` names one this house declares: another name, a blank one or `*` is refused',
-                    'serves-http' => 'the operation declares the `http` surface',
-                    'somebody-judges-it' => 'an operation that asks for a scope, a permission or consent finds a policy registered that judges it over HTTP',
+                    'operation-declared' => '`operation` or every entry in `operations` names an operation this house declares: another name, a blank one, duplicates or `*` are refused',
+                    'serves-http' => 'every named operation declares the `http` surface',
+                    'somebody-judges-it' => 'every operation that asks for a scope, a permission or consent finds a policy registered that judges it over HTTP',
                     'config-recognised' => 'config/http.php has a shape this can edit without guessing',
                 ]),
                 postconditions: Conditions::of([
-                    'operation-exposed' => 'config/http.php lists the operation once, and the rest of the file is as it was',
+                    'operation-exposed' => 'config/http.php lists each named operation once, and the rest of the file is as it was',
                 ]),
                 observableEvidence: 'the whole list under `exposed`, as config/http.php holds it from now on',
                 namedTarget: 'operation',
             ),
             new DryRunOperation(
                 name: 'http:unexpose',
-                description: 'Remove an operation from the expose list in config/http.php so it is no longer served over HTTP.',
+                description: 'Remove one (`operation`) or more (`operations`) operations atomically from the expose list in config/http.php so they are no longer served over HTTP.',
                 handler: fn (array $input): array => self::perform($input, $this->unexpose(...)),
                 inputSchema: self::operationSchema(),
                 mutating: true,
@@ -108,11 +108,11 @@ final readonly class HttpExposureOperations implements CommandProvider
                 ),
                 surfaces: ['cli', 'mcp'],
                 preconditions: Conditions::of([
-                    'operation-named' => '`operation` says which one to remove',
+                    'operation-named' => '`operation` or `operations` says which operation(s) to remove',
                     'config-recognised' => 'config/http.php has a shape this can edit without guessing',
                 ]),
                 postconditions: Conditions::of([
-                    'operation-not-exposed' => 'config/http.php no longer lists the operation, and the rest of the file is as it was',
+                    'operation-not-exposed' => 'config/http.php no longer lists any of the named operations, and the rest of the file is as it was',
                 ]),
                 observableEvidence: 'the whole list under `exposed`, as config/http.php holds it from now on',
                 namedTarget: 'operation',
@@ -204,16 +204,74 @@ final readonly class HttpExposureOperations implements CommandProvider
         return [
             'type' => 'object',
             'additionalProperties' => false,
-            'required' => ['operation'],
             'properties' => [
                 'operation' => [
                     'type' => 'string',
                     'minLength' => 1,
-                    'description' => 'Exact name of a declared HTTP-capable operation (e.g. "<domain>:<action>"). Wildcards ("*") are refused.',
+                    'description' => 'Exact name of a single declared HTTP-capable operation (e.g. "<domain>:<action>"). Wildcards ("*") are refused. Mutually exclusive with `operations`.',
+                ],
+                'operations' => [
+                    'type' => 'array',
+                    'minItems' => 1,
+                    'items' => [
+                        'type' => 'string',
+                        'minLength' => 1,
+                    ],
+                    'description' => 'Batch of exact declared HTTP-capable operation names to apply atomically in one write. Mutually exclusive with `operation`.',
                 ],
                 'dry_run' => self::dryRunField(),
             ],
         ];
+    }
+
+    /**
+     * Parses and validates mutually exclusive `operation` (single) or `operations` (batch) targets.
+     *
+     * @param array<string, mixed> $input
+     *
+     * @return array{ok: true, batch: bool, targets: non-empty-list<string>}|array{ok: false, error: string}
+     */
+    private static function parseTargets(array $input): array
+    {
+        $hasSingle = \array_key_exists('operation', $input);
+        $hasBatch = \array_key_exists('operations', $input);
+
+        if ($hasSingle && $hasBatch) {
+            return ['ok' => false, 'error' => 'Pass either `operation` or `operations`, not both.'];
+        }
+        if (!$hasSingle && !$hasBatch) {
+            return ['ok' => false, 'error' => 'An operation name is required: pass either `operation` or `operations`.'];
+        }
+
+        if ($hasSingle) {
+            $name = \is_string($input['operation']) ? trim($input['operation']) : '';
+            if ($name === '') {
+                return ['ok' => false, 'error' => 'An operation name is required.'];
+            }
+
+            return ['ok' => true, 'batch' => false, 'targets' => [$name]];
+        }
+
+        $rawList = $input['operations'];
+        if (!\is_array($rawList) || !array_is_list($rawList) || $rawList === []) {
+            return ['ok' => false, 'error' => "'operations' must be a non-empty list of operation names."];
+        }
+
+        $targets = [];
+        $seen = [];
+        foreach ($rawList as $raw) {
+            if (!\is_string($raw) || trim($raw) === '') {
+                return ['ok' => false, 'error' => "'operations' must contain only non-empty operation name strings."];
+            }
+            $trimmed = trim($raw);
+            if (isset($seen[$trimmed])) {
+                return ['ok' => false, 'error' => "Duplicate operation «{$trimmed}» in 'operations'."];
+            }
+            $seen[$trimmed] = true;
+            $targets[] = $trimmed;
+        }
+
+        return ['ok' => true, 'batch' => true, 'targets' => $targets];
     }
 
     /**
@@ -223,15 +281,20 @@ final readonly class HttpExposureOperations implements CommandProvider
      */
     private function expose(array $input, bool $preview): array
     {
-        $name = \is_string($input['operation'] ?? null) ? trim($input['operation']) : '';
-        if ($name === '') {
-            return ['ok' => false, 'error' => 'An operation name is required.'];
+        $parsed = self::parseTargets($input);
+        if (!$parsed['ok']) {
+            return $parsed;
         }
-        if ($name === '*') {
-            return [
-                'ok' => false,
-                'error' => 'Wildcard "*" cannot be added through http:expose: name each operation explicitly or edit config/http.php by hand.',
-            ];
+        $targets = $parsed['targets'];
+        $batch = $parsed['batch'];
+
+        foreach ($targets as $name) {
+            if ($name === '*') {
+                return [
+                    'ok' => false,
+                    'error' => 'Wildcard "*" cannot be added through http:expose: name each operation explicitly or edit config/http.php by hand.',
+                ];
+            }
         }
 
         $root = $this->resolveRoot();
@@ -240,48 +303,71 @@ final readonly class HttpExposureOperations implements CommandProvider
             return ['ok' => false, 'error' => $loaded['error']];
         }
 
-        $declared = $this->declaredOperations($root);
-        $operation = $declared[$name] ?? null;
-        if (!$operation instanceof Operation) {
-            $httpCandidates = array_values(array_map(
-                static fn (Operation $op): string => $op->name,
-                array_filter($declared, static fn (Operation $op): bool => $op->supportsSurface('http')),
-            ));
-            sort($httpCandidates);
-
-            return [
-                'ok' => false,
-                'error' => "Operation «{$name}» is not declared by this house's plugins or operations.",
-                'available_http_operations' => $httpCandidates,
-            ];
-        }
-
-        if (!$operation->supportsSurface('http')) {
-            return [
-                'ok' => false,
-                'error' => "Operation «{$name}» does not declare the 'http' surface and cannot be exposed in config/http.php.",
-            ];
-        }
-
-        $guardError = $this->guardRefusal($operation);
-        if ($guardError !== null) {
-            return ['ok' => false, 'error' => $guardError];
+        $validationError = $this->validateExposableTargets($root, $targets);
+        if ($validationError !== null) {
+            return $validationError;
         }
 
         $current = $loaded['expose'];
-        if (\in_array($name, $current, true)) {
+        $added = array_values(array_filter(
+            $targets,
+            static fn (string $name): bool => !\in_array($name, $current, true),
+        ));
+        if ($added === []) {
             return [
                 'ok' => true,
-                'operation' => $name,
+                ...($batch ? ['operations' => $targets] : ['operation' => $targets[0]]),
                 'declared_in' => 'config/http.php',
                 'already_exposed' => true,
                 'exposed' => $current,
             ];
         }
 
-        $updated = [...$current, $name];
+        $updated = [...$current, ...$added];
 
-        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $name, exposed: true, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
+        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $targets, $added, $batch, exposed: true, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
+    }
+
+    /**
+     * Validates every target in `$targets` before any byte of `config/http.php` is touched (atomic, fail-closed).
+     *
+     * @param non-empty-list<string> $targets
+     *
+     * @return array<string, mixed>|null
+     */
+    private function validateExposableTargets(string $root, array $targets): ?array
+    {
+        $declared = $this->declaredOperations($root);
+        foreach ($targets as $name) {
+            $operation = $declared[$name] ?? null;
+            if (!$operation instanceof Operation) {
+                $httpCandidates = array_values(array_map(
+                    static fn (Operation $op): string => $op->name,
+                    array_filter($declared, static fn (Operation $op): bool => $op->supportsSurface('http')),
+                ));
+                sort($httpCandidates);
+
+                return [
+                    'ok' => false,
+                    'error' => "Operation «{$name}» is not declared by this house's plugins or operations.",
+                    'available_http_operations' => $httpCandidates,
+                ];
+            }
+
+            if (!$operation->supportsSurface('http')) {
+                return [
+                    'ok' => false,
+                    'error' => "Operation «{$name}» does not declare the 'http' surface and cannot be exposed in config/http.php.",
+                ];
+            }
+
+            $guardError = $this->guardRefusal($operation);
+            if ($guardError !== null) {
+                return ['ok' => false, 'error' => $guardError];
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -291,10 +377,12 @@ final readonly class HttpExposureOperations implements CommandProvider
      */
     private function unexpose(array $input, bool $preview): array
     {
-        $name = \is_string($input['operation'] ?? null) ? trim($input['operation']) : '';
-        if ($name === '') {
-            return ['ok' => false, 'error' => 'An operation name is required.'];
+        $parsed = self::parseTargets($input);
+        if (!$parsed['ok']) {
+            return $parsed;
         }
+        $targets = $parsed['targets'];
+        $batch = $parsed['batch'];
 
         $root = $this->resolveRoot();
         $loaded = $this->loadHttpConfig($root);
@@ -303,10 +391,14 @@ final readonly class HttpExposureOperations implements CommandProvider
         }
 
         $current = $loaded['expose'];
-        if (!\in_array($name, $current, true)) {
+        $removed = array_values(array_filter(
+            $targets,
+            static fn (string $name): bool => \in_array($name, $current, true),
+        ));
+        if ($removed === []) {
             return [
                 'ok' => true,
-                'operation' => $name,
+                ...($batch ? ['operations' => $targets] : ['operation' => $targets[0]]),
                 'declared_in' => 'config/http.php',
                 'already_absent' => true,
                 'exposed' => $current,
@@ -315,10 +407,10 @@ final readonly class HttpExposureOperations implements CommandProvider
 
         $updated = array_values(array_filter(
             $current,
-            static fn (string $entry): bool => $entry !== $name,
+            static fn (string $entry): bool => !\in_array($entry, $removed, true),
         ));
 
-        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $name, exposed: false, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
+        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $targets, $removed, $batch, exposed: false, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
     }
 
     /**
@@ -518,7 +610,9 @@ final readonly class HttpExposureOperations implements CommandProvider
     }
 
     /**
-     * @param list<string> $updated
+     * @param list<string>           $updated
+     * @param non-empty-list<string> $targets
+     * @param list<string>           $delta
      *
      * @return array<string, mixed>
      */
@@ -527,26 +621,30 @@ final readonly class HttpExposureOperations implements CommandProvider
         string $file,
         string $source,
         array $updated,
-        string $operation,
+        array $targets,
+        array $delta,
+        bool $batch,
         bool $exposed,
         bool $openApiMounted,
         bool $preview,
     ): array {
+        $addByHand = $batch ? implode(', ', $targets) : $targets[0];
         $rewritten = self::rewriteExposeList($source, $updated);
         if ($rewritten === null) {
             return [
                 'ok' => false,
                 'error' => 'The shape of config/http.php is not one http:expose recognises, so it was not edited blind.',
-                'add_by_hand' => $operation,
+                'add_by_hand' => $addByHand,
             ];
         }
 
-        $writeResult = $this->writeConfigFile($root, $file, $rewritten, recovery: !$exposed, addByHand: $operation, previewOf: $preview ? $source : null);
+        $writeResult = $this->writeConfigFile($root, $file, $rewritten, recovery: !$exposed, addByHand: $addByHand, previewOf: $preview ? $source : null);
         if (!$writeResult['ok']) {
             return $writeResult;
         }
+        $subject = $batch ? ['operations' => $targets] : ['operation' => $targets[0]];
         if ($preview) {
-            return ['ok' => true, 'operation' => $operation, 'would_expose' => $updated, ...$writeResult['said']];
+            return ['ok' => true, ...$subject, 'would_expose' => $updated, ...$writeResult['said']];
         }
 
         $hint = $exposed
@@ -557,7 +655,8 @@ final readonly class HttpExposureOperations implements CommandProvider
 
         return [
             'ok' => true,
-            'operation' => $operation,
+            ...$subject,
+            ...($batch ? [($exposed ? 'added' : 'removed') => $delta] : []),
             'exposed' => $updated,
             'declared_in' => 'config/http.php',
             ...$writeResult['said'],
@@ -625,99 +724,7 @@ final readonly class HttpExposureOperations implements CommandProvider
      */
     public static function rewriteOpenApiSetting(string $source, string|false $target): ?string
     {
-        $tokens = token_get_all($source);
-        $count = \count($tokens);
-        $offsets = [];
-        $cursor = 0;
-        for ($i = 0; $i < $count; ++$i) {
-            $offsets[$i] = $cursor;
-            $text = \is_array($tokens[$i]) ? $tokens[$i][1] : $tokens[$i];
-            $cursor += \strlen($text);
-        }
-
-        $returnIndex = null;
-        for ($i = 0; $i < $count; ++$i) {
-            if (\is_array($tokens[$i]) && $tokens[$i][0] === \T_RETURN) {
-                $returnIndex = $i;
-                break;
-            }
-        }
-        if ($returnIndex === null) {
-            return null;
-        }
-
-        $rootOpen = self::nextSignificant($tokens, $returnIndex + 1);
-        if ($rootOpen === null || $tokens[$rootOpen] !== '[') {
-            return null;
-        }
-
-        $rootClose = self::matchingBracket($tokens, $rootOpen);
-        if ($rootClose === null) {
-            return null;
-        }
-
-        $formatted = $target === false ? 'false' : var_export($target, true);
-        $matches = [];
-        $depth = 0;
-        for ($i = $rootOpen; $i <= $rootClose; ++$i) {
-            $tok = $tokens[$i];
-            if ($tok === '[' || $tok === '(') {
-                ++$depth;
-                continue;
-            }
-            if ($tok === ']' || $tok === ')') {
-                --$depth;
-                if ($depth === 0) {
-                    break;
-                }
-                continue;
-            }
-
-            if ($depth !== 1 || !\is_array($tok) || $tok[0] !== \T_CONSTANT_ENCAPSED_STRING) {
-                continue;
-            }
-
-            if (self::unquoteString($tok[1]) !== 'openapi') {
-                continue;
-            }
-
-            $arrow = self::nextSignificant($tokens, $i + 1);
-            if ($arrow === null || !\is_array($tokens[$arrow]) || $tokens[$arrow][0] !== \T_DOUBLE_ARROW) {
-                continue;
-            }
-
-            $valIndex = self::nextSignificant($tokens, $arrow + 1);
-            if ($valIndex === null || !\is_array($tokens[$valIndex])) {
-                return null;
-            }
-            $valKind = $tokens[$valIndex][0];
-            $valText = $tokens[$valIndex][1];
-            if (
-                $valKind !== \T_CONSTANT_ENCAPSED_STRING
-                && !($valKind === \T_STRING && \in_array(strtolower($valText), ['false', 'null'], true))
-            ) {
-                return null;
-            }
-
-            $matches[] = [$offsets[$valIndex], $offsets[$valIndex] + \strlen($valText)];
-        }
-
-        if (\count($matches) > 1) {
-            return null;
-        }
-
-        if (\count($matches) === 1) {
-            [$start, $end] = $matches[0];
-
-            return substr($source, 0, $start) . $formatted . substr($source, $end);
-        }
-
-        $beforeClose = substr($source, 0, $offsets[$rootClose]);
-        $trimmedBefore = rtrim($beforeClose);
-        $needsComma = $trimmedBefore !== '' && !str_ends_with($trimmedBefore, ',') && !str_ends_with($trimmedBefore, '[');
-        $insertion = ($needsComma ? ',' : '') . "\n    'openapi' => {$formatted},\n";
-
-        return $trimmedBefore . $insertion . substr($source, $offsets[$rootClose]);
+        return HttpConfigRewriter::rewriteOpenApiSetting($source, $target);
     }
 
     /**
@@ -729,134 +736,6 @@ final readonly class HttpExposureOperations implements CommandProvider
      */
     public static function rewriteExposeList(string $source, array $updated): ?string
     {
-        $tokens = token_get_all($source);
-        $count = \count($tokens);
-        $offsets = [];
-        $cursor = 0;
-        for ($i = 0; $i < $count; ++$i) {
-            $offsets[$i] = $cursor;
-            $text = \is_array($tokens[$i]) ? $tokens[$i][1] : $tokens[$i];
-            $cursor += \strlen($text);
-        }
-
-        $returnIndex = null;
-        for ($i = 0; $i < $count; ++$i) {
-            if (\is_array($tokens[$i]) && $tokens[$i][0] === \T_RETURN) {
-                $returnIndex = $i;
-                break;
-            }
-        }
-        if ($returnIndex === null) {
-            return null;
-        }
-
-        $rootOpen = self::nextSignificant($tokens, $returnIndex + 1);
-        if ($rootOpen === null || $tokens[$rootOpen] !== '[') {
-            return null;
-        }
-
-        $matches = [];
-        $depth = 0;
-        for ($i = $rootOpen; $i < $count; ++$i) {
-            $tok = $tokens[$i];
-            if ($tok === '[' || $tok === '(') {
-                ++$depth;
-                continue;
-            }
-            if ($tok === ']' || $tok === ')') {
-                --$depth;
-                if ($depth === 0) {
-                    break;
-                }
-                continue;
-            }
-
-            if ($depth !== 1 || !\is_array($tok) || $tok[0] !== \T_CONSTANT_ENCAPSED_STRING) {
-                continue;
-            }
-
-            $key = self::unquoteString($tok[1]);
-            if ($key !== 'expose') {
-                continue;
-            }
-
-            $arrow = self::nextSignificant($tokens, $i + 1);
-            if ($arrow === null || !\is_array($tokens[$arrow]) || $tokens[$arrow][0] !== \T_DOUBLE_ARROW) {
-                continue;
-            }
-
-            $listOpen = self::nextSignificant($tokens, $arrow + 1);
-            if ($listOpen === null || $tokens[$listOpen] !== '[') {
-                return null;
-            }
-
-            $listClose = self::matchingBracket($tokens, $listOpen);
-            if ($listClose === null) {
-                return null;
-            }
-
-            $matches[] = [$offsets[$listOpen], $offsets[$listClose] + 1];
-        }
-
-        if (\count($matches) !== 1) {
-            return null;
-        }
-
-        [$start, $end] = $matches[0];
-        $formatted = $updated === []
-            ? '[]'
-            : "[\n" . implode("\n", array_map(
-                static fn (string $entry): string => '        ' . var_export($entry, true) . ',',
-                $updated,
-            )) . "\n    ]";
-
-        return substr($source, 0, $start) . $formatted . substr($source, $end);
-    }
-
-    /** @param list<array{0: int, 1: string, 2: int}|string> $tokens */
-    private static function nextSignificant(array $tokens, int $from): ?int
-    {
-        $count = \count($tokens);
-        for ($i = $from; $i < $count; ++$i) {
-            if (\is_array($tokens[$i]) && \in_array($tokens[$i][0], [\T_WHITESPACE, \T_COMMENT, \T_DOC_COMMENT], true)) {
-                continue;
-            }
-
-            return $i;
-        }
-
-        return null;
-    }
-
-    /** @param list<array{0: int, 1: string, 2: int}|string> $tokens */
-    private static function matchingBracket(array $tokens, int $openIndex): ?int
-    {
-        $depth = 0;
-        $count = \count($tokens);
-        for ($i = $openIndex; $i < $count; ++$i) {
-            if ($tokens[$i] === '[') {
-                ++$depth;
-            } elseif ($tokens[$i] === ']') {
-                --$depth;
-                if ($depth === 0) {
-                    return $i;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private static function unquoteString(string $literal): ?string
-    {
-        if (\strlen($literal) < 2) {
-            return null;
-        }
-        $quote = $literal[0];
-        if (($quote !== "'" && $quote !== '"') || $literal[\strlen($literal) - 1] !== $quote) {
-            return null;
-        }
-
-        return substr($literal, 1, -1);
+        return HttpConfigRewriter::rewriteExposeList($source, $updated);
     }
 }

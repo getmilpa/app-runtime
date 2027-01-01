@@ -591,6 +591,10 @@ final class HouseRouteObserver
                 // declaration to compare it with. Read from the declarations; no process is started for this.
                 $entry['surface'] = ['kind' => 'visual', 'screen' => $screen];
             }
+            $html = self::htmlMetrics($answer['html'] ?? null);
+            if ($html !== null) {
+                $entry['html'] = $html;
+            }
             // A page longer than the house read is not judged on the part it read.
             $content = $page !== null && \strlen($page) === $entry['bytes'] ? $this->content($root, $subject, $page, $confined, $secretsRoot) : null;
             if ($content !== null) {
@@ -614,6 +618,29 @@ final class HouseRouteObserver
         }
 
         return ['entry' => $entry, 'answer' => $answer];
+    }
+
+    /**
+     * Validates structural HTML metrics reported by `house-observe.php` for a served HTML response.
+     *
+     * @return array{focusable_elements: int, inline_styles: int, inline_scripts: int}|null
+     */
+    private static function htmlMetrics(mixed $raw): ?array
+    {
+        if (
+            !\is_array($raw)
+            || !\is_int($raw['focusable_elements'] ?? null) || $raw['focusable_elements'] < 0
+            || !\is_int($raw['inline_styles'] ?? null) || $raw['inline_styles'] < 0
+            || !\is_int($raw['inline_scripts'] ?? null) || $raw['inline_scripts'] < 0
+        ) {
+            return null;
+        }
+
+        return [
+            'focusable_elements' => $raw['focusable_elements'],
+            'inline_styles' => $raw['inline_styles'],
+            'inline_scripts' => $raw['inline_scripts'],
+        ];
     }
 
     /**

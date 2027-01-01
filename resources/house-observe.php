@@ -323,12 +323,21 @@ register_shutdown_function(static function () use ($head): void {
             $allow = [...$allow, ...(array) preg_grep('/\A[A-Za-z][\w-]*\z/', array_map('trim', explode(',', substr($line, 6))))];
         }
     }
+    $htmlMetrics = null;
+    if ($status === 200 && \is_string($contentType) && strtolower(trim(explode(';', $contentType, 2)[0])) === 'text/html') {
+        try {
+            require_once __DIR__ . '/../src/Agent/HtmlDocumentMetrics.php';
+            $htmlMetrics = Milpa\AppRuntime\Agent\HtmlDocumentMetrics::inspect($body);
+        } catch (Throwable) {
+        }
+    }
     fwrite(\STDOUT, HOUSE_OBSERVE_MARK . json_encode([
         'ok' => true,
         'status' => \is_int($status) ? $status : null,
         'bytes' => \strlen($body),
         'sha256' => hash('sha256', $body),
         'contentType' => $contentType,
+        ...($htmlMetrics !== null ? ['html' => $htmlMetrics] : []),
         ...($allow !== [] ? ['allow' => implode(', ', array_unique($allow))] : []),
         ...($head > 0 ? ['head' => base64_encode(substr($body, 0, $head))] : []),
     ]) . "\n");

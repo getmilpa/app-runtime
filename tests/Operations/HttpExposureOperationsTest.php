@@ -518,6 +518,137 @@ PHP);
         self::assertStringContainsString('http:openapi', (string) ($refused['hint'] ?? ''));
         self::assertFileDoesNotExist($this->root . MachineOverlay::RUTA);
     }
+
+    public function testBatchExposeAndUnexposeApplyAtomicallyWithOneBootCheck(): void
+    {
+        $bootChecks = 0;
+        $container = new DIContainer();
+        $container->registerService(BootWitnessInterface::class, new class ($bootChecks) implements BootWitnessInterface {
+            public function __construct(private int &$count)
+            {
+            }
+
+            public function writeIfItBoots(array $writes, callable $commit, bool $recovery = false, array $deletes = []): array
+            {
+                ++$this->count;
+                $commit();
+
+                return ['refused' => null, 'said' => ['boot_checked' => true]];
+            }
+        });
+
+        $expose = $this->op('http:expose', $container)->handler;
+        $unexpose = $this->op('http:unexpose', $container)->handler;
+
+        // Schema removes required:['operation'], keeps additionalProperties:false, declares both operation and operations.
+        $schema = $this->op('http:expose')->inputSchema;
+        self::assertArrayNotHasKey('required', $schema);
+        self::assertFalse($schema['additionalProperties']);
+        self::assertSame('array', $schema['properties']['operations']['type']);
+        self::assertSame(1, $schema['properties']['operations']['minItems']);
+
+        // Dry run previews the batch without writing or incrementing boot checks against disk.
+        $before = (string) file_get_contents($this->root . '/config/http.php');
+        $preview = $expose(['operations' => ['demo:public_read', 'demo:public_second'], 'dry_run' => true]);
+        self::assertTrue($preview['ok']);
+        self::assertTrue($preview['dry_run']);
+        self::assertSame(['demo:public_read', 'demo:public_second'], $preview['operations']);
+        self::assertSame(['demo:public_read', 'demo:public_second'], $preview['would_expose']);
+        self::assertArrayHasKey('would_write', $preview);
+        self::assertSame($before, (string) file_get_contents($this->root . '/config/http.php'));
+
+        // Actual batch expose runs ONE boot check and writes BOTH operations atomically.
+        $bootChecks = 0;
+        $first = $expose(['operations' => ['demo:public_read', 'demo:public_second']]);
+        self::assertTrue($first['ok'], json_encode($first) ?: '');
+        self::assertSame(1, $bootChecks);
+        self::assertSame(['demo:public_read', 'demo:public_second'], $first['operations']);
+        self::assertSame(['demo:public_read', 'demo:public_second'], $first['added']);
+        self::assertSame(['demo:public_read', 'demo:public_second'], $first['exposed']);
+        self::assertSame('config/http.php', $first['declared_in']);
+        self::assertSame(['demo:public_read', 'demo:public_second'], (require $this->root . '/config/http.php')['expose']);
+
+        // Full no-op batch expose returns already_exposed with ZERO boot checks.
+        $noop = $expose(['operations' => ['demo:public_read', 'demo:public_second']]);
+        self::assertTrue($noop['ok']);
+        self::assertTrue($noop['already_exposed']);
+        self::assertSame(['demo:public_read', 'demo:public_second'], $noop['operations']);
+        self::assertSame(1, $bootChecks);
+
+        // Partial batch unexpose removes only present entries in one write.
+        $partial = $unexpose(['operations' => ['demo:public_read', 'demo:absent_op']]);
+        self::assertTrue($partial['ok']);
+        self::assertSame(2, $bootChecks);
+        self::assertSame(['demo:public_read', 'demo:absent_op'], $partial['operations']);
+        self::assertSame(['demo:public_read'], $partial['removed']);
+        self::assertSame(['demo:public_second'], $partial['exposed']);
+
+        // Partial overlap batch expose adds only the missing one without duplicating the exposed one.
+        $readded = $expose(['operations' => ['demo:public_second', 'demo:public_read']]);
+        self::assertTrue($readded['ok']);
+        self::assertSame(3, $bootChecks);
+        self::assertSame(['demo:public_read'], $readded['added']);
+        self::assertSame(['demo:public_second', 'demo:public_read'], $readded['exposed']);
+
+        // Full batch unexpose removes both in one boot check.
+        $cleared = $unexpose(['operations' => ['demo:public_read', 'demo:public_second']]);
+        self::assertTrue($cleared['ok']);
+        self::assertSame(4, $bootChecks);
+        self::assertSame(['demo:public_read', 'demo:public_second'], $cleared['removed']);
+        self::assertSame([], $cleared['exposed']);
+
+        // Idempotent batch unexpose when all absent performs zero boot checks.
+        $alreadyGone = $unexpose(['operations' => ['demo:public_read', 'demo:public_second']]);
+        self::assertTrue($alreadyGone['ok']);
+        self::assertTrue($alreadyGone['already_absent']);
+        self::assertSame(['demo:public_read', 'demo:public_second'], $alreadyGone['operations']);
+        self::assertSame(4, $bootChecks);
+    }
+
+    public function testBatchExposeAndUnexposeFailClosedAtomicallyWithZeroBytesWritten(): void
+    {
+        $before = (string) file_get_contents($this->root . '/config/http.php');
+        $expose = $this->op('http:expose')->handler;
+        $unexpose = $this->op('http:unexpose')->handler;
+
+        $cases = [
+            'both operation and operations' => ['operation' => 'demo:public_read', 'operations' => ['demo:public_second']],
+            'neither operation nor operations' => [],
+            'empty operations list' => ['operations' => []],
+            'associative non-list operations' => ['operations' => ['a' => 'demo:public_read']],
+            'non-array operations' => ['operations' => 'demo:public_read'],
+            'blank element in operations' => ['operations' => ['demo:public_read', '   ']],
+            'non-string element in operations' => ['operations' => ['demo:public_read', 42]],
+            'duplicate after trimming' => ['operations' => ['demo:public_read', ' demo:public_read ']],
+            'wildcard entry in batch' => ['operations' => ['demo:public_read', '*']],
+            'undeclared entry in batch' => ['operations' => ['demo:public_read', 'demo:missing']],
+            'non-http entry in batch' => ['operations' => ['demo:public_read', 'demo:cli_only']],
+            'guarded entry without policy in batch' => ['operations' => ['demo:public_read', 'demo:scoped_read']],
+        ];
+
+        foreach ($cases as $label => $input) {
+            $res = $expose($input);
+            self::assertFalse($res['ok'], "Expected refusal for {$label}");
+            self::assertSame($before, (string) file_get_contents($this->root . '/config/http.php'), "Zero bytes written for {$label}");
+            if ($label === 'undeclared entry in batch') {
+                self::assertContains('demo:public_read', $res['available_http_operations']);
+                self::assertContains('demo:public_second', $res['available_http_operations']);
+            }
+        }
+
+        // Unexpose also rejects malformed/ambiguous/duplicate inputs without touching disk.
+        foreach ([
+            ['operation' => 'demo:public_read', 'operations' => ['demo:public_second']],
+            [],
+            ['operations' => []],
+            ['operations' => ['a' => 'demo:public_read']],
+            ['operations' => ['demo:public_read', '']],
+            ['operations' => ['demo:public_read', ' demo:public_read ']],
+        ] as $badUnexpose) {
+            self::assertFalse($unexpose($badUnexpose)['ok']);
+        }
+        self::assertSame($before, (string) file_get_contents($this->root . '/config/http.php'));
+    }
 }
 
 /** @internal Test fixture provider declaring public, scoped, CLI-only, and unjudgable operations. */
@@ -529,6 +660,14 @@ final class StubHttpExposureProvider implements CommandProvider
             new Operation(
                 name: 'demo:public_read',
                 description: 'Public HTTP read operation',
+                handler: static fn (array $input): array => ['ok' => true],
+                inputSchema: ['type' => 'object', 'properties' => []],
+                effects: EffectProfile::readOnly(),
+                surfaces: ['cli', 'mcp', 'http'],
+            ),
+            new Operation(
+                name: 'demo:public_second',
+                description: 'Second public HTTP read operation',
                 handler: static fn (array $input): array => ['ok' => true],
                 inputSchema: ['type' => 'object', 'properties' => []],
                 effects: EffectProfile::readOnly(),

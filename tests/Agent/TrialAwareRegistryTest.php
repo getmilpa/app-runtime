@@ -15,8 +15,10 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\Agent\AutonomyMode;
+use Milpa\Agent\ProgressReceipt;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\ConsentBridge;
+use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\AppRuntime\Agent\TrialAwareRegistry;
 use Milpa\AppRuntime\Agent\TrialRouter;
 use Milpa\AppRuntime\Agent\TrialRunner;
@@ -503,6 +505,117 @@ final class TrialAwareRegistryTest extends TestCase
         self::assertFileDoesNotExist($root . '/host-touched.txt', 'B1: the host tree is untouched');
         self::assertFalse($result->data['output']['net'] ?? true, 'the trial reached no network');
         self::assertSame(0, $llamadas);
+    }
+
+    public function testProposalIdentitiesBlockSameBaselineGamingAndRecognizePostPromotionRebuilds(): void
+    {
+        $runner = new TrialRunner(bwrap: $this->fakeExecBwrap());
+        $root = $this->root();
+        $events = new InMemoryEventStore();
+        $sessions = new SessionStore($events);
+        $sessions->start('s-1', 'goal', AutonomyMode::Ask);
+
+        $inner = new ToolRegistry(new NullLogger());
+        $inner->register('implement', 'edits a file', ['type' => 'object'], static fn (): array => ['ok' => true]);
+        $op = new Operation(
+            name: 'implement',
+            description: 'edits a file',
+            handler: static fn (array $i): array => ['ok' => true],
+            mutating: true,
+            effects: new EffectProfile(
+                mutation: Mutation::Persistent,
+                externality: Externality::None,
+                reversibility: Reversibility::Compensatable,
+                authority: Authority::WriteAsUser,
+                subject: Subject::Executable,
+            ),
+        );
+        $router = new TrialRouter($root, $runner, \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
+        $registry = new TrialAwareRegistry($inner, $router, [$op], $sessions, 's-1');
+
+        $recordToolCall = static function (array $args, \Milpa\ToolRuntime\ToolResult $result) use ($sessions): int {
+            $stream = $sessions->stream('s-1');
+            $obsSeq = null;
+            for ($i = \count($stream) - 1; $i >= 0; --$i) {
+                if ($stream[$i]->type === 'session.effect_observed') {
+                    $obsSeq = $stream[$i]->seq;
+                    break;
+                }
+            }
+            self::assertIsInt($obsSeq);
+            $sessions->recordToolCall(
+                's-1',
+                'implement',
+                $args,
+                (string) json_encode($result->data, \JSON_THROW_ON_ERROR),
+                ok: $result->success,
+                mutating: true,
+                effectObservationSeq: $obsSeq,
+            );
+            $after = $sessions->stream('s-1');
+
+            return $after[array_key_last($after)]->seq;
+        };
+
+        // Step 1: trial w1 writes touched.txt on host epoch 1.
+        $args1 = ['key' => 'a', 'workspace' => 'new'];
+        $first = $registry->call('implement', $args1);
+        self::assertTrue($first->success, (string) $first->error);
+        $ws1 = (string) ($first->meta['trial']['workspace'] ?? '');
+        self::assertNotSame('', $ws1);
+        $seqAfterFirst = $recordToolCall($args1, $first);
+
+        $firstReceipt = ProgressReceipt::of($sessions->stream('s-1'), 0, $seqAfterFirst);
+        self::assertSame(1, $firstReceipt->newArtifacts);
+        self::assertSame(ProgressReceipt::ADVANCING, $firstReceipt->progress);
+
+        // Same-baseline anti-gaming control: a second fresh trial materialized from the SAME host state
+        // producing the exact same bytes MUST yield the same proposal artifact identity (newArtifacts = 0).
+        $probe = new SessionProgressProbe($events, 's-1');
+        $args2 = ['key' => 'b', 'workspace' => 'new'];
+        $second = $registry->call('implement', $args2);
+        self::assertTrue($second->success, (string) $second->error);
+        $ws2 = (string) ($second->meta['trial']['workspace'] ?? '');
+        self::assertNotSame($ws1, $ws2);
+        $seqAfterSecond = $recordToolCall($args2, $second);
+
+        $sameBaselineReceipt = ProgressReceipt::of($sessions->stream('s-1'), $seqAfterFirst, $seqAfterSecond);
+        self::assertSame(0, $sameBaselineReceipt->newArtifacts, 'same-baseline duplicate trial must not count as a new artifact');
+        self::assertSame(ProgressReceipt::STALLED, $sameBaselineReceipt->progress);
+
+        // Post-promotion rebuild control: host advances (another file B lands on the host), then a fresh trial
+        // replays the exact same edit on the updated baseline -> MUST yield a NEW proposal artifact identity (newArtifacts = 1).
+        file_put_contents($root . '/src/B.php', "<?php // promoted from sibling trial\n");
+        $args3 = ['key' => 'a', 'workspace' => 'new'];
+        $third = $registry->call('implement', $args3);
+        self::assertTrue($third->success, (string) $third->error);
+        $ws3 = (string) ($third->meta['trial']['workspace'] ?? '');
+        self::assertNotSame($ws1, $ws3);
+        self::assertNotSame($ws2, $ws3);
+        $seqAfterThird = $recordToolCall($args3, $third);
+
+        $streamAfterThird = $sessions->stream('s-1');
+        $effects = array_values(array_filter($streamAfterThird, static fn ($e): bool => $e->type === 'session.effect_observed'));
+        self::assertCount(3, $effects);
+        self::assertSame(
+            $effects[0]->payload['observation']['artifacts'],
+            $effects[1]->payload['observation']['artifacts'],
+            'same baseline produces identical proposal artifact identity',
+        );
+        self::assertNotSame(
+            $effects[0]->payload['observation']['artifacts'],
+            $effects[2]->payload['observation']['artifacts'],
+            'updated host baseline produces distinct proposal artifact identity',
+        );
+
+        $postPromotionReceipt = ProgressReceipt::of($streamAfterThird, $seqAfterSecond, $seqAfterThird);
+        self::assertSame(1, $postPromotionReceipt->newArtifacts, 'post-promotion rebuild on updated host baseline must produce a new proposal artifact identity');
+        self::assertSame(ProgressReceipt::ADVANCING, $postPromotionReceipt->progress);
+
+        $probeResult = $probe->afterStep(2);
+        self::assertNotNull($probeResult);
+        self::assertFalse($probeResult['stalled']);
+        self::assertSame('recovered', $probeResult['recovery'] ?? null);
     }
 
     private function fakeExecBwrap(): string

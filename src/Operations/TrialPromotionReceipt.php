@@ -26,13 +26,19 @@ final readonly class TrialPromotionReceipt
     /**
      * Observe the actual house after collapse. Seeding has to precede the first request.
      *
-     * @param array{unjudged: list<array<string, mixed>>, room?: string} $routes
-     * @param array<string, mixed>                                       $directRecord
+     * @param array{unjudged: list<array<string, mixed>>, room?: string}                    $routes
+     * @param array<string, mixed>                                                          $directRecord
+     * @param list<array{workspace: string, files: list<string>, conflicts?: list<string>}> $otherTrials
      *
      * @return array<string, mixed>
      */
-    public static function describe(TrialPromotionPlan $plan, ?HouseRouteObserver $observer, array $routes, array $directRecord): array
-    {
+    public static function describe(
+        TrialPromotionPlan $plan,
+        ?HouseRouteObserver $observer,
+        array $routes,
+        array $directRecord,
+        array $otherTrials = [],
+    ): array {
         // THE HOUSE LOOKS AT WHAT LANDED (greenhouse decisions/0494). A route is code, and this process booted
         // before that code existed — so a fresh process of the house requests the GET routes the touched
         // plugins declare, through its own front controller, and the receipt says what the house answered.
@@ -72,10 +78,37 @@ final readonly class TrialPromotionReceipt
             // (greenhouse decisions/0626, Rod's answer (a); the boot check's `boot_room`, decisions/0607).
             ...(isset($routes['room']) ? ['route_room' => $routes['room']] : []),
             ...(isset($observation['error']) ? ['observation_error' => $observation['error']] : []),
+            ...($otherTrials !== [] ? ['other_trials_with_changes' => $otherTrials] : []),
             ...$directRecord,
             'note' => 'Promoted into the house. What the trial observed (served, passed) was observed in the '
-                . 'copy; observe it here before claiming it about the house.' . self::whatTheHouseSowed($sown['seeded']) . self::whatTheHouseSaw($observation),
+                . 'copy; observe it here before claiming it about the house.' . self::whatTheHouseSowed($sown['seeded']) . self::whatTheHouseSaw($observation) . self::whatOtherTrialsHold($otherTrials),
         ];
+    }
+
+    /**
+     * One concise sentence naming remaining open trials that still hold uncommitted changes, or empty when none do.
+     *
+     * @param list<array{workspace: string, files: list<string>, conflicts?: list<string>}> $otherTrials
+     */
+    private static function whatOtherTrialsHold(array $otherTrials): string
+    {
+        if ($otherTrials === []) {
+            return '';
+        }
+
+        $parts = [];
+        foreach ($otherTrials as $trial) {
+            $files = implode(', ', $trial['files']);
+            $hasConflicts = ($trial['conflicts'] ?? []) !== [];
+            $parts[] = sprintf(
+                '%s (%s — %s)',
+                $trial['workspace'],
+                $files,
+                $hasConflicts ? 'conflicts with updated house, replay in a fresh trial' : 'promote or discard',
+            );
+        }
+
+        return ' Other open trial(s) still hold uncommitted changes: ' . implode('; ', $parts) . '.';
     }
 
     /**
