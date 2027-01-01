@@ -526,11 +526,16 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
             [$report, $run, $question] = $this->settleArtifact($childId, $contract, $run, $report);
         }
 
-        if (self::effectiveTermination($run) === self::STEPS_EXHAUSTED) {
+        $termination = self::effectiveTermination($run);
+        if ($termination === self::STEPS_EXHAUSTED) {
             $report['exhausted'] = true;
             if (self::isExhaustionSentinel($run['answer'])) {
                 $report['report'] = 'El sub-agente se quedó sin pasos antes de terminar.';
             }
+        } elseif ($question === null && $contract === null && $termination !== null && !self::authoredByTheModel($run)) {
+            $report['ok'] = false;
+            $report['termination'] = $termination;
+            $report['error'] = sprintf('the sub-agent ended (%s) before finishing', $termination);
         }
 
         // LA PAUSA DEL HIJO LLEGA AL PADRE CON NOMBRE, no desaparece (falsificador 5 de Q-P19-P).
