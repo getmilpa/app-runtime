@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.259.3](https://github.com/getmilpa/app-runtime/compare/v0.259.2...v0.259.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* batch http:expose, baseline-scoped proposal progress, stale-trial warnings, and HTML route checks ([#1069](https://github.com/getmilpa/app-runtime/issues/1069)) ([23bf9bb](https://github.com/getmilpa/app-runtime/commit/23bf9bb1eaad66a10fcccab83a15026526462d40))
+
 ## [0.259.2](https://github.com/getmilpa/app-runtime/compare/v0.259.1...v0.259.2) (2027-01-01)
 
 
