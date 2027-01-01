@@ -207,19 +207,23 @@ final class SessionToolReceipts
             return;
         }
 
+        // SI LA LLAMADA MUTABA, lo sabe esta compuerta: tiene la operación delante. El stream no lo
+        // guardaba, así que no distinguía mirar de mover — y sin esa distinción no se puede verificar
+        // nada sobre las mutaciones, porque como mutaciones son invisibles.
+        $operacion = $operationFor($tool);
+
         // El vigía ve TODO lo que se ejecutó, incluidas las llamadas de operaciones que esta app no
         // declara: un bucle estéril sobre una herramienta externa gasta el mismo presupuesto.
         $inputWitness = $this->trialRouter?->takeInputCall($this->session->id, $tool, $arguments);
         // A read refused because the session is stalled was told «not now»: the session keeps the refusal, and the
         // loop guard does not hold it against the call (greenhouse decisions/0601).
         if (!$refusingForAStall) {
-            $this->vigiaDeBucle?->anota($tool, $arguments, $result, $ok, $inputWitness);
+            $workspaceMutated = $mutated
+                && !ToolResult::asksForConfirmation($result)
+                && ($operacion === null || $operacion->mutating)
+                && SterileLoopGuard::mutatesWorkspace($tool, $arguments);
+            $this->vigiaDeBucle?->anota($tool, $arguments, $result, $ok, $inputWitness, $workspaceMutated);
         }
-
-        // SI LA LLAMADA MUTABA, lo sabe esta compuerta: tiene la operación delante. El stream no lo
-        // guardaba, así que no distinguía mirar de mover — y sin esa distinción no se puede verificar
-        // nada sobre las mutaciones, porque como mutaciones son invisibles.
-        $operacion = $operationFor($tool);
         if ($operacion?->name === 'sandbox:promote' && $ok) {
             $this->recordPromotion($arguments, $result, $approvedPromotion);
         }

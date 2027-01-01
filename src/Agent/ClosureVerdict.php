@@ -14,8 +14,10 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\Agent\EffectObservation;
 use Milpa\Agent\EvidenceKind;
 use Milpa\Agent\Session;
+use Milpa\Agent\SessionEvent;
 use Milpa\Agent\SessionFacts;
 use Milpa\Agent\SessionStore;
 use Milpa\EventStore\Event;
@@ -150,7 +152,7 @@ final class ClosureVerdict
 
         $promoted = PromotedVerifications::of($stream);
         $artifacts = $promoted->beside(array_values(array_filter($facts->workState()['artifacts'] ?? [], 'is_array')));
-        array_push($reasons, ...self::artifactObligationReasons($artifacts, $promoted, $house, $observation, $summary, $hasEvidence));
+        array_push($reasons, ...self::artifactObligationReasons($artifacts, $promoted, $house, $observation, $summary, $hasEvidence, $ask, $verified !== [], $stream));
         // What the HOUSE saw, apart from what the session's own record lacks: it is said first (below).
         $seen = !$hasTodos && $house !== null && $observation === null && $house['lastChangeSeq'] !== null && $house['reason'] !== null
             ? [$house['reason']] : $notListing;
@@ -164,7 +166,8 @@ final class ClosureVerdict
         if ($worked !== null && !$worked['derived']) {
             array_push($reasons, ...$worked['reasons']);
         }
-        if (!$hasEvidence && $observation === null && !($worked['derived'] ?? false)) {
+        $workedCurrent = $worked !== null && $worked['derived'] && self::workAccepted($worked['verbs'], $ask, $verified !== []);
+        if (!$hasEvidence && $observation === null && !$workedCurrent) {
             $reasons[] = 'no positive verification evidence recorded';
         }
 
@@ -181,7 +184,7 @@ final class ClosureVerdict
         $objectives = $reasons === [] || !$summarized ? []
             : ['objectives' => $summary->objectives($session, $artifacts, $stream, $lasting, $worked['verbs'] ?? [], $owed, $reasons)];
 
-        $form = self::verdictForm($session, $house, $observation, $worked);
+        $form = self::verdictForm($session, $house, $observation, $workedCurrent ? $worked : null);
 
         // WHAT WAS REHEARSED AND NOT APPLIED IS SAID BESIDE THE VERDICT (greenhouse decisions/0605, R2 — decided by Rod
         // on 2026-10-09). A refusal the house answered in a rehearsal no longer holds the closure, so a builder that
@@ -340,6 +343,7 @@ final class ClosureVerdict
      * @param list<array<string, mixed>> $artifacts
      * @param array<string, mixed>|null  $house
      * @param array<string, mixed>|null  $observation
+     * @param list<Event>|null           $stream
      *
      * @return list<string>
      */
@@ -350,7 +354,11 @@ final class ClosureVerdict
         ?array $observation,
         ClosureSummary $summary,
         bool &$hasEvidence,
+        ?StandingAsk $ask,
+        bool $hasVerifiedTodos,
+        ?array $stream,
     ): array {
+        [$calls, $observations] = self::indexStreamEvents($stream);
         $reasons = [];
         foreach (array_filter($artifacts, static fn (array $entry): bool => ($entry['promoted']['state'] ?? null) !== 'current') as $key => $entry) {
             if ($promoted->discardedOnly($entry)) {
@@ -361,14 +369,19 @@ final class ClosureVerdict
                 ? $entry['artifact']['value']
                 : '?';
             $current = ($entry['state'] ?? null) === 'verified';
-            $hasEvidence = $hasEvidence || $current;
+            $verifiedSeq = \is_array($verification) && \is_int($verification['seq'] ?? null) ? $verification['seq'] : null;
+            $hasEvidence = $hasEvidence
+                || ($current && ($ask === null || ($verifiedSeq !== null && $ask->accepts($verifiedSeq, $hasVerifiedTodos))));
             if (\is_array($verification) && ($verification['verified'] ?? null) === false) {
                 $judge = \is_string($verification['operation'] ?? null) ? $verification['operation'] : '?';
                 $reasons[] = $summary->lacks('artifact', $key, "judge {$judge} recorded red for {$artifact}");
                 continue;
             }
             $touched = array_filter($entry['attempts'] ?? [], static fn ($attempt): bool =>
-                ($attempt['mutating'] ?? false) === true && ($attempt['awaitingConfirmation'] ?? null) !== true);
+                \is_array($attempt)
+                && ($attempt['mutating'] ?? false) === true
+                && ($attempt['awaitingConfirmation'] ?? null) !== true
+                && !self::isFailedZeroEffectMake($attempt, $calls, $observations));
             // WHAT NEVER LANDED DOES NOT BIND THE HOUSE (greenhouse decisions/0494 §5). When the house derived its
             // closure, an artifact every mutating attempt of which was a rehearsal or a call that failed is a fact
             // about a copy: the house changed only through what landed, and it observed that served after. Measured
@@ -383,6 +396,120 @@ final class ClosureVerdict
         }
 
         return $reasons;
+    }
+
+    /**
+     * Index recorded tool calls and effect observations by sequence number for constant-time lookup.
+     *
+     * @param list<Event>|null $stream
+     *
+     * @return array{0: array<int, Event>, 1: array<int, Event>}
+     */
+    private static function indexStreamEvents(?array $stream): array
+    {
+        $calls = [];
+        $observations = [];
+        foreach ($stream ?? [] as $event) {
+            if ($event->type === SessionEvent::ToolCalled->value) {
+                $calls[$event->seq] = $event;
+            } elseif ($event->type === SessionEvent::EffectObserved->value) {
+                $observations[$event->seq] = $event;
+            }
+        }
+
+        return [$calls, $observations];
+    }
+
+    /**
+     * Whether a recorded `make` attempt positively proves zero filesystem effect in the house or trial.
+     *
+     * Fails closed whenever the stream, linked effect observation, complete JSON payload, or explicit
+     * file-action list cannot prove that zero files were written or left behind.
+     *
+     * @param array<string, mixed> $attempt
+     * @param array<int, Event>    $calls
+     * @param array<int, Event>    $observations
+     */
+    private static function isFailedZeroEffectMake(
+        array $attempt,
+        array $calls,
+        array $observations,
+    ): bool {
+        if (($attempt['operation'] ?? null) !== 'make' || ($attempt['succeeded'] ?? true) !== false) {
+            return false;
+        }
+        $seq = $attempt['seq'] ?? null;
+        $call = \is_int($seq) ? ($calls[$seq] ?? null) : null;
+        if ($call === null) {
+            return false;
+        }
+        $obsSeq = $call->payload['effectObservationSeq'] ?? null;
+        if ($obsSeq !== null) {
+            $obs = \is_int($obsSeq) ? ($observations[$obsSeq] ?? null) : null;
+            $measured = $obs !== null ? EffectObservation::fromArray($obs->payload['observation'] ?? null) : null;
+            if ($measured === null || !$measured->known || $measured->artifacts !== []) {
+                return false;
+            }
+        }
+        $raw = $call->payload['result'] ?? null;
+        $resultChars = $call->payload['resultChars'] ?? null;
+        if (!\is_string($raw) || $raw === '' || ($resultChars !== null && (!\is_int($resultChars) || $resultChars > mb_strlen($raw)))) {
+            return false;
+        }
+        $decoded = json_decode($raw, true);
+
+        return \is_array($decoded) && !self::makePayloadWroteFiles($decoded);
+    }
+
+    /** @param array<mixed> $decoded */
+    private static function makePayloadWroteFiles(array $decoded): bool
+    {
+        $output = $decoded['output'] ?? null;
+        if ($output !== null && !\is_array($output)) {
+            return true;
+        }
+        $scopes = $output !== null ? [$decoded, $output] : [$decoded];
+        $hasFilesKey = false;
+        foreach ($scopes as $scope) {
+            if (($scope['incomplete'] ?? false) === true) {
+                return true;
+            }
+            foreach (['changed', 'workspace_changed', 'artifacts'] as $key) {
+                if (\array_key_exists($key, $scope) && (!\is_array($scope[$key]) || $scope[$key] !== [])) {
+                    return true;
+                }
+            }
+            if (!\array_key_exists('files', $scope)) {
+                continue;
+            }
+            $hasFilesKey = true;
+            if (!\is_array($scope['files'])) {
+                return true;
+            }
+            foreach ($scope['files'] as $file) {
+                $action = \is_array($file) ? ($file['action'] ?? null) : null;
+                if (!\is_string($action) || !\in_array($action, ['unwritten', 'rolled-back', 'would-create'], true)) {
+                    return true;
+                }
+            }
+        }
+
+        return !$hasFilesKey;
+    }
+
+    /**
+     * Whether executed house work ran after the current goal or post-closure turn boundary.
+     *
+     * @param array<string, array{seq: int, ok: bool, admission: string, ran: ?int, missing: list<string>}> $verbs
+     */
+    private static function workAccepted(array $verbs, ?StandingAsk $ask, bool $hasVerifiedTodos): bool
+    {
+        if ($ask === null) {
+            return true;
+        }
+        $ran = array_filter(array_column($verbs, 'ran'), 'is_int');
+
+        return $ran !== [] && $ask->accepts(max($ran), $hasVerifiedTodos);
     }
 
     /**

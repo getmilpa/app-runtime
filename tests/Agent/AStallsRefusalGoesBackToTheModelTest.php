@@ -245,11 +245,16 @@ final class AStallsRefusalGoesBackToTheModelTest extends TestCase
         self::assertStringNotContainsString('Progress recovery:', $refused->getMessage());
         self::assertSame($cause !== 'scope', $refused instanceof ToolCallRefused);
         if ($refused instanceof ToolCallRefused) {
-            self::assertSame($cause === 'withdrawal', $refused->optionRemoved, 'only a withdrawal says so, and by its own record');
+            self::assertSame(
+                \in_array($cause, ['withdrawal', 'loop'], true),
+                $refused->optionRemoved,
+                'withdrawals and sterile-loop refusals return to the model without ending the leg',
+            );
         }
         if (!\in_array($cause, ['scope', 'withdrawal'], true)) {
             // Those two are turned away before the gate is asked, so it still holds what it last judged.
             self::assertFalse($gate->recoveryRefusalWasHidden($tool));
+            self::assertSame($cause === 'loop', $gate->refusalWasSterileLoop($tool));
         }
         self::assertSame([], $this->ran);
     }

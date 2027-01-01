@@ -69,6 +69,9 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
     /** The tool this gate just refused by READING the house: a fact the model lifts, not a frontier (decisions/0591). */
     private ?string $foreknownRefusedTool = null;
 
+    /** The tool this gate just refused via the sterile-loop guard: returns to the model without ending the leg. */
+    private ?string $loopRefusedTool = null;
+
     /**
      * SUMMARY: The marker every UNJUDGEABLE refusal carries, so audit can tell «I cannot judge this»
      * apart from «I know this is forbidden» — both block the call, but they are NOT the same fact
@@ -207,6 +210,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
     {
         $this->recoveryRefusedTool = null;
         $this->foreknownRefusedTool = null;
+        $this->loopRefusedTool = null;
         $this->trialRouter?->beginInputCall($this->session->id, $tool, $arguments);
 
         // A prerequisite or transition can turn the call back before the catalogue is consulted.
@@ -348,6 +352,8 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
 
         $bucle = $this->vigiaDeBucle?->motivoParaNoRepetir($tool, $arguments);
         if ($bucle !== null && !\in_array($tool, $this->recoveryHiddenTools([$tool]), true)) {
+            $this->loopRefusedTool = $tool;
+
             return $bucle;
         }
 
@@ -452,6 +458,15 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
     public function refusalWasForeknown(string $tool): bool
     {
         return $this->foreknownRefusedTool === $tool;
+    }
+
+    /**
+     * Whether the refusal this gate just gave for the tool came from the sterile-loop guard:
+     * the refusal returns to the model so it can change course instead of aborting the leg.
+     */
+    public function refusalWasSterileLoop(string $tool): bool
+    {
+        return $this->loopRefusedTool === $tool;
     }
 
     /** Only the closed producer bound to this gate can request an append witness.

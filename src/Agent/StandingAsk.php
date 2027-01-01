@@ -65,6 +65,7 @@ final class StandingAsk
         private readonly array $updated = [],
         private readonly array $evidenced = [],
         private readonly ?string $initial = null,
+        private readonly bool $goalChanged = false,
     ) {
         $this->text = implode("\n", $sources);
     }
@@ -79,24 +80,59 @@ final class StandingAsk
         $types = array_column($events, 'type');
         $changes = array_keys($types, 'session.goal_changed', true);
         $last = end($changes);
+        $slice = $last === false ? $events : \array_slice($events, $last + 1);
+        $changedAt = $last === false ? null : $events[$last]->seq;
         $turns = $evidenced = $todos = [];
-        foreach ($last === false ? $events : \array_slice($events, $last + 1) as $event) {
-            if ($event->type === 'session.evidence_recorded') {
+        $closed = false;
+        foreach ($slice as $index => $event) {
+            if (self::closesWork($event)) {
+                $closed = true;
+            } elseif ($event->type === 'session.epilogue_reopened') {
+                $closed = false;
+            } elseif ($event->type === 'session.evidence_recorded') {
                 $evidenced[] = $event->payload['todo'] ?? null;
             } elseif ($event->type === 'session.todo_changed') {
                 $todos[] = $event->payload['id'] ?? null;
             } elseif (self::humanTurn($event)) {
-                $turns[] = $event->payload['content'];
+                $content = $event->payload['content'];
+                $turns[] = $content;
+                $previous = $index > 0 ? $slice[$index - 1] : ($last === false ? null : $events[$last]);
+                if ($closed && self::reopensWork($content, $previous)) {
+                    $changedAt = $event->seq;
+                    $evidenced = $todos = [];
+                    $closed = false;
+                }
             }
         }
 
         return new self(
             [self::goalIn($events), ...$turns],
-            $last === false ? null : $events[$last]->seq,
+            $changedAt,
             array_values(array_filter($todos, 'is_string')),
             array_values(array_filter($evidenced, 'is_string')),
-            \count($changes) === 1 ? self::preloaded($events, $types) : null
+            \count($changes) === 1 ? self::preloaded($events, $types) : null,
+            $last !== false,
         );
+    }
+
+    private static function closesWork(Event $event): bool
+    {
+        // Read the epilogue event by literal type so the optional AI gateway probe is never loaded here.
+        return $event->type === 'session.epilogue_opened'
+            || ($event->type === ClosureVerdict::EVENT && ($event->payload['verified'] ?? null) === true);
+    }
+
+    private static function reopensWork(string $content, ?Event $previous): bool
+    {
+        if (trim($content) === '' || ClosedSessionDoor::isContinuation($content)) {
+            return false;
+        }
+        $after = $previous?->payload['after'] ?? null;
+
+        return !($previous?->type === HouseGoesOn::EVENT
+            && ($previous->payload['by'] ?? null) === 'house'
+            && \in_array($after, HouseGoesOn::AFTER, true)
+            && $content === HouseGoesOn::notice($after));
     }
 
     private static function humanTurn(Event $event): bool
@@ -243,7 +279,7 @@ final class StandingAsk
     {
         $items = [];
         foreach ($this->sources as $index => $source) {
-            array_push($items, ...self::items($source, $index === 0 && $this->changedAt !== null));
+            array_push($items, ...self::items($source, $index === 0 && $this->goalChanged));
         }
 
         return array_values(array_unique($items));
