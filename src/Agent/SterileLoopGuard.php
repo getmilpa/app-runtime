@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\ToolRuntime\ToolResult;
+
 /**
  * Se niega a repetir una llamada que ya falló dos veces con los mismos argumentos (Q-P19-R).
  *
@@ -51,11 +53,14 @@ namespace Milpa\AppRuntime\Agent;
  */
 final class SterileLoopGuard
 {
-    /** @var array<string, array{veces: int, error: string}> huella de la llamada → cuántas veces falló y con qué */
+    /** @var array<string, array{veces: int, error: string, workspace: ?string}> huella de la llamada → cuántas veces falló y con qué */
     private array $fallos = [];
 
-    /** @var array<string, array<string, array{veces: int, error: string, witness: TrialInputWitness}>> */
+    /** @var array<string, array<string, array{veces: int, error: string, witness: TrialInputWitness, workspace: ?string}>> */
     private array $inputFailures = [];
+
+    /** Monotonic counter isolating unnamed standalone trials from the house and from each other. */
+    private int $unmatchedTrials = 0;
 
     /**
      * @param int $tolerancia cuántos fallos idénticos se dejan pasar antes de negarse. Dos por
@@ -67,18 +72,48 @@ final class SterileLoopGuard
     }
 
     /**
+     * Whether a succeeded call to `$tool` with `$arguments` writes real workspace files
+     * (excluding dry runs and multipart staging-only drafts).
+     *
+     * @param array<string, mixed> $arguments
+     */
+    public static function mutatesWorkspace(string $tool, array $arguments): bool
+    {
+        if (!\in_array($tool, ['edit', 'implement', 'make'], true)) {
+            return false;
+        }
+        if (($arguments['dry_run'] ?? false) === true) {
+            return false;
+        }
+
+        return !($tool === 'implement' && \in_array($arguments['mode'] ?? null, ['start', 'append', 'amend', 'reset'], true));
+    }
+
+    /**
      * Lo que una llamada devolvió, para que la siguiente igual se pueda reconocer.
      *
      * @param array<string, mixed> $arguments
-     * @param bool                 $ok        si el runtime pudo ejecutar la herramienta
+     * @param bool                 $ok               si el runtime pudo ejecutar la herramienta
+     * @param ?bool                $workspaceMutated override for whether a succeeded call wrote workspace files
      */
-    public function anota(string $tool, array $arguments, string $result, bool $ok, ?TrialInputWitness $inputWitness = null): void
-    {
+    public function anota(
+        string $tool,
+        array $arguments,
+        string $result,
+        bool $ok,
+        ?TrialInputWitness $inputWitness = null,
+        ?bool $workspaceMutated = null,
+    ): void {
         $huella = $this->huella($tool, $arguments);
         $error = $this->errorDeclarado($result, $ok);
+        $workspace = $this->effectiveWorkspace($arguments, $result);
         if ($inputWitness !== null && ($tool !== $inputWitness->attempt->operation || $arguments !== $inputWitness->attempt->arguments)) {
             $inputWitness = $inputWitness::unknown($inputWitness->attempt);
         }
+
+        $changedWorkspace = $error === null
+            && ($workspaceMutated ?? self::mutatesWorkspace($tool, $arguments))
+            && !ToolResult::asksForConfirmation($result);
 
         // A known input has its own history. Success on repaired bytes cannot clear the earlier
         // bad version, and a changed consultation set cannot hide matching previous failures.
@@ -86,11 +121,15 @@ final class SterileLoopGuard
             $identity = $inputWitness->identity();
             if ($error === null) {
                 unset($this->inputFailures[$huella][$identity]);
+                if ($changedWorkspace) {
+                    $this->invalidateOtherWorkspaceFailures($huella, $workspace);
+                }
             } else {
                 $this->inputFailures[$huella][$identity] = [
                     'veces' => ($this->inputFailures[$huella][$identity]['veces'] ?? 0) + 1,
                     'error' => $error,
                     'witness' => $inputWitness,
+                    'workspace' => $workspace,
                 ];
             }
 
@@ -98,6 +137,9 @@ final class SterileLoopGuard
         }
 
         if ($error === null) {
+            if ($changedWorkspace) {
+                $this->invalidateOtherWorkspaceFailures($huella, $workspace);
+            }
             if ($inputWitness !== null) {
                 // A configured but partial/unknown observer cannot locate the history to clear.
                 return;
@@ -113,7 +155,75 @@ final class SterileLoopGuard
             // El ÚLTIMO error, no el primero: si la herramienta cambió de queja, la que sirve para
             // corregir es la de ahora.
             'error' => $error,
+            'workspace' => $workspace,
         ];
+    }
+
+    /**
+     * Invalidate stale failure counters of OTHER non-test calls after a workspace mutation succeeds,
+     * so retrying a class whose collaborator was just fixed is not blocked as a sterile loop.
+     *
+     * `test` histories stay untouched: a confined test already hashes the entire copy via
+     * {@see TestInputWitness}, and an unwitnessed test retains its conservative failure count.
+     */
+    private function invalidateOtherWorkspaceFailures(string $succeededFingerprint, ?string $succeededWorkspace): void
+    {
+        foreach ($this->fallos as $fingerprint => $entry) {
+            if ($fingerprint === $succeededFingerprint || str_starts_with($fingerprint, 'test|')) {
+                continue;
+            }
+            if ($entry['workspace'] !== $succeededWorkspace) {
+                continue;
+            }
+            unset($this->fallos[$fingerprint]);
+        }
+        foreach ($this->inputFailures as $fingerprint => $entries) {
+            if ($fingerprint === $succeededFingerprint || str_starts_with($fingerprint, 'test|')) {
+                continue;
+            }
+            foreach ($entries as $identity => $failure) {
+                if ($failure['witness'] instanceof TestInputWitness) {
+                    continue;
+                }
+                if ($failure['workspace'] !== $succeededWorkspace) {
+                    continue;
+                }
+                unset($this->inputFailures[$fingerprint][$identity]);
+            }
+            if ($this->inputFailures[$fingerprint] === []) {
+                unset($this->inputFailures[$fingerprint]);
+            }
+        }
+    }
+
+    /**
+     * Resolve the effective workspace of a call from its arguments and result payload:
+     * concrete trial id (`w...`), a unique sentinel for an unpromoted standalone trial, or `null` for the house.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    private function effectiveWorkspace(array $arguments, string $result): ?string
+    {
+        $argWorkspace = $arguments['workspace'] ?? null;
+        if (\is_string($argWorkspace) && preg_match(TrialRouter::WORKSPACE_PATTERN, $argWorkspace) === 1) {
+            return $argWorkspace;
+        }
+
+        $decoded = json_decode($result, true);
+        $unpromotedTrial = \is_array($decoded)
+            && ($decoded['ran_in_trial'] ?? null) === true
+            && ($decoded['applied'] ?? false) !== true;
+
+        if ($argWorkspace === 'new' || $unpromotedTrial) {
+            $resultWorkspace = \is_array($decoded) ? ($decoded['workspace'] ?? null) : null;
+            if (\is_string($resultWorkspace) && preg_match(TrialRouter::WORKSPACE_PATTERN, $resultWorkspace) === 1) {
+                return $resultWorkspace;
+            }
+
+            return 'unmatched-trial:' . (++$this->unmatchedTrials);
+        }
+
+        return null;
     }
 
     /**

@@ -259,6 +259,42 @@ final class SessionToolGateRecoveryTest extends TestCase
         self::assertNotNull($loopRefusal);
         self::assertStringContainsString('cannot run «capabilities_enable» first', $loopRefusal);
         self::assertFalse($gateAfterGrant->refusalWasForeknown('agent_spawn'));
+        self::assertTrue($gateAfterGrant->refusalWasSterileLoop('agent_spawn'));
+    }
+
+    public function testStallAllowsRouteObserveWhileKeepingOtherReadsBlockedAndLoopGuarded(): void
+    {
+        $this->events = new InMemoryEventStore();
+        $this->store = new SessionStore($this->events);
+        $this->store->start('s-1', 'Serve GET /blog', AutonomyMode::Auto);
+        $this->recordStall();
+        $session = $this->store->load('s-1');
+        self::assertNotNull($session);
+
+        $routeObserve = new Operation('route:observe', 'Observe route', static fn (): array => ['ok' => true], effects: EffectProfile::readOnly());
+        $gate = new SessionToolGate(
+            $this->store,
+            $session,
+            [$this->readOp(), $this->mutatingOp(), $routeObserve],
+            vigiaDeBucle: new SterileLoopGuard(),
+        );
+
+        self::assertSame(['inspect'], $gate->recoveryHiddenTools(['inspect', 'route_observe', 'materialize']));
+        self::assertNull($gate->refuse('route_observe', ['path' => '/blog']));
+        self::assertStringStartsWith('Progress recovery:', (string) $gate->refuse('inspect', []));
+
+        // Negative control: succeeding route:observe alone does not clear recovery for ordinary reads.
+        $gate->recorded('route_observe', ['path' => '/blog'], '{"ok":true,"observed":[{"route":"GET /blog","status":500}]}', true);
+        self::assertStringStartsWith('Progress recovery:', (string) $gate->refuse('inspect', []));
+
+        // Negative control: repeated identical failing route:observe calls are still caught by SterileLoopGuard.
+        $badPath = ['path' => '/<path>'];
+        $gate->recorded('route_observe', $badPath, '{"ok":false,"error":"form placeholder"}', true);
+        $gate->recorded('route_observe', $badPath, '{"ok":false,"error":"form placeholder"}', true);
+        $loop = $gate->refuse('route_observe', $badPath);
+        self::assertNotNull($loop);
+        self::assertStringContainsString('form placeholder', $loop);
+        self::assertTrue($gate->refusalWasSterileLoop('route_observe'));
     }
 
     // --- helpers ---

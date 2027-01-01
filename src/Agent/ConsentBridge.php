@@ -221,7 +221,7 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
             // refusal with no arguments, before a gate, receipt or token sees the input.
             $this->recorder?->recorded($name, [], ChatProviderDeclaration::REFUSAL, false);
 
-            throw new ToolCallRefused(ChatProviderDeclaration::REFUSAL);
+            throw new ToolCallRefused(ChatProviderDeclaration::REFUSAL, optionRemoved: true);
         }
 
         // ONE SHAPE FOR EVERY DOOR (greenhouse decisions/0226): the ledger holds the call as JSON — the pause
@@ -794,7 +794,9 @@ final class ConsentBridge extends GatedToolCalls implements GovernedExecutor
     {
         return ($this->table?->wasRemoved($tool) ?? false)
             || ($this->gate instanceof SessionToolGate
-                && ($this->gate->recoveryRefusalWasHidden($tool) || $this->gate->refusalWasForeknown($tool)));
+                && ($this->gate->recoveryRefusalWasHidden($tool)
+                    || $this->gate->refusalWasForeknown($tool)
+                    || $this->gate->refusalWasSterileLoop($tool)));
     }
 
     /**

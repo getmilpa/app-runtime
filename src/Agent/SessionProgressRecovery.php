@@ -55,6 +55,7 @@ final readonly class SessionProgressRecovery
             $lacksEffectiveMutation
             && $this->recoveryState() === true
             && ! $this->readsOwnRecordedCall($operacion, $arguments)
+            && ! self::isRouteObservation($operacion)
         ) {
             return 'Progress recovery: the last window produced no evidence, no artifact and closed no todo, so more '
                 . 'reading is not on the table: read-only calls and probes stay refused until new progress is recorded. '
@@ -115,7 +116,8 @@ final readonly class SessionProgressRecovery
                 && ! $operation->mutating
                 && ! $this->launchesExecutableWork($operation)
                 && ! $isOwnLog($operation)
-                && ! $this->isRecordedReader($operation);
+                && ! $this->isRecordedReader($operation)
+                && ! self::isRouteObservation($operation);
         }));
     }
 
@@ -223,5 +225,11 @@ final readonly class SessionProgressRecovery
     {
         return $operation instanceof SessionResultOperation || $operation instanceof SessionArgumentOperation
             || $operation instanceof SessionDebtReadOperation;
+    }
+
+    /** Live or rehearsed route observation verifies house routes rather than reading source files. */
+    private static function isRouteObservation(Operation $operation): bool
+    {
+        return $operation->name === 'route:observe';
     }
 }

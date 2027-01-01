@@ -389,7 +389,8 @@ final class HouseExecutedWork
             }
             $seat = $admissions->seatOf($principal);
 
-            return $seat !== null && $admissions->missingFor($seat, $verb) === null;
+            return $seat !== null
+                && ($admissions->hasWildcardScope($seat) || $admissions->missingFor($seat, $verb) === null);
         };
     }
 

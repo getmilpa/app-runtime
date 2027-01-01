@@ -397,6 +397,21 @@ final class SessionProgressRecoveryTest extends TestCase
         $this->assertRecovering($carried, 'the gate');
     }
 
+    public function testRouteObserveRemainsAllowedDuringProgressRecoveryWhileOtherReadsStayBlocked(): void
+    {
+        $this->stall();
+        $routeObserve = new Operation('route:observe', 'Observe a live or trial route.', null, effects: EffectProfile::readOnly());
+        $routesList = new Operation('routes:list', 'List declared routes.', null, effects: EffectProfile::readOnly());
+        $tools = ['route_observe' => $routeObserve, 'routes_list' => $routesList];
+        $resolve = static fn (string $name): ?Operation => $tools[$name] ?? null;
+
+        self::assertSame(['routes_list'], $this->recovery->hiddenTools(['route_observe', 'routes_list'], $resolve, static fn (): bool => false));
+        self::assertNull($this->recovery->refusal($routeObserve, ['path' => '/blog'], null));
+        self::assertNull($this->recovery->refusal($routeObserve, ['path' => '/blog', 'workspace' => 'w1'], null));
+        self::assertNull($this->recovery->refusal($routeObserve, ['path' => '/blog'], new ProfileComposition(EffectProfile::readOnly(), [])));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($routesList, [], null));
+    }
+
     /** The three ways the recovery is asked for, which must never tell different stories. */
     private function assertRecovering(bool $expected, string $when): void
     {

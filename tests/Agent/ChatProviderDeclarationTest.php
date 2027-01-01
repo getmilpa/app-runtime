@@ -15,6 +15,9 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\Agent\AutonomyMode;
+use Milpa\AiGateway\AgentOrchestrator;
+use Milpa\AiGateway\LlmService;
+use Milpa\AiGateway\RunEnd;
 use Milpa\AppRuntime\Agent\ChatProviderDeclaration;
 use Milpa\AppRuntime\Agent\ConsentBridge;
 use Milpa\AppRuntime\Agent\SessionToolGate;
@@ -160,6 +163,7 @@ final class ChatProviderDeclarationTest extends TestCase
             $this->door()->callTool($name, $arguments);
             self::fail('The chat tool must stop the turn.');
         } catch (ToolCallRefused $refusal) {
+            self::assertTrue($refusal->optionRemoved, 'the refusal returns to the model so it can correct the call without aborting the leg');
             self::assertStringContainsString('file', $refusal->getMessage());
             self::assertStringNotContainsString($this->secret, $refusal->getMessage());
         }
@@ -210,6 +214,7 @@ final class ChatProviderDeclarationTest extends TestCase
             $door->callTool('provider:declare', $input);
             self::fail('An old grant cannot reintroduce a credential into chat.');
         } catch (ToolCallRefused $refusal) {
+            self::assertTrue($refusal->optionRemoved);
             self::assertStringContainsString('file', $refusal->getMessage());
         }
         self::assertSame([], $door->consentChain());
@@ -227,13 +232,45 @@ final class ChatProviderDeclarationTest extends TestCase
         self::assertSame($input, $door->consentChain()[0]['arguments']);
     }
 
+    public function testAnInlineCredentialRefusalReturnsToTheModelWithoutAbortingTheLeg(): void
+    {
+        $heard = [];
+        $step = 0;
+        $secret = $this->secret;
+        $llm = $this->createMock(LlmService::class);
+        $llm->expects(self::exactly(2))->method('generateResponse')->willReturnCallback(
+            static function (string $prompt, array $tools, array $messages) use (&$step, &$heard, $secret): array {
+                ++$step;
+                $heard[] = $messages[array_key_last($messages)]['content'];
+                if ($step === 1) {
+                    return ['role' => 'assistant', 'content' => '', 'tool_calls' => [[
+                        'id' => 'call-1',
+                        'type' => 'function',
+                        'function' => ['name' => 'provider_declare', 'arguments' => (string) json_encode(['key' => self::KEY, 'value' => $secret])],
+                    ]]];
+                }
+
+                return ['role' => 'assistant', 'content' => 'Please place the credential in a file outside this app.'];
+            },
+        );
+
+        $loop = new AgentOrchestrator($llm, $this->door(), maxSteps: 4);
+        $answer = $loop->run('Configure the webhook secret.');
+
+        self::assertSame(RunEnd::FinalAnswer, $loop->termination()?->reason);
+        self::assertStringContainsString('file outside this app', $answer);
+        self::assertSame(ChatProviderDeclaration::REFUSAL, $heard[1]);
+        self::assertStringNotContainsString($this->secret, (string) json_encode($this->house->sessions->stream('s')));
+    }
+
     /** @param array<string, mixed> $input */
     private function ask(array $input): void
     {
         try {
             $this->door()->callTool('provider_declare', $input);
             self::fail('The session is waiting for permission.');
-        } catch (ToolCallRefused) {
+        } catch (ToolCallRefused $refusal) {
+            self::assertFalse($refusal->optionRemoved, 'control: waiting for human consent still stops the leg');
             $question = $this->house->sessions->load('s')?->question;
             self::assertNotNull($question);
             self::assertSame($input, json_decode((string) $question->why, true)['arguments']);

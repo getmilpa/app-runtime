@@ -61,6 +61,12 @@ final readonly class CapabilityAdmissions
         return $this->ledger->contains($key) ? $key : null;
     }
 
+    /** Whether this enrolled key holds an active (non-revoked) recognition with the wildcard scope `*`. */
+    public function hasWildcardScope(string $seat): bool
+    {
+        return \in_array('*', $this->ledger->scopesFor($seat) ?? [], true);
+    }
+
     /** The built verb a tool names, or null. */
     public function verb(string $tool): ?BuiltVerb
     {
