@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\Agent\AutonomyMode;
+use Milpa\Agent\EffectObservation;
 use Milpa\Agent\ProgressReceipt;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\ExplorationReceipt;
@@ -175,5 +176,129 @@ final class ExplorationReceiptTest extends TestCase
         self::assertSame('pending', $probe->afterStep(5)['recovery']);
         $this->sessions->recordToolCall('s', 'implement', [], '{"ok":true}', true, true);
         self::assertSame('recovered', $probe->afterStep(6)['recovery']);
+    }
+
+    public function testMaterialProgressOpensAFreshBoundedDiscoveryWaveAndCapsAgainAtCallLimit(): void
+    {
+        $probe = new SessionProgressProbe($this->events, 's');
+        for ($step = 1; $step <= ExplorationReceipt::CALL_LIMIT; ++$step) {
+            $this->round('wave-1 contract ' . $step);
+            $answer = $probe->afterStep($step);
+            if ($step < ExplorationReceipt::CALL_LIMIT) {
+                self::assertNull($answer);
+            } else {
+                self::assertSame('pending', $answer['recovery']);
+            }
+        }
+
+        // Genuine material progress (a novel observed artifact) clears recovery and opens a fresh wave.
+        $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
+        $obsSeq = $this->sessions->recordEffectObservation(
+            's',
+            'implement',
+            ['class' => 'Widget'],
+            new EffectObservation('app-runtime/file-effects/v1', true, [hash('sha256', 'proposal:widget:v1')]),
+        );
+        $this->sessions->recordToolCall('s', 'implement', ['class' => 'Widget'], '{"ok":true}', true, true, effectObservationSeq: $obsSeq);
+        self::assertSame('recovered', $probe->afterStep(13)['recovery']);
+
+        // Up to 11 unseen reads after progress are permitted, then the 12th call caps again at CALL_LIMIT.
+        for ($waveStep = 1; $waveStep <= ExplorationReceipt::CALL_LIMIT; ++$waveStep) {
+            $this->round('wave-2 contract ' . $waveStep);
+            $receipt = ExplorationReceipt::of($this->sessions->stream('s'));
+            $answer = $probe->afterStep(13 + $waveStep);
+            if ($waveStep < ExplorationReceipt::CALL_LIMIT) {
+                self::assertTrue($receipt->permitsExploration(), "wave 2 call {$waveStep} should permit unseen discovery");
+                self::assertSame($waveStep, $receipt->calls);
+                self::assertNull($answer);
+            } else {
+                self::assertFalse($receipt->permitsExploration(), 'wave 2 call 12 must hit CALL_LIMIT again');
+                self::assertSame(ExplorationReceipt::CALL_LIMIT, $receipt->calls);
+                self::assertNotNull($answer);
+                self::assertTrue($answer['stalled']);
+                self::assertSame('pending', $answer['recovery']);
+            }
+        }
+    }
+
+    public function testReReadingAlreadySeenContentAfterMaterialProgressCannotDeferStall(): void
+    {
+        $probe = new SessionProgressProbe($this->events, 's');
+        for ($step = 1; $step <= 4; ++$step) {
+            $this->round('already-seen-' . $step);
+            self::assertNull($probe->afterStep($step));
+        }
+
+        // Material progress advances the checkpoint.
+        $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
+        $this->sessions->recordToolCall('s', 'implement', ['class' => 'First'], '{"ok":true}', true, true);
+        self::assertSame('recovered', $probe->afterStep(5)['recovery']);
+
+        // Re-reading content seen BEFORE material progress must not create novelty or defer the stall.
+        $answer = null;
+        for ($step = 1; $step <= 4; ++$step) {
+            $this->round('already-seen-' . $step);
+            self::assertFalse(ExplorationReceipt::of($this->sessions->stream('s'))->permitsExploration());
+            $answer = $probe->afterStep(5 + $step);
+        }
+        self::assertNotNull($answer);
+        self::assertTrue($answer['stalled']);
+        self::assertSame('pending', $answer['recovery']);
+    }
+
+    public function testFailedZeroEffectAndDuplicateMutationsDoNotResetDiscoveryCallCount(): void
+    {
+        $probe = new SessionProgressProbe($this->events, 's');
+
+        // Seed one real artifact first so we can test duplicate-artifact gaming after progress.
+        $artifactId = hash('sha256', 'proposal:same:v1');
+        $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
+        $firstObs = $this->sessions->recordEffectObservation(
+            's',
+            'implement',
+            ['class' => 'Same'],
+            new EffectObservation('app-runtime/file-effects/v1', true, [$artifactId]),
+        );
+        $this->sessions->recordToolCall('s', 'implement', ['class' => 'Same'], '{"ok":true}', true, true, effectObservationSeq: $firstObs);
+        self::assertSame('recovered', $probe->afterStep(1)['recovery']);
+
+        // Consume 9 model calls with novel reads.
+        for ($step = 1; $step <= 9; ++$step) {
+            $this->round('fresh-' . $step);
+            self::assertNull($probe->afterStep(1 + $step));
+        }
+
+        // Call 10: failed mutating call -> does not reset calls.
+        $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
+        $this->sessions->recordToolCall('s', 'implement', ['class' => 'Broken'], '{"ok":false}', false, true);
+        self::assertSame(10, ExplorationReceipt::of($this->sessions->stream('s'))->calls);
+
+        // Call 11: zero-effect observed mutation + duplicate observed artifact -> neither resets calls.
+        $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
+        $zeroObs = $this->sessions->recordEffectObservation(
+            's',
+            'implement',
+            ['class' => 'Noop'],
+            new EffectObservation('app-runtime/file-effects/v1', true, []),
+        );
+        $this->sessions->recordToolCall('s', 'implement', ['class' => 'Noop'], '{"ok":true}', true, true, effectObservationSeq: $zeroObs);
+        $dupObs = $this->sessions->recordEffectObservation(
+            's',
+            'implement',
+            ['class' => 'Same'],
+            new EffectObservation('app-runtime/file-effects/v1', true, [$artifactId]),
+        );
+        $this->sessions->recordToolCall('s', 'implement', ['class' => 'Same'], '{"ok":true}', true, true, effectObservationSeq: $dupObs);
+        self::assertSame(11, ExplorationReceipt::of($this->sessions->stream('s'))->calls);
+
+        // Call 12: hits CALL_LIMIT and stalls immediately despite unseen read.
+        $this->round('twelfth-unseen');
+        $receipt = ExplorationReceipt::of($this->sessions->stream('s'));
+        self::assertSame(ExplorationReceipt::CALL_LIMIT, $receipt->calls);
+        self::assertFalse($receipt->permitsExploration());
+        $answer = $probe->afterStep(13);
+        self::assertNotNull($answer);
+        self::assertTrue($answer['stalled']);
+        self::assertSame('pending', $answer['recovery']);
     }
 }

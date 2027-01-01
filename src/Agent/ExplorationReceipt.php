@@ -20,7 +20,7 @@ use Milpa\EventStore\Event;
 /** Bounded source discovery is permission to keep exploring, never evidence of delivery. */
 final readonly class ExplorationReceipt
 {
-    /** Includes every model call in the session, including calls before a continuation. */
+    /** Bounded model-call allowance since the last material progress event, preserved across continuations. */
     public const CALL_LIMIT = 12;
 
     /** @param list<string> $identities New content fingerprints observed in the last model round. */
@@ -40,19 +40,25 @@ final readonly class ExplorationReceipt
      */
     public static function of(array $events): self
     {
+        $last = 0;
+        foreach ($events as $event) {
+            $last = max($last, $event->seq);
+        }
+        $lastProgress = self::lastProgressSeq($events, $last);
+
         $calls = 0;
         $modelSeq = 0;
-        $last = 0;
         $stall = 0;
         $seen = [];
         $identities = [];
         foreach ($events as $event) {
-            $last = max($last, $event->seq);
             if ($event->type === 'session.progress_stalled') {
                 $stall = $event->seq;
             }
             if ($event->type === 'session.model_called') {
-                ++$calls;
+                if ($event->seq > $lastProgress) {
+                    ++$calls;
+                }
                 $modelSeq = $event->seq;
                 $identities = [];
             }
@@ -75,6 +81,40 @@ final readonly class ExplorationReceipt
             $identities,
             $stall > 0 && ProgressReceipt::of($events, $stall, $last)->progress !== ProgressReceipt::ADVANCING
         );
+    }
+
+    /**
+     * Sequence number of the last event that advanced material progress, or 0 when none has.
+     *
+     * @param list<Event> $events
+     */
+    private static function lastProgressSeq(array $events, int $last): int
+    {
+        if ($last <= 0 || ProgressReceipt::of($events, 0, $last)->progress !== ProgressReceipt::ADVANCING) {
+            return 0;
+        }
+        $seqs = [];
+        foreach ($events as $event) {
+            if ($event->seq > 0) {
+                $seqs[$event->seq] = $event->seq;
+            }
+        }
+        if ($seqs === []) {
+            return 0;
+        }
+        sort($seqs);
+        $lo = 0;
+        $hi = \count($seqs) - 1;
+        while ($lo < $hi) {
+            $mid = intdiv($lo + $hi, 2);
+            if (ProgressReceipt::of($events, $seqs[$mid], $last)->progress === ProgressReceipt::ADVANCING) {
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid;
+            }
+        }
+
+        return $seqs[$lo];
     }
 
     /** New content may defer a first stall only within the fixed session allowance. */

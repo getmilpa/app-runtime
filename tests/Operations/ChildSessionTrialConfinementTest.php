@@ -17,10 +17,12 @@ namespace Milpa\AppRuntime\Tests\Operations;
 use Milpa\Agent\AutonomyMode;
 use Milpa\Agent\PendingQuestion;
 use Milpa\Agent\Principal;
+use Milpa\Agent\ProgressReceipt;
 use Milpa\Agent\SessionStore;
 use Milpa\AiGateway\AgentOrchestrator;
 use Milpa\AiGateway\LlmService;
 use Milpa\AiGateway\PlanBoard;
+use Milpa\AppRuntime\Agent\DelegatedEffectObserver;
 use Milpa\AppRuntime\Agent\PluginAuthoringPolicy;
 use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\AppRuntime\Agent\TrialAwareRegistry;
@@ -215,6 +217,15 @@ final class ChildSessionTrialConfinementTest extends TestCase
         $trialRuns = array_values(array_filter($childStream, static fn (Event $e): bool => $e->type === 'session.trial_run_recorded'));
         self::assertCount(1, $trialRuns);
         self::assertSame($decoded['workspace'], $trialRuns[0]->payload['workspace'] ?? null);
+
+        // 5. Delegated child artifact propagated onto the parent's agent_spawn call and ProgressReceipt.
+        $parentStream = $sessions->stream('parent');
+        $parentEffects = array_values(array_filter($parentStream, static fn (Event $e): bool => $e->type === 'session.effect_observed'));
+        self::assertCount(1, $parentEffects);
+        self::assertSame(DelegatedEffectObserver::PRODUCER, $parentEffects[0]->payload['observation']['producer'] ?? null);
+        $parentProgress = ProgressReceipt::of($parentStream, 0, PHP_INT_MAX);
+        self::assertSame(1, $parentProgress->newArtifacts);
+        self::assertSame(ProgressReceipt::ADVANCING, $parentProgress->progress);
     }
 
     public function testChildLegsSeatsCallPolicyForChildAndRestoresItOnNormalExitAndException(): void
