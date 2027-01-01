@@ -69,6 +69,9 @@ final class HouseWork
     /** Directories the house shares with everything it keeps: a state lives inside one, it is never one. */
     private const SHARED = ['var', 'storage'];
 
+    /** Message when a plugin's database lives on the network and cannot run confined. */
+    private const NETWORK_ASKS = 'its store is a database on the network, and a confined call has no network';
+
     /** @var array<string, array{0: object, 1: string}>|null operation name => [the plugin that provides it, its name] */
     private ?array $providers = null;
 
@@ -234,21 +237,18 @@ final class HouseWork
      */
     private function storesOf(string $plugin): ?array
     {
-        $entities = array_map(
-            static fn (string $file): string => basename($file, '.php'),
-            glob($this->root . '/src/Plugins/' . $plugin . '/Entities/*.php') ?: [],
-        );
-        if ($entities === []) {
-            return null;
-        }
-        sort($entities);
         if ($this->storage === null) {
             // The store generated code falls back to when the house declares none: one JSON file per table.
-            return ['paths' => array_map(static fn (string $entity): string => 'var/' . strtolower($entity) . 's.json', $entities), 'asks' => null];
+            $paths = PluginStoreScanner::defaultPaths($this->root, $plugin);
+
+            return $paths === [] ? null : ['paths' => $paths, 'asks' => null];
+        }
+        if ((glob($this->root . '/src/Plugins/' . $plugin . '/Entities/*.php') ?: []) === []) {
+            return null;
         }
         $driver = \is_array($this->storage) ? ($this->storage['driver'] ?? null) : null;
         if ($driver === 'mysql') {
-            return ['paths' => [], 'asks' => 'its store is a database on the network, and a confined call has no network'];
+            return ['paths' => [], 'asks' => self::NETWORK_ASKS];
         }
         $where = \is_array($this->storage) && \is_string($this->storage['path'] ?? null) ? $this->relative($this->storage['path']) : null;
         if (($driver !== 'file' && $driver !== 'sqlite') || $where === null) {
@@ -258,15 +258,7 @@ final class HouseWork
             return ['paths' => [$where], 'asks' => null];
         }
         // SQLite writes a journal beside its database, so it is confined by its directory — when it has one to itself.
-        $directory = \dirname($where);
-        if ($directory === '.' || \in_array($directory, self::SHARED, true)) {
-            return ['paths' => [], 'asks' => \sprintf(
-                'its SQLite database «%s» shares its directory with the house, which is never opened to a handler: it is confined when it lives in a directory of its own',
-                $where,
-            )];
-        }
-
-        return ['paths' => [$directory], 'asks' => null];
+        return $this->sqliteDirectory($where);
     }
 
     /**
@@ -283,7 +275,7 @@ final class HouseWork
     {
         $driver = \is_array($this->storage) ? ($this->storage['driver'] ?? null) : null;
         if ($driver === 'mysql' || $driver === 'pgsql') {
-            return ['paths' => [], 'asks' => 'its store is a database on the network, and a confined call has no network', 'refused' => null, 'path' => ''];
+            return ['paths' => [], 'asks' => self::NETWORK_ASKS, 'refused' => null, 'path' => ''];
         }
         $raw = \is_array($this->storage) && \is_string($this->storage['path'] ?? null) ? trim($this->storage['path']) : '';
         if ($driver !== 'sqlite' || $raw === '' || $raw === ':memory:') {
@@ -297,15 +289,22 @@ final class HouseWork
         if ($fileWhy !== null) {
             return ['paths' => [], 'asks' => null, 'refused' => $fileWhy, 'path' => $where];
         }
+
+        return $this->sqliteDirectory($where) + ['refused' => null, 'path' => ''];
+    }
+
+    /** @return array{paths: list<string>, asks: ?string} */
+    private function sqliteDirectory(string $where): array
+    {
         $directory = \dirname($where);
         if ($directory === '.' || \in_array($directory, self::SHARED, true)) {
             return ['paths' => [], 'asks' => \sprintf(
                 'its SQLite database «%s» shares its directory with the house, which is never opened to a handler: it is confined when it lives in a directory of its own',
                 $where,
-            ), 'refused' => null, 'path' => ''];
+            )];
         }
 
-        return ['paths' => [$directory], 'asks' => null, 'refused' => null, 'path' => ''];
+        return ['paths' => [$directory], 'asks' => null];
     }
 
     /** A path of the house's storage block, relative to the house — or null when it lies outside it. */

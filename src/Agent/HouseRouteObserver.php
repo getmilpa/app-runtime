@@ -581,25 +581,7 @@ final class HouseRouteObserver
         $status = \is_int($answer['status'] ?? null) ? $answer['status'] : null;
         $entry = ['route' => $method . ' ' . $path, 'subject' => $subject, 'status' => $status, 'environment' => ['kind' => 'house']];
         if ($status === 200 && $exit === 0 && $anonymous) {
-            $entry = ['predicate' => 'served', ...$entry, 'servedAt' => $subject,
-                'bytes' => \is_int($answer['bytes'] ?? null) ? $answer['bytes'] : null,
-                'sha256' => \is_string($answer['sha256'] ?? null) ? $answer['sha256'] : null,
-                // WHAT KIND OF THING ANSWERED (greenhouse decisions/0579): the type the response named, as it named it.
-                'contentType' => \is_string($answer['contentType'] ?? null) ? $answer['contentType'] : null];
-            if (strtolower(explode(';', (string) $entry['contentType'], 2)[0]) === 'text/html') {
-                // A page — and the declared screen that serves it, or that none does: then the house has no
-                // declaration to compare it with. Read from the declarations; no process is started for this.
-                $entry['surface'] = ['kind' => 'visual', 'screen' => $screen];
-            }
-            $html = self::htmlMetrics($answer['html'] ?? null);
-            if ($html !== null) {
-                $entry['html'] = $html;
-            }
-            // A page longer than the house read is not judged on the part it read.
-            $content = $page !== null && \strlen($page) === $entry['bytes'] ? $this->content($root, $subject, $page, $confined, $secretsRoot) : null;
-            if ($content !== null) {
-                $entry['content'] = $content;
-            }
+            $entry = $this->servedEntry($entry, $answer, $root, $subject, $screen, $page, $confined, $secretsRoot);
         } elseif ($exit !== 0) {
             // A process that died answered nothing a browser could trust, whatever status it had set.
             $entry['status'] = $status !== null && $status >= 500 ? $status : null;
@@ -621,26 +603,30 @@ final class HouseRouteObserver
     }
 
     /**
-     * Validates structural HTML metrics reported by `house-observe.php` for a served HTML response.
+     * @param array<string, mixed> $entry
+     * @param array<string, mixed> $answer
      *
-     * @return array{focusable_elements: int, inline_styles: int, inline_scripts: int}|null
+     * @return array<string, mixed>
      */
-    private static function htmlMetrics(mixed $raw): ?array
+    private function servedEntry(array $entry, array $answer, string $root, string $subject, ?string $screen, ?string $page, bool $confined, ?string $secretsRoot): array
     {
-        if (
-            !\is_array($raw)
-            || !\is_int($raw['focusable_elements'] ?? null) || $raw['focusable_elements'] < 0
-            || !\is_int($raw['inline_styles'] ?? null) || $raw['inline_styles'] < 0
-            || !\is_int($raw['inline_scripts'] ?? null) || $raw['inline_scripts'] < 0
-        ) {
-            return null;
+        $entry = ['predicate' => 'served', ...$entry, 'servedAt' => $subject,
+            'bytes' => \is_int($answer['bytes'] ?? null) ? $answer['bytes'] : null,
+            'sha256' => \is_string($answer['sha256'] ?? null) ? $answer['sha256'] : null,
+            'contentType' => \is_string($answer['contentType'] ?? null) ? $answer['contentType'] : null];
+        if (strtolower(explode(';', (string) $entry['contentType'], 2)[0]) === 'text/html') {
+            $entry['surface'] = ['kind' => 'visual', 'screen' => $screen];
+        }
+        $html = HtmlObservation::normalize($answer['html'] ?? null);
+        if ($html !== null) {
+            $entry['html'] = $html;
+        }
+        $content = $page !== null && \strlen($page) === $entry['bytes'] ? $this->content($root, $subject, $page, $confined, $secretsRoot) : null;
+        if ($content !== null) {
+            $entry['content'] = $content;
         }
 
-        return [
-            'focusable_elements' => $raw['focusable_elements'],
-            'inline_styles' => $raw['inline_styles'],
-            'inline_scripts' => $raw['inline_scripts'],
-        ];
+        return $entry;
     }
 
     /**
