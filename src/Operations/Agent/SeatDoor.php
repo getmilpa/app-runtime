@@ -199,9 +199,12 @@ final readonly class SeatDoor
      */
     public function probe(?\Closure $lasting): ?SessionProgressProbe
     {
-        $session = $this->host->scope()->session;
+        $scope = $this->host->scope();
+        $session = $scope->intakeSession !== null && $scope->intakeSession !== ''
+            ? $scope->intakeSession
+            : $scope->session;
         $events = $this->host->events();
-        if ($session === null || $events === null || !interface_exists(ProgressProbe::class) || !class_exists(ProgressReceipt::class)) {
+        if ($session === null || $session === '' || $events === null || !interface_exists(ProgressProbe::class) || !class_exists(ProgressReceipt::class)) {
             return null;
         }
 

@@ -232,4 +232,77 @@ final class SessionResultTest extends TestCase
             ($operation->handler)(['session' => 'first', 'seq' => $this->seq, 'max_chars' => 1600])
         );
     }
+
+    /** @return iterable<string, array{string}> */
+    public static function recursiveResultSpellings(): iterable
+    {
+        yield 'tool spelling agent_result' => ['agent_result'];
+        yield 'cli spelling agent:result' => ['agent:result'];
+        yield 'canonical spelling agent.result' => ['agent.result'];
+    }
+
+    #[DataProvider('recursiveResultSpellings')]
+    public function testAgentResultRefusesRecursiveLookupOfAgentResultCalls(string $toolSpelling): void
+    {
+        $wrapperSeq = $this->store->recordToolCall(
+            'first',
+            $toolSpelling,
+            ['session' => 'first', 'seq' => $this->seq, 'cursor' => 'abc123'],
+            json_encode(['ok' => true, 'content' => 'wrapped page'], \JSON_THROW_ON_ERROR),
+            true,
+            false,
+        );
+        $before = $this->store->stream('first');
+
+        $page = $this->read(['seq' => $wrapperSeq, 'max_chars' => 1500]);
+
+        self::assertSame(
+            [
+                'ok' => false,
+                'error' => "seq {$wrapperSeq} is itself an agent_result lookup; pass the original tool call's seq directly instead of paging an agent_result wrapper",
+            ],
+            $page,
+        );
+        self::assertSame($before, $this->store->stream('first'));
+    }
+
+    public function testAgentArgumentStillReadsArgumentsOfRecordedAgentResultCalls(): void
+    {
+        $wrapperSeq = $this->store->recordToolCall(
+            'first',
+            'agent_result',
+            ['session' => 'first', 'seq' => $this->seq, 'cursor' => 'cursor-token-xyz'],
+            json_encode(['ok' => true, 'content' => 'wrapped page'], \JSON_THROW_ON_ERROR),
+            true,
+            false,
+        );
+        $container = new DIContainer();
+        $container->registerService(SessionStore::class, $this->store);
+        $argumentOps = array_values(array_filter(
+            (new SessionOperations($container))->operations(),
+            static fn (Operation $operation): bool => $operation->name === 'agent:argument',
+        ));
+        self::assertCount(1, $argumentOps);
+
+        $page = ($argumentOps[0]->handler)(
+            ['session' => 'first', 'seq' => $wrapperSeq, 'argument' => 'cursor', 'max_chars' => 1500],
+            null,
+            new ToolContext(scopes: ['agent:read']),
+        );
+
+        self::assertTrue($page['ok']);
+        self::assertSame('cursor-token-xyz', $page['content']);
+    }
+
+    public function testAgentResultStillReadsNormalTools(): void
+    {
+        foreach (['source_read', 'implement', 'make', 'test', 'agent_spawn'] as $tool) {
+            $seq = $this->store->recordToolCall('first', $tool, ['path' => 'src/App.php'], "output of {$tool}", true, false);
+            $page = $this->read(['seq' => $seq, 'max_chars' => 1500]);
+
+            self::assertTrue($page['ok'], "expected {$tool} result to remain readable");
+            self::assertSame($tool, $page['tool']);
+            self::assertSame("output of {$tool}", $page['content']);
+        }
+    }
 }
