@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.259.6](https://github.com/getmilpa/app-runtime/compare/v0.259.5...v0.259.6) (2027-01-01)
+
+
+### Bug Fixes
+
+* discover custom plugin var/*.json stores and enforce HTML CSP/ARIA closure checks ([#1075](https://github.com/getmilpa/app-runtime/issues/1075)) ([31d1cda](https://github.com/getmilpa/app-runtime/commit/31d1cdac27b94df347eed52d6fcf8052ac4ae107))
+
 ## [0.259.5](https://github.com/getmilpa/app-runtime/compare/v0.259.4...v0.259.5) (2027-01-01)
 
 
