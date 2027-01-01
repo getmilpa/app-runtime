@@ -338,8 +338,17 @@ final class StaleHouseTestRunClosureTest extends TestCase
         self::assertNotNull($session);
         self::assertFalse(ClosureVerdict::derive($session, $this->store->facts('s'), $this->store->stream('s'), $lasting)['verified']);
 
-        // 3. Orphaned TrialRunRecorded(operation: 'make') before a direct house `test` MUST NOT misclassify the house `test` as a trial test.
-        $this->appendTrialRun('w-orphan', 'make', ['src/Plugins/Blog/Blog.php' => ['status' => 'modified', 'sha256' => hash('sha256', 'x')]]);
+        // 2b. Orphaned TrialRunRecorded(operation: 'make', report: []) must NOT pair with a subsequent trial `test`
+        //     to fabricate an emptyDiff post-change trial run.
+        $this->appendTrialRun('w-make-orphan', 'make', []);
+        $this->recordTrialFullTest('w-make-orphan', tests: 10, arguments: []);
+        $session = $this->store->load('s');
+        self::assertNotNull($session);
+        self::assertFalse(ClosureVerdict::derive($session, $this->store->facts('s'), $this->store->stream('s'), $lasting)['verified']);
+
+        // 3. Orphaned TrialRunRecorded(operation: 'test', report: non-empty) before a direct house `test` MUST NOT
+        //    misclassify the direct house `test` as a trial test.
+        $this->appendTrialRun('w-orphan', 'test', ['src/Plugins/Blog/Blog.php' => ['status' => 'modified', 'sha256' => hash('sha256', 'x')]]);
         $this->recordHouseFullTest(
             tests: 12,
             command: '/usr/bin/php /app/vendor/bin/phpunit --colors=never --do-not-cache-result --fail-on-empty-test-suite --cache-directory /tmp/c',

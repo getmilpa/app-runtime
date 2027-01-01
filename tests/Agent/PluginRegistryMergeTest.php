@@ -709,7 +709,9 @@ PHP);
     {
         $outside = sys_get_temp_dir() . '/milpa-outside-' . bin2hex(random_bytes(5));
         mkdir($outside, 0o777, true);
-        file_put_contents($outside . '/plugins.php', "<?php\nreturn [\\App\\Plugins\\Core\\Core::class, \\App\\Plugins\\External\\External::class];\n");
+        // Identical bytes to the house's original config/plugins.php: only CandidateTreeInspector::regularPath()
+        // before $ws->stale() prevents following `config -> $outside` and treating the target as unmoved.
+        copy($this->root . '/config/plugins.php', $outside . '/plugins.php');
 
         try {
             $trial = $this->trial('symparent');
