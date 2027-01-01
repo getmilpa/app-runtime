@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.259.1](https://github.com/getmilpa/app-runtime/compare/v0.259.0...v0.259.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **agent:** reopen post-closure user turns, tighten closure verdicts, and keep loop/provider refusals in-leg ([#1065](https://github.com/getmilpa/app-runtime/issues/1065)) ([856091a](https://github.com/getmilpa/app-runtime/commit/856091a4e1b1516e1a2d0f95fbb7b04b27ee77eb))
+
 ## [0.259.0](https://github.com/getmilpa/app-runtime/compare/v0.258.0...v0.259.0) (2027-01-01)
 
 
