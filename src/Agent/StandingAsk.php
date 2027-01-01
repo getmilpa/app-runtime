@@ -152,13 +152,25 @@ final class StandingAsk
     }
 
     /**
+     * Verified todo ids that belong to the current goal (all verified todos when the goal never changed).
+     *
+     * @param list<string> $verified
+     *
+     * @return list<string>
+     */
+    public function planned(array $verified): array
+    {
+        return $this->changedAt === null ? $verified : array_values(array_intersect($verified, $this->updated, $this->evidenced));
+    }
+
+    /**
      * A completed plan needs evidence under this goal. Old completions remain in the ledger.
      *
      * @param list<string> $verified
      */
     public function hasPlan(array $verified): bool
     {
-        return $this->changedAt === null ? $verified !== [] : array_intersect($verified, $this->updated, $this->evidenced) !== [];
+        return $this->planned($verified) !== [];
     }
 
     /** A current open card belongs to the plan before it can supply evidence (0509). */

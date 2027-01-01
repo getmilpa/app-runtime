@@ -80,6 +80,20 @@ final readonly class HouseAccess
         }
     }
 
+    /**
+     * Lazy invocation-scoped resolver that observes memo resets when capabilities grow mid-leg, or null without a kernel.
+     *
+     * @return (\Closure(string, ?string): ?bool)|null
+     */
+    public function admittedWorkResolver(TurnMemo $memo): ?\Closure
+    {
+        return $this->kernel() === null ? null : function (string $operation, ?string $principal) use ($memo): ?bool {
+            $judge = $this->admittedWork($memo);
+
+            return $judge === null ? null : $judge($operation, $principal);
+        };
+    }
+
     /** A script this package ships for a confined process, by its file name. */
     public static function resource(string $name): string
     {

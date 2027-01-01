@@ -22,6 +22,8 @@ use Milpa\Agent\Todo;
 use Milpa\Agent\TodoStatus;
 use Milpa\AppRuntime\Agent\ClosureVerdict;
 use Milpa\AppRuntime\Agent\LegClosure;
+use Milpa\AppRuntime\Agent\SessionBookkeeping;
+use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\Command\Consent\OperationId;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\InMemoryEventStore;
@@ -286,13 +288,101 @@ final class TheHouseClosesASessionOfWorkOnItsOwnReceiptsTest extends TestCase
         self::assertNotNull($session);
         $stream = $this->store->stream('s');
 
-        $between = LegClosure::betweenSteps($session, $stream);
+        $between = LegClosure::betweenSteps($session, $stream, null, $this->admitted());
         $atTheEnd = LegClosure::atTheEnd($session, $stream, static fn (array $contract): array => [], null, $this->admitted());
 
         self::assertNotNull($between);
         self::assertFalse($between['verified'], 'more acts may be coming: the session says when it is done, not the house');
         self::assertTrue($atTheEnd['verified'], implode('; ', $atTheEnd['reasons']));
         self::assertSame('house_execution', $atTheEnd['scope']);
+
+        $probe = new SessionProgressProbe($this->events, 's', admitted: $this->admitted());
+        $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
+        self::assertArrayNotHasKey('epilogue', $probe->afterStep(0) ?? [], 'successful house work still waits for natural end');
+    }
+
+    public function testBetweenStepsAndProbeHoldClosureOnRefusedHouseWorkMatchingAtTheEnd(): void
+    {
+        $this->store = new SessionStore($this->events = new InMemoryEventStore());
+        $this->store->start('s', 'Serve GET /accounts and post entries to account 9.', AutonomyMode::Auto);
+        $this->store->recordToolCall('s', 'sandbox_promote', ['workspace' => 'w1'], (string) json_encode([
+            'ok' => true,
+            'promoted' => ['config/screens.json'],
+            'evidence' => ['predicate' => 'promoted', 'subject' => 'w1', 'environment' => ['kind' => 'house'], 'paths' => ['config/screens.json']],
+            'observed' => [['predicate' => 'served', 'route' => 'GET /accounts', 'subject' => '/accounts', 'status' => 200, 'environment' => ['kind' => 'house'], 'servedAt' => '/accounts', 'bytes' => 9, 'sha256' => str_repeat('c', 64)]],
+        ]), mutating: true);
+        $this->refusedByTheDomain('ledger_post');
+        $this->refusedByTheDomain('ledger_post');
+        $this->refusedByTheDomain('ledger_post');
+
+        $session = $this->store->load('s');
+        self::assertNotNull($session);
+        $stream = $this->store->stream('s');
+        $admitted = $this->admitted();
+
+        $atTheEnd = LegClosure::atTheEnd($session, $stream, static fn (array $contract): array => [], null, $admitted);
+        $between = LegClosure::betweenSteps($session, $stream, null, $admitted);
+
+        self::assertFalse($atTheEnd['verified']);
+        self::assertNotNull($between);
+        self::assertFalse($between['verified'], 'betweenSteps must not contradict atTheEnd when all domain acts were refused');
+        self::assertContains('the work of this session changed nothing the house keeps: 3 acts, all refused by the domain', $between['reasons']);
+
+        $probe = new SessionProgressProbe($this->events, 's', admitted: $admitted);
+        $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
+        self::assertArrayNotHasKey('epilogue', $probe->afterStep(0) ?? [], 'probe must not open epilogue on refused house work');
+        self::assertSame([], array_values(array_filter(
+            $this->events->replay(SessionStore::PREFIX . 's'),
+            static fn (Event $e): bool => $e->type === SessionProgressProbe::EPILOGUE_OPENED,
+        )));
+
+        // SessionBookkeeping must not tell the model the house already closed the session while domain acts remain refused.
+        $claimOp = null;
+        foreach ((new SessionBookkeeping($this->store, 's', $this->events, admitted: $admitted))->operations() as $op) {
+            if ($op->name === 'work:claim-verified') {
+                $claimOp = $op;
+                break;
+            }
+        }
+        self::assertNotNull($claimOp);
+        $claimResult = ($claimOp->handler)(['todo' => 'missing', 'kind' => 'operation-ok', 'reference' => 'ledger_post']);
+        self::assertFalse($claimResult['ok']);
+        self::assertStringNotContainsString('already closed it', (string) ($claimResult['error'] ?? ''));
+    }
+
+    public function testBetweenStepsHoldsClosureWhileWaitingOnAdmissionAndReleasesOnceGranted(): void
+    {
+        $this->store->setTodo('s', new Todo('t1', 'Open the account', TodoStatus::Pending));
+        $this->work('ledger_open', 'a0', 'a1');
+        $this->store->completeTodo('s', 't1', Evidence::operationOk('e1', 'ledger_open'));
+        $refusalSeq = $this->store->recordToolCall(
+            's',
+            'ledger_post',
+            ['number' => 1],
+            '«ledger:post» is a verb of the capability «Ledger», built in this house, and no person has admitted it for this seat: it is admitted under \'ledger:write\' of «Ledger».',
+            mutating: true,
+            ok: false,
+        );
+
+        $admitted = $this->admitted();
+        $session = $this->store->load('s');
+        self::assertNotNull($session);
+        self::assertFalse(LegClosure::betweenSteps($session, $this->store->stream('s'), null, $admitted)['verified'] ?? true);
+
+        $probe = new SessionProgressProbe($this->events, 's', admitted: $admitted);
+        $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
+        self::assertArrayNotHasKey('epilogue', $probe->afterStep(0) ?? []);
+
+        $this->events->append(new Event(
+            streamId: SessionStore::PREFIX . 's',
+            type: 'session.refusal_granted',
+            payload: ['seq' => $refusalSeq, 'tool' => 'ledger_post', 'permission' => 'ledger:write', 'authorized_by' => 'key:OWNER'],
+            seq: $this->events->nextSeq(),
+        ));
+        $afterGrant = $this->store->load('s');
+        self::assertNotNull($afterGrant);
+        self::assertTrue(LegClosure::betweenSteps($afterGrant, $this->store->stream('s'), null, $admitted)['verified'] ?? false);
+        self::assertSame(SessionProgressProbe::EPILOGUE_CALLS, $probe->afterStep(1)['epilogue'] ?? null);
     }
 
     /**

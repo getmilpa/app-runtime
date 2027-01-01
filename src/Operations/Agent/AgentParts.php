@@ -193,7 +193,7 @@ final readonly class AgentParts
 
     private function notebooks(): SessionNotebooks
     {
-        return new SessionNotebooks($this->host, $this->memo);
+        return new SessionNotebooks($this->host, $this->memo, $this->house);
     }
 
     private function refusals(): SeatRefusals

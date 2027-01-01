@@ -16,10 +16,13 @@ namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\Agent\AutonomyMode;
 use Milpa\Agent\Evidence;
+use Milpa\Agent\EvidenceKind;
 use Milpa\Agent\Todo;
 use Milpa\Agent\TodoStatus;
 use Milpa\AppRuntime\Agent\ClosedSessionDoor;
 use Milpa\AppRuntime\Agent\ClosureVerdict;
+use Milpa\AppRuntime\Agent\DeliveryScope;
+use Milpa\AppRuntime\Agent\ObservedExecutor;
 use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\AppRuntime\Agent\StandingAsk;
 
@@ -224,5 +227,75 @@ final class AMultiObjectiveAskIsNotClosedByOneRouteTest extends ClosureHistoryTe
         self::assertFalse($verdict['verified']);
         self::assertSame('recorded_work', $verdict['scope']);
         self::assertSame(['1 todo open', 'no positive verification evidence recorded'], $verdict['reasons']);
+    }
+
+    public function testSingleRouteOnlyTodoDoesNotCloseAMultiObjectiveAskOrOpenTheEpilogue(): void
+    {
+        $goal = "Build the academy suite:\n"
+            . "1. Academies CRUD plugin.\n"
+            . "2. Athletes CRUD plugin.\n"
+            . "3. Training sessions CRUD plugin.\n"
+            . '4. Live dashboard serving GET /panel.';
+        foreach (['/panel', '/panel/', 'panel', '/PANEL'] as $ref) {
+            $this->setUp();
+            $this->store->start('s', $goal, AutonomyMode::Auto);
+            $this->store->recordTurn('s', 'user', $goal);
+            $probe = new SessionProgressProbe($this->events, 's');
+
+            $panel = $this->promote(['src/Plugins/Panel/Panel.php'], $this->wholeOperations(), [$this->served('/panel')]);
+            $this->store->setTodo('s', new Todo('t1', 'Build /panel', TodoStatus::Pending));
+            $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::ScreenServed, $ref));
+
+            $verdict = $this->verdict();
+            self::assertFalse($verdict['verified'], "single route-only todo ({$ref}) must not close a 4-objective ask");
+            self::assertStringContainsString('lists 4 objectives', $verdict['reasons'][0]);
+            self::assertStringContainsString("only 1 todo (t1) covering the observed route «/panel» (seq {$panel})", $verdict['reasons'][0]);
+            self::assertFalse($this->betweenSteps()['verified'] ?? true);
+            self::assertArrayNotHasKey('epilogue', $this->step($probe, 0) ?? []);
+            self::assertSame([], $this->facts(SessionProgressProbe::EPILOGUE_OPENED));
+        }
+
+        // Opening a second todo switches cleanly to the open-todo reason without duplicating the single-route guard.
+        $this->store->setTodo('s', new Todo('t2', 'Build Training sessions CRUD plugin', TodoStatus::InProgress));
+        self::assertSame(['1 todo open'], $this->verdict()['reasons']);
+
+        // Completing the second todo closes cleanly and opens the epilogue.
+        $this->store->completeTodo('s', 't2', Evidence::testPassed('e2', 'tests/Plugins/Training'));
+        $closed = $this->verdict();
+        self::assertTrue($closed['verified'], implode('; ', $closed['reasons']));
+        self::assertSame(SessionProgressProbe::EPILOGUE_CALLS, $this->step($probe, 1)['epilogue'] ?? null);
+    }
+
+    public function testSingleTodoWithBroaderEvidenceOrSingleObjectiveGoalStillClosesCleanly(): void
+    {
+        // Control 1: multi-objective ask with 1 todo backed by test evidence (not just screen-served /ping) closes.
+        $this->store->start('s', self::MULTI_GOAL, AutonomyMode::Auto);
+        $this->promotePingAndRentals($this->wholeOperations());
+        $this->store->setTodo('s', new Todo('t1', 'Verify full rentals suite', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Rentals'));
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+
+        // Control 2: single-objective goal with 1 todo backed by screen-served /ping closes and opens epilogue.
+        $this->setUp();
+        $this->store->start('s', self::SINGLE_GOAL, AutonomyMode::Auto);
+        $probe = new SessionProgressProbe($this->events, 's');
+        $this->promotePingAndRentals($this->wholeOperations());
+        $this->store->setTodo('s', new Todo('t1', 'Serve /ping', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::ScreenServed, '/ping'));
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+        self::assertSame(SessionProgressProbe::EPILOGUE_CALLS, $this->step($probe, 0)['epilogue'] ?? null);
+
+        // Control 3: an old verified todo from a prior goal cannot mask a single route-only todo under a new multi-objective goal.
+        $this->store->setGoal('s', self::MULTI_GOAL);
+        $this->promotePingAndRentals($this->wholeOperations());
+        $this->store->setTodo('s', new Todo('t2', 'Serve /ping again', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't2', new Evidence('e2', EvidenceKind::ScreenServed, '/ping'));
+        $afterGoalChange = $this->verdict();
+        self::assertFalse($afterGoalChange['verified']);
+        self::assertStringContainsString('only 1 todo (t2) covering the observed route «/ping»', $afterGoalChange['reasons'][0]);
+
+        // Control 4: a declared DeliveryScope still routes to DeliveryClosure (never opens epilogue between steps).
+        DeliveryScope::record($this->events, 's', DeliveryScopeTest::scope(), ObservedExecutor::unknown());
+        self::assertNull($this->betweenSteps());
     }
 }

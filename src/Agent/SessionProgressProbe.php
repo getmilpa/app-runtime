@@ -100,12 +100,15 @@ final class SessionProgressProbe implements ProgressProbe
      *                                                                        the final answer's verdict makes
      * @param (\Closure(): list<string>)|null                      $grantable the scopes the seat's frontier offers now
      *                                                                        ({@see SeatFrontier}, decisions/0543)
+     * @param (\Closure(string, ?string): ?bool)|null              $admitted  whether a person's admission covers an operation
+     *                                                                        for a principal ({@see HouseExecutedWork})
      */
     public function __construct(
         private readonly ?EventStoreInterface $events,
         private readonly string $sessionId,
         private readonly ?\Closure $lasting = null,
         private readonly ?\Closure $grantable = null,
+        private readonly ?\Closure $admitted = null,
     ) {
         $stream = $this->replayed();
         $this->checkpointSeq = $stream === null ? null : $this->seqOfLast($stream);
@@ -280,7 +283,7 @@ final class SessionProgressProbe implements ProgressProbe
         } catch (\Throwable) {
             return null;
         }
-        $verdict = LegClosure::betweenSteps($session, $stream, $this->lasting);
+        $verdict = LegClosure::betweenSteps($session, $stream, $this->lasting, $this->admitted);
         if ($verdict === null || ($verdict['verified'] ?? false) !== true) {
             return null;
         }

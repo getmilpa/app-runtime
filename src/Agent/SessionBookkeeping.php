@@ -72,6 +72,7 @@ final readonly class SessionBookkeeping implements ContractProducer
         private ?\Closure $lasting = null,
         private ?string $root = null,
         ?SessionHouseDebt $debt = null,
+        private ?\Closure $admitted = null,
     ) {
         $this->debt = $debt ?? new SessionHouseDebt($sessions, $sessionId, $events, $root);
     }
@@ -417,7 +418,7 @@ final readonly class SessionBookkeeping implements ContractProducer
             // reading of it. Between steps a declared delivery's verdict is not known yet (null), and the door
             // then says nothing of the house.
             if ($sesion->todos === [] && $this->events !== null) {
-                $closure = LegClosure::betweenSteps($sesion, $this->stream(), $this->lasting);
+                $closure = LegClosure::betweenSteps($sesion, $this->stream(), $this->lasting, $this->admitted);
                 $subject = $closure['derivedFrom']['observation']['subject'] ?? null;
                 if (($closure['verified'] ?? false) === true && \is_string($subject)) {
                     return ['ok' => false, 'error' => "there is nothing to claim: this session has no todos, and the house "

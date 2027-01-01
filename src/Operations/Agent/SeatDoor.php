@@ -187,6 +187,7 @@ final readonly class SeatDoor
                 /** @var list<Operation> $all */
                 $host->enter($host->scope()->over($all));
                 $memo->lastingCalls = null;
+                $memo->admittedWork = false;
             },
         );
     }
@@ -208,7 +209,13 @@ final readonly class SeatDoor
             return null;
         }
 
-        return new SessionProgressProbe($events, $session, $lasting, fn (): array => $this->refusals->grantable($session));
+        return new SessionProgressProbe(
+            $events,
+            $session,
+            $lasting,
+            fn (): array => $this->refusals->grantable($session),
+            $this->house->admittedWorkResolver($this->memo),
+        );
     }
 
     /**

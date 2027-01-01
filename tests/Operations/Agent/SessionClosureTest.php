@@ -14,12 +14,21 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Operations\Agent;
 
+use Milpa\Agent\AutonomyMode;
+use Milpa\Agent\Evidence;
+use Milpa\Agent\SessionStore;
+use Milpa\Agent\Todo;
+use Milpa\Agent\TodoStatus;
+use Milpa\AppRuntime\Agent\SessionProgressProbe;
+use Milpa\AppRuntime\Operations\Agent\LegScope;
 use Milpa\AppRuntime\Operations\Agent\LegSettings;
 use Milpa\AppRuntime\Operations\Agent\SessionClosure;
 use Milpa\AppRuntime\Operations\Agent\ToolTable;
 use Milpa\AppRuntime\Operations\Agent\TurnMemo;
+use Milpa\AppRuntime\Tests\Agent\BuiltHouse;
 use Milpa\AppRuntime\Tests\Fixtures\AgentHouse;
 use Milpa\AppRuntime\Tests\Fixtures\AgentToolsPlugin;
+use Milpa\EventStore\Event;
 use Milpa\Runtime\Kernel;
 use PHPUnit\Framework\TestCase;
 
@@ -28,6 +37,10 @@ use PHPUnit\Framework\TestCase;
  */
 final class SessionClosureTest extends TestCase
 {
+    use BuiltHouse {
+        tearDown as tearDownBuiltHouse;
+    }
+
     /** @var list<AgentHouse> */
     private array $houses = [];
 
@@ -36,6 +49,7 @@ final class SessionClosureTest extends TestCase
         foreach ($this->houses as $house) {
             $house->demolish();
         }
+        $this->tearDownBuiltHouse();
     }
 
     /** A session's code is never run unconfined to find out. */
@@ -65,6 +79,40 @@ final class SessionClosureTest extends TestCase
         self::assertSame($first, $read->invoke($this->closure($house, [], $memo)));
         self::assertNull($first('shelf:write', 'actor:member:42'), 'no verb of a capability built here');
         self::assertNull($read->invoke($this->closure($this->house(kernel: false), [], new TurnMemo())));
+    }
+
+    public function testSeatDoorProbeSharesAdmittedWorkJudgeAndBlocksEpilogueOnRefusedDomainActs(): void
+    {
+        $root = $this->root();
+        $plugin = $this->capability($root, 'Prestamos', $this->prestamos());
+        $house = $this->house(kernel: false);
+        $house->container->registerService(Kernel::class, $this->kernel($root, [$plugin], container: $house->container));
+        $house->sessions->start('s', 'Add tools and verify', AutonomyMode::Auto);
+        $house->sessions->setTodo('s', new Todo('t1', 'Check baseline', TodoStatus::Pending));
+        $house->sessions->completeTodo('s', 't1', Evidence::testPassed('e1', 'PrestamosTest'));
+        for ($i = 0; $i < 3; ++$i) {
+            $house->sessions->recordToolCall(
+                's',
+                'herramientas_agregar',
+                ['nombre' => 'Martillo ' . $i],
+                (string) json_encode(['ok' => false, 'ran_in_house' => true, 'changed' => false, 'error' => 'unable to open database file']),
+                ok: false,
+                mutating: true,
+            );
+        }
+        $house->scope = (new LegScope())->governedBy('s', [], [])->speakingFor('s', [], $house->sessions->load('s'));
+
+        $parts = $house->parts();
+        $probe = $parts->door()->probe(null);
+        self::assertInstanceOf(SessionProgressProbe::class, $probe);
+        $house->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $house->events->nextSeq()));
+        self::assertArrayNotHasKey('epilogue', $probe->afterStep(0) ?? [], 'SeatDoor::probe() must block epilogue when built domain acts were all refused');
+
+        $session = $house->sessions->load('s');
+        self::assertNotNull($session);
+        $atTheEnd = $this->closure($house, [], new TurnMemo())->standing($house->sessions, $session);
+        self::assertFalse($atTheEnd['verified']);
+        self::assertContains('the work of this session changed nothing the house keeps: 3 acts, all refused by the domain', $atTheEnd['reasons']);
     }
 
     /**
