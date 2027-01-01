@@ -559,8 +559,8 @@ final class HouseRouteObserver
      * Request one path in a process of the house, and say what a browser was answered.
      *
      * Only a GET with no headers of its own (`$headersFile`), answered 200 by a process that finished cleanly, carries
-     * `predicate: served`. A 5xx or a process that died carries the `cause` the house logged, when it logged one. The
-     * subject is the path without its query.
+     * `predicate: served`. A 5xx or a process that died carries the `cause` the house logged, when it logged one. A 405
+     * carries in `allow` the methods the response named, when it named any. The subject is the path without its query.
      *
      * @return array{entry: array<string, mixed>, answer: array<string, mixed>}
      */
@@ -600,6 +600,8 @@ final class HouseRouteObserver
             // A process that died answered nothing a browser could trust, whatever status it had set.
             $entry['status'] = $status !== null && $status >= 500 ? $status : null;
             $entry['error'] = $exit === 124 || $exit === 137 ? "timed out after {$this->timeoutSeconds}s" : "the request process exited {$exit}";
+        } elseif ($status === 405 && \is_string($answer['allow'] ?? null) && $answer['allow'] !== '') {
+            $entry['allow'] = $answer['allow'];
         }
         if ($exit !== 0 || ($status !== null && $status >= 500)) {
             // A candidate has no credential overlay. Redact in the parent process with the
