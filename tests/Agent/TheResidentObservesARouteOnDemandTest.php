@@ -148,6 +148,7 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
             'servedAt' => '/blog', 'bytes' => \strlen('<h1>blog</h1>'), 'sha256' => hash('sha256', '<h1>blog</h1>'),
             // What kind of thing answered (greenhouse decisions/0579): a page, and no declared screen serves it.
             'contentType' => 'text/html', 'surface' => ['kind' => 'visual', 'screen' => null],
+            'html' => ['focusable_elements' => 0, 'inline_styles' => 0, 'inline_scripts' => 0],
         ]], $seen['observed'] ?? null);
         self::assertSame('<h1>blog</h1>', $seen['excerpt'] ?? null);
         self::assertArrayNotHasKey('truncated', $seen);
@@ -545,6 +546,51 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
 
         self::assertFalse($seen['ok'] ?? true, (string) json_encode($seen));
         self::assertStringContainsString($says, (string) ($seen['error'] ?? ''));
+    }
+
+    public function testHtmlStructuralObservationReportsFocusableAndInlineCspDiagnosticsOnlyWhenIssuesExist(): void
+    {
+        // 1. Clean accessible strict-CSP HTML leaves note untouched (no HTML check warning).
+        $this->controller('<!DOCTYPE html><html><body><a href="/home">Home</a><button>Go</button><script src="/app.js"></script><script type="application/json">{}</script></body></html>');
+        $clean = $this->observe(['path' => '/blog']);
+        self::assertSame(['focusable_elements' => 2, 'inline_styles' => 0, 'inline_scripts' => 0], $clean['observed'][0]['html'] ?? null);
+        self::assertStringNotContainsString('HTML check', (string) ($clean['note'] ?? ''));
+
+        // 2. HTML with 0 focusable elements reports only focusability diagnostic.
+        $this->controller('<h1>Static</h1><p>No controls here.</p>');
+        $unfocusable = $this->observe(['path' => '/blog']);
+        self::assertSame(['focusable_elements' => 0, 'inline_styles' => 0, 'inline_scripts' => 0], $unfocusable['observed'][0]['html'] ?? null);
+        self::assertStringContainsString(
+            'HTML check on /blog: 0 keyboard-focusable elements (Tab cannot focus any element — add a link, button, or control).',
+            (string) ($unfocusable['note'] ?? ''),
+        );
+        self::assertStringNotContainsString('Content-Security-Policy', (string) ($unfocusable['note'] ?? ''));
+
+        // 3. HTML with inline styles & scripts (plus focusable control) reports only CSP diagnostic.
+        $this->controller('<html><head><style>body{}</style></head><body><button onclick="x()" style="color:red">Go</button><script>alert(1)</script></body></html>');
+        $inline = $this->observe(['path' => '/blog']);
+        self::assertSame(['focusable_elements' => 1, 'inline_styles' => 2, 'inline_scripts' => 2], $inline['observed'][0]['html'] ?? null);
+        self::assertStringContainsString(
+            "HTML check on /blog: 2 inline styles and 2 inline scripts (blocked by strict Content-Security-Policy without 'unsafe-inline').",
+            (string) ($inline['note'] ?? ''),
+        );
+        self::assertStringNotContainsString('0 keyboard-focusable elements', (string) ($inline['note'] ?? ''));
+
+        // 4. HTML with BOTH 0 focusable elements AND 1 inline style + 1 inline script reports both.
+        $this->controller('<div style="padding:1rem"><script>x()</script>Hello</div>');
+        $both = $this->observe(['path' => '/blog']);
+        self::assertSame(['focusable_elements' => 0, 'inline_styles' => 1, 'inline_scripts' => 1], $both['observed'][0]['html'] ?? null);
+        self::assertStringContainsString('0 keyboard-focusable elements', (string) ($both['note'] ?? ''));
+        self::assertStringContainsString('1 inline style and 1 inline script', (string) ($both['note'] ?? ''));
+
+        // 5. Non-HTML and non-200 responses emit no `html` key and no HTML check note.
+        $nonHtml = $this->observe(['path' => '/feed']);
+        self::assertArrayNotHasKey('html', $nonHtml['observed'][0]);
+        self::assertStringNotContainsString('HTML check', (string) ($nonHtml['note'] ?? ''));
+
+        $non200 = $this->observe(['path' => '/admin']);
+        self::assertArrayNotHasKey('html', $non200['observed'][0]);
+        self::assertStringNotContainsString('HTML check', (string) ($non200['note'] ?? ''));
     }
 
     private function trial(string $id): void

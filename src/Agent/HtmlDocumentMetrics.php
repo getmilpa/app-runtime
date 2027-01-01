@@ -1,0 +1,177 @@
+<?php
+
+/**
+ * This file is part of milpa/app-runtime — the agent runtime a Milpa app installs, not copies.
+ *
+ * (c) Rodrigo Vicente - TeamX Agency — https://teamx.agency <hola@teamx.agency>
+ *
+ * @license Apache-2.0
+ *
+ * @link    https://github.com/getmilpa/app-runtime
+ */
+
+declare(strict_types=1);
+
+namespace Milpa\AppRuntime\Agent;
+
+/**
+ * Deterministic structural observation of an HTML document for keyboard focusability and strict-CSP inline counts.
+ *
+ * @internal
+ */
+final class HtmlDocumentMetrics
+{
+    /** Largest HTML body parsed (2 MiB); larger documents are skipped rather than risking excessive parse cost. */
+    public const MAX_BYTES = 2_097_152;
+
+    /** Lowercased MIME/script types treated as executable JavaScript when `<script>` carries no `src`. */
+    private const EXECUTABLE_SCRIPT_TYPES = [
+        'text/javascript',
+        'application/javascript',
+        'application/ecmascript',
+        'text/ecmascript',
+        'module',
+        'text/jscript',
+        'text/livescript',
+        'text/x-javascript',
+        'text/x-ecmascript',
+    ];
+
+    /** Form controls excluded from focusability when carrying `@disabled`, even with `@tabindex >= 0`. */
+    private const DISABLEABLE_CONTROLS = [
+        'button',
+        'input',
+        'select',
+        'textarea',
+        'fieldset',
+        'optgroup',
+        'option',
+    ];
+
+    /**
+     * Parses `$html` with libxml without network access and returns structural counts, or `null` when
+     * the input is blank, exceeds {@see self::MAX_BYTES}, cannot be parsed, or DOM support is unavailable.
+     *
+     * @return array{focusable_elements: int, inline_styles: int, inline_scripts: int}|null
+     */
+    public static function inspect(string $html): ?array
+    {
+        if ($html === '' || trim($html) === '' || \strlen($html) > self::MAX_BYTES || !class_exists(\DOMDocument::class)) {
+            return null;
+        }
+
+        $previous = libxml_use_internal_errors(true);
+        libxml_clear_errors();
+        try {
+            $dom = new \DOMDocument();
+            if (!$dom->loadHTML('<?xml encoding="utf-8" ?>' . $html, \LIBXML_NOERROR | \LIBXML_NOWARNING | \LIBXML_NONET)) {
+                return null;
+            }
+
+            /** @var array<int, \DOMElement> $focusable */
+            $focusable = [];
+            $inlineStyles = 0;
+            $inlineScripts = 0;
+
+            foreach ($dom->getElementsByTagName('*') as $element) {
+                $tag = strtolower($element->tagName);
+
+                if (self::isKeyboardFocusable($element, $tag)) {
+                    // Retain the wrapper reference so PHP does not recycle its spl_object_id mid-traversal.
+                    $focusable[spl_object_id($element)] = $element;
+                }
+
+                if ($tag === 'style') {
+                    ++$inlineStyles;
+                }
+                if ($tag === 'script' && self::isExecutableInlineScript($element)) {
+                    ++$inlineScripts;
+                }
+
+                if ($element->hasAttributes()) {
+                    foreach ($element->attributes as $attribute) {
+                        $attrName = strtolower($attribute->name);
+                        if ($attrName === 'style') {
+                            ++$inlineStyles;
+                        } elseif (preg_match('/^on[a-z]+$/i', $attrName) === 1) {
+                            ++$inlineScripts;
+                        }
+                    }
+                }
+            }
+
+            return [
+                'focusable_elements' => \count($focusable),
+                'inline_styles' => $inlineStyles,
+                'inline_scripts' => $inlineScripts,
+            ];
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+    }
+
+    private static function isKeyboardFocusable(\DOMElement $element, string $tag): bool
+    {
+        if (self::isHiddenOrInert($element)) {
+            return false;
+        }
+
+        $tabIndex = self::parseTabIndex($element);
+        if ($tabIndex !== null && $tabIndex < 0) {
+            return false;
+        }
+
+        if ($tag === 'input' && strtolower(trim($element->getAttribute('type'))) === 'hidden') {
+            return false;
+        }
+
+        if (\in_array($tag, self::DISABLEABLE_CONTROLS, true) && $element->hasAttribute('disabled')) {
+            return false;
+        }
+
+        if ($tabIndex !== null) {
+            return true;
+        }
+
+        return match ($tag) {
+            'a', 'area' => $element->hasAttribute('href'),
+            'button', 'input', 'select', 'textarea' => true,
+            'summary' => $element->parentNode instanceof \DOMElement && strtolower($element->parentNode->tagName) === 'details',
+            default => false,
+        };
+    }
+
+    private static function isHiddenOrInert(\DOMElement $element): bool
+    {
+        $node = $element;
+        while ($node instanceof \DOMElement) {
+            if ($node->hasAttribute('hidden') || $node->hasAttribute('inert')) {
+                return true;
+            }
+            $node = $node->parentNode;
+        }
+
+        return false;
+    }
+
+    private static function parseTabIndex(\DOMElement $element): ?int
+    {
+        if (!$element->hasAttribute('tabindex')) {
+            return null;
+        }
+        $raw = trim($element->getAttribute('tabindex'));
+
+        return preg_match('/\A[+-]?\d+\z/', $raw) === 1 ? (int) $raw : null;
+    }
+
+    private static function isExecutableInlineScript(\DOMElement $element): bool
+    {
+        if ($element->hasAttribute('src') && trim($element->getAttribute('src')) !== '') {
+            return false;
+        }
+        $type = strtolower(trim(explode(';', $element->getAttribute('type'), 2)[0]));
+
+        return $type === '' || \in_array($type, self::EXECUTABLE_SCRIPT_TYPES, true);
+    }
+}

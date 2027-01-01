@@ -363,6 +363,7 @@ final readonly class TrialRouteObservation
         $said = [];
         $guarded = '';
         $refused = [];
+        $htmlNotes = '';
         foreach ($seen as $i => $one) {
             if ($workspace !== null) {
                 $seen[$i]['entry']['environment'] = ['kind' => 'trial', 'workspace' => $workspace];
@@ -375,6 +376,7 @@ final readonly class TrialRouteObservation
             if ($status === 405) {
                 $refused[$one['entry']['route']] = ' ' . self::refusedMethod($one['entry']['route'], $one['entry']['allow'] ?? null, $workspace);
             }
+            $htmlNotes .= self::htmlNote($one['entry']);
         }
         $who = $workspace === null
             ? 'Requested in this house'
@@ -388,7 +390,50 @@ final readonly class TrialRouteObservation
             'observed' => array_column($seen, 'entry'),
             ...self::excerpt($seen[0]),
             ...($after !== [] ? ['then' => $after] : []),
-            'note' => implode('; then ', $said) . '. ' . $who . ', through its front controller, as an anonymous visitor.' . $guarded . implode('', $refused),
+            'note' => implode('; then ', $said) . '. ' . $who . ', through its front controller, as an anonymous visitor.' . $guarded . implode('', $refused) . $htmlNotes,
         ];
+    }
+
+    /**
+     * Concise factual HTML diagnostics when a served HTML page has 0 focusable elements or inline styles/scripts.
+     *
+     * @param array<string, mixed> $entry
+     */
+    private static function htmlNote(array $entry): string
+    {
+        $html = $entry['html'] ?? null;
+        if (
+            !\is_array($html)
+            || !\is_int($html['focusable_elements'] ?? null)
+            || !\is_int($html['inline_styles'] ?? null)
+            || !\is_int($html['inline_scripts'] ?? null)
+        ) {
+            return '';
+        }
+
+        $focusable = $html['focusable_elements'];
+        $styles = $html['inline_styles'];
+        $scripts = $html['inline_scripts'];
+        if ($focusable > 0 && $styles === 0 && $scripts === 0) {
+            return '';
+        }
+
+        $subject = \is_string($entry['subject'] ?? null) ? $entry['subject'] : (string) ($entry['route'] ?? '');
+        $notes = '';
+        if ($focusable === 0) {
+            $notes .= " HTML check on {$subject}: 0 keyboard-focusable elements (Tab cannot focus any element — add a link, button, or control).";
+        }
+        if ($styles > 0 || $scripts > 0) {
+            $parts = [];
+            if ($styles > 0) {
+                $parts[] = $styles . ' inline ' . ($styles === 1 ? 'style' : 'styles');
+            }
+            if ($scripts > 0) {
+                $parts[] = $scripts . ' inline ' . ($scripts === 1 ? 'script' : 'scripts');
+            }
+            $notes .= " HTML check on {$subject}: " . implode(' and ', $parts) . " (blocked by strict Content-Security-Policy without 'unsafe-inline').";
+        }
+
+        return $notes;
     }
 }
