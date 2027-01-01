@@ -23,6 +23,36 @@ final readonly class ExplorationReceipt
     /** Bounded model-call allowance since the last material progress event, preserved across continuations. */
     public const CALL_LIMIT = 12;
 
+    /** Deterministic read-only discovery tools whose structured JSON payloads carry bounded exploration novelty. */
+    private const DISCOVERY_TOOLS = [
+        'artifact_contract',
+        'operation_contract',
+        'entity_contract',
+        'contract_search',
+        'components_catalogue',
+        'discover',
+        'routes_list',
+        'plugins_list',
+        'capabilities',
+        'house_start',
+        'house_context',
+    ];
+
+    /** Volatile metadata keys stripped recursively before fingerprinting structured discovery reads. */
+    private const VOLATILE_KEYS = [
+        'path',
+        'workspace',
+        'seq',
+        'session',
+        'cursor',
+        'offset',
+        'next_offset',
+        'elapsed',
+        'timestamp',
+        'at',
+        'generated_at',
+    ];
+
     /** @param list<string> $identities New content fingerprints observed in the last model round. */
     private function __construct(
         public int $calls,
@@ -127,19 +157,60 @@ final readonly class ExplorationReceipt
         if ($result === null) {
             return null;
         }
-        $field = match ($payload['tool'] ?? null) {
+        $tool = $payload['tool'] ?? null;
+        $field = match ($tool) {
             'source_read', 'source_page' => 'content',
             'skill_load' => 'body',
             default => null,
         };
-        if ($field === null || ($result['ok'] ?? null) !== true
-            || !\is_string($result[$field] ?? null) || trim($result[$field]) === '') {
+        if ($field !== null) {
+            // A page is an observation, not a claim that the whole source reached the model.
+            // Different overlapping pages may contain novelty; the hard call ceiling still applies.
+            return ($result['ok'] ?? null) === true && \is_string($result[$field] ?? null) && trim($result[$field]) !== ''
+                ? hash('sha256', $result[$field])
+                : null;
+        }
+        if (!\is_string($tool) || !\in_array($tool, self::DISCOVERY_TOOLS, true) || ($result['ok'] ?? true) === false) {
             return null;
         }
 
-        // A page is an observation, not a claim that the whole source reached the model.
-        // Different overlapping pages may contain novelty; the hard call ceiling still applies.
-        return hash('sha256', $result[$field]);
+        return self::structuredFingerprint($tool, $result);
+    }
+
+    /**
+     * Strip volatile metadata keys recursively, canonicalize key order, and hash `$tool\0$canonicalJson`.
+     *
+     * @param array<mixed> $result
+     */
+    private static function structuredFingerprint(string $tool, array $result): ?string
+    {
+        $stripped = self::stripVolatile($result);
+        if (!\is_array($stripped) || $stripped === []) {
+            return null;
+        }
+        $canonical = json_encode($stripped, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE);
+
+        return \is_string($canonical) ? hash('sha256', $tool . "\0" . $canonical) : null;
+    }
+
+    private static function stripVolatile(mixed $value): mixed
+    {
+        if (!\is_array($value)) {
+            return $value;
+        }
+        if (array_is_list($value)) {
+            return array_map(self::stripVolatile(...), $value);
+        }
+        $out = [];
+        foreach ($value as $key => $item) {
+            if (\is_string($key) && \in_array($key, self::VOLATILE_KEYS, true)) {
+                continue;
+            }
+            $out[$key] = self::stripVolatile($item);
+        }
+        ksort($out);
+
+        return $out;
     }
 
     /**
