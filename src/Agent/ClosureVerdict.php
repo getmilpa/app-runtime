@@ -153,6 +153,12 @@ final class ClosureVerdict
         array_push($reasons, ...self::artifactObligationReasons($artifacts, $promoted, $house, $observation, $summary, $hasEvidence, $ask, $verified !== [], $stream));
         // What the HOUSE saw, apart from what the session's own record lacks: it is said first (below).
         $seen = self::houseSeenReasons($house, $observation, $ask, $hasTodos, $open, $notListing);
+        if ($stream !== null) {
+            $staleTest = StaleHouseTestRun::reason($stream, $house['lastChangeSeq'], $house['landed']);
+            if ($staleTest !== null) {
+                $seen[] = $staleTest;
+            }
+        }
         array_push($reasons, ...$seen);
         // THE WORK THE HOUSE EXECUTED (greenhouse decisions/0599): its own receipts are evidence, and what they leave
         // halfway is said.
