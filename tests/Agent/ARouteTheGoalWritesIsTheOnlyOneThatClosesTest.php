@@ -23,6 +23,7 @@ use Milpa\AppRuntime\Agent\ClosureVerdict;
 use Milpa\AppRuntime\Agent\HouseObservedClosure;
 use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\AppRuntime\Agent\StandingAsk;
+use Milpa\AppRuntime\Agent\WhatAPromotionLands;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\FileEventStore;
 use Milpa\EventStore\InMemoryEventStore;
@@ -331,31 +332,39 @@ final class ARouteTheGoalWritesIsTheOnlyOneThatClosesTest extends TestCase
 
         $this->store->setTodo('s', new Todo('t1', 'Land Panel capability', TodoStatus::Pending));
 
-        // Promote a verified capability file (so every touched artifact is promoted & verified) WITHOUT serving GET /panel.
+        // Promote a verified capability file (so every touched artifact is promoted & current) WITHOUT serving GET /panel.
         $workspace = 'w-panel-1';
+        $path = 'src/Plugins/Panel/Operations/PanelOp.php';
+        $report = [$path => ['status' => 'added', 'sha256' => str_repeat('b', 64)]];
+        $this->store->recordTrialRun('s', ['workspace' => $workspace, 'operation' => 'implement', 'report' => $report]);
         $this->store->recordToolCall('s', 'implement', ['plugin' => 'Panel', 'class' => 'PanelOp'], (string) json_encode([
             'ran_in_trial' => true,
             'applied' => false,
             'workspace' => $workspace,
-            'changed' => ['src/Plugins/Panel/Operations/PanelOp.php' => 'added'],
-            'verify' => ['ok' => true],
-            'output' => ['ok' => true],
+            'changed' => [$path => 'added'],
+            'output' => ['ok' => true, 'file' => $path, 'verified' => 'php -l ok'],
         ]), mutating: true);
+        $this->store->recordTrialPromotion('s', [
+            'workspace' => $workspace,
+            'paths' => [$path],
+            'diff_digest' => WhatAPromotionLands::digestOf($report),
+            'by' => 'agent',
+        ]);
         $this->store->recordToolCall('s', 'sandbox_promote', ['workspace' => $workspace], (string) json_encode([
             'ok' => true,
-            'promoted' => ['src/Plugins/Panel/Operations/PanelOp.php'],
+            'promoted' => [$path],
             'evidence' => [
                 'predicate' => 'promoted',
                 'subject' => $workspace,
                 'environment' => ['kind' => 'house'],
                 'from' => ['kind' => 'trial', 'workspace' => $workspace],
-                'paths' => ['src/Plugins/Panel/Operations/PanelOp.php'],
+                'paths' => [$path],
             ],
             'capabilities' => [[
                 'predicate' => 'declared',
                 'subject' => 'Panel',
                 'environment' => ['kind' => 'house'],
-                'operations' => [['name' => 'panel:status', 'file' => 'src/Plugins/Panel/Operations/PanelOp.php', 'mutating' => false, 'effects' => true, 'scoped' => true]],
+                'operations' => [['name' => 'panel:status', 'file' => $path, 'mutating' => false, 'effects' => true, 'scoped' => true]],
             ]],
         ]), mutating: true);
         $this->store->completeTodo('s', 't1', Evidence::operationOk('e1', 'sandbox_promote'));
@@ -363,7 +372,8 @@ final class ARouteTheGoalWritesIsTheOnlyOneThatClosesTest extends TestCase
         $verdict = $this->verdict();
         self::assertFalse($verdict['verified'], 'GET /panel was never observed served 200 after code landed');
         self::assertSame('recorded_work', $verdict['scope']);
-        self::assertStringContainsString('GET /panel', implode('; ', $verdict['reasons']));
+        self::assertCount(1, $verdict['reasons'], 'only the missing explicit route holds closure when promoted artifacts are current');
+        self::assertStringContainsString('GET /panel', $verdict['reasons'][0]);
 
         $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
         self::assertArrayNotHasKey('epilogue', $probe->afterStep(1) ?? [], 'epilogue must not open before GET /panel is observed');
