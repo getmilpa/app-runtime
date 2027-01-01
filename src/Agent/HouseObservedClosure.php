@@ -349,8 +349,10 @@ final class HouseObservedClosure
             $routes[$subject] = ['seq' => $seq, 'status' => $status, 'served' => $isServed,
                 'everServed' => $isServed || ($prior['everServed'] ?? false)];
             if (!$isServed) {
+                unset($unlisted['html:' . $subject]);
                 continue;
             }
+            $unlisted['html:' . $subject] = ObservedPageCheck::htmlViolation($entry, $subject, $seq);
             // Learn the bytes even when the route is unnamed. A copy on a named route is still a scaffold.
             $whose = $scaffolds->body($subject, \is_string($entry['sha256'] ?? null) ? $entry['sha256'] : null, $prior === null ? $generated : null);
             $receipt = ['subject' => $subject, 'seq' => $seq];

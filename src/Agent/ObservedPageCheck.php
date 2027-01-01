@@ -46,4 +46,49 @@ final class ObservedPageCheck
             default => null,
         };
     }
+
+    /**
+     * Why a served HTML page violates strict CSP inline enforcement, unique HTML IDs, or unique ARIA landmarks —
+     * or null when no closure-holding HTML violation is present.
+     *
+     * Inline styles/scripts without a blocking `Content-Security-Policy` header remain advisory only and return null.
+     *
+     * @param array<string, mixed> $entry a `served` house route observation receipt
+     */
+    public static function htmlViolation(array $entry, string $subject, int $seq): ?string
+    {
+        $html = HtmlObservation::normalize($entry['html'] ?? null);
+        if ($html === null) {
+            return null;
+        }
+
+        $issues = [];
+        if ($html['inline_styles'] > 0 && $html['csp_blocks_inline_styles']) {
+            $n = $html['inline_styles'];
+            $issues[] = "{$n} inline " . ($n === 1 ? 'style' : 'styles')
+                . ' blocked by Content-Security-Policy (move styles to an external stylesheet or add a matching nonce)';
+        }
+        if ($html['inline_scripts'] > 0 && $html['csp_blocks_inline_scripts']) {
+            $n = $html['inline_scripts'];
+            $issues[] = "{$n} inline " . ($n === 1 ? 'script' : 'scripts')
+                . ' blocked by Content-Security-Policy (move scripts to an external file or add a matching nonce)';
+        }
+        if ($html['duplicate_ids'] > 0) {
+            $n = $html['duplicate_ids'];
+            $samples = HtmlObservation::formatSamples($html['duplicate_id_samples'] ?? [], $n, quoted: true);
+            $issues[] = "{$n} duplicate HTML " . ($n === 1 ? 'id' : 'ids') . $samples . ' (give each element a unique id)';
+        }
+        if ($html['duplicate_landmarks'] > 0) {
+            $n = $html['duplicate_landmarks'];
+            $samples = HtmlObservation::formatSamples($html['duplicate_landmark_samples'] ?? [], $n, quoted: false);
+            $issues[] = "{$n} duplicate ARIA " . ($n === 1 ? 'landmark' : 'landmarks') . $samples
+                . ' (add distinct aria-label or aria-labelledby names)';
+        }
+
+        if ($issues === []) {
+            return null;
+        }
+
+        return "the house observed «{$subject}» served with HTML violations (seq {$seq}): " . implode('; ', $issues);
+    }
 }
