@@ -528,7 +528,8 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
             $this->router->recordInputCall($this->sessionId, $name, $args, $witness);
         }
         $this->record($plan, $operation->name, $witness, $run, $execution);
-        $recorded = $this->observeTrialEffect($name, $args, $observedArgs, $executionName, $executionInput, $before, $after, $finding ?? $authoring, $finding !== null, $run);
+        $baseDigest = $before === null ? null : FileEffectObserver::baseDigest($plan->workspace);
+        $recorded = $this->observeTrialEffect($name, $args, $observedArgs, $executionName, $executionInput, $before, $after, $finding ?? $authoring, $finding !== null, $run, $baseDigest);
 
         if (!$run->ok()) {
             return TrialCallOutcome::failure($operation, $executionName, $executionInput, $plan, $run, $prepared, $recorded, $meta, $state);
@@ -555,6 +556,7 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         ?AuthoringDiagnostic $judged,
         bool $findingOnly,
         TrialRun $run,
+        ?string $baseDigest = null,
     ): bool {
         if ($this->sessions === null || $this->sessionId === null) {
             return false;
@@ -563,7 +565,7 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
         $diagnostics = $run->exit === 1 && $before !== null && $before === $after
             ? FileEffectObserver::testDiagnostics($name, $observedArgs, $after, $run->output) : [];
         $diagnostics = [...$diagnostics, ...($judged?->identities($before, $after, $run->output, $run->exit) ?? [])];
-        $this->recordEffect($name, $args, FileEffectObserver::compare($before, $after, 'proposal', $evidence, $diagnostics, $findingOnly));
+        $this->recordEffect($name, $args, FileEffectObserver::compare($before, $after, 'proposal', $evidence, $diagnostics, $findingOnly, $baseDigest));
 
         return !$findingOnly && $executionName === 'implement' && RecordedEdit::admits($executionInput, $run->output, $run->exit, $diagnostics);
     }

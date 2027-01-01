@@ -80,22 +80,40 @@ final class FileEffectObserver
         }
     }
 
+    /**
+     * Digest of the trial workspace's materialized host baseline manifest, or null if unreadable.
+     */
+    public static function baseDigest(TrialWorkspace $workspace): ?string
+    {
+        try {
+            $manifest = $workspace->manifest();
+            ksort($manifest);
+
+            return hash('sha256', json_encode($manifest, \JSON_THROW_ON_ERROR));
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
     /** Separate proposal and application identities; another workspace never creates novelty.
      * @param array<string, string>|null $before
      * @param array<string, string>|null $after
      * @param list<string>               $evidence
      * @param list<string>               $diagnostics
      * @param bool                       $findingOnly whether the diagnostics come from a proposal nobody may edit from
+     * @param ?string                    $baseDigest  optional digest of the trial's materialized host baseline
      */
-    public static function compare(?array $before, ?array $after, string $stage, array $evidence = [], array $diagnostics = [], bool $findingOnly = false): EffectObservation
+    public static function compare(?array $before, ?array $after, string $stage, array $evidence = [], array $diagnostics = [], bool $findingOnly = false, ?string $baseDigest = null): EffectObservation
     {
         if ($before === null || $after === null) {
             return new EffectObservation(self::PRODUCER, false);
         }
         $identities = [];
+        $scoped = $baseDigest !== null && $baseDigest !== '';
         foreach (array_unique([...array_keys($before), ...array_keys($after)]) as $path) {
             if (($before[$path] ?? null) !== ($after[$path] ?? null)) {
-                $identities[] = hash('sha256', json_encode([$stage, $path, $after[$path] ?? null], JSON_THROW_ON_ERROR));
+                $payload = $scoped ? [$stage, $baseDigest, $path, $after[$path] ?? null] : [$stage, $path, $after[$path] ?? null];
+                $identities[] = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
             }
         }
         sort($identities);
