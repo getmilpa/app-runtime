@@ -25,7 +25,7 @@ use Milpa\EventStore\Event;
  * exact promoted workspace at the exact promoted `diff_digest`, with no intervening lasting house change and no
  * keyed merge altering the promoted bytes.
  *
- * @phpstan-type FullTest array{seq: int, inTrial: bool, workspace: ?string, emptyDiff: bool, diffDigest: ?string}
+ * @phpstan-type FullTest array{seq: int, inTrial: bool, workspace: ?string, emptyDiff: bool, explicitWorkspace: bool, diffDigest: ?string}
  * @phpstan-type Promotion array{seq: int, workspace: string, diff_digest: ?string}
  *
  * @internal
@@ -34,6 +34,51 @@ final class StaleHouseTestRun
 {
     /** Arguments that narrow `test` to a subset rather than the full house suite. */
     private const SCOPING_ARGS = ['filter', 'path', 'plugin'];
+
+    /** Stream boundary events that sever any unconsumed preceding `session.trial_run_recorded`. */
+    private const PENDING_RESET_EVENTS = [
+        SessionEvent::TrialDiscarded->value,
+        SessionEvent::Turn->value,
+        'session.model_called',
+        'session.run_terminated',
+    ];
+
+    /** PHPUnit CLI options that narrow the test suite rather than executing all tests. */
+    private const PHPUNIT_SCOPING_FLAGS = [
+        '--filter',
+        '--testsuite',
+        '--group',
+        '--exclude-group',
+        '--covers',
+        '--uses',
+        '--test-suffix',
+    ];
+
+    /** Non-narrowing PHPUnit CLI options that consume the following argument as their value. */
+    private const PHPUNIT_VALUE_FLAGS = [
+        '-c',
+        '-d',
+        '--configuration',
+        '--bootstrap',
+        '--cache-directory',
+        '--log-junit',
+        '--log-teamcity',
+        '--log-events-text',
+        '--log-events-verbose-text',
+        '--colors',
+        '--columns',
+        '--order-by',
+        '--random-order-seed',
+        '--include-path',
+        '--coverage-clover',
+        '--coverage-cobertura',
+        '--coverage-crap4j',
+        '--coverage-html',
+        '--coverage-php',
+        '--coverage-text',
+        '--coverage-xml',
+        '--coverage-filter',
+    ];
 
     /**
      * Return a closure hold reason if the house changed after the last passing full test run, or `null` otherwise.
@@ -85,7 +130,7 @@ final class StaleHouseTestRun
         $callsBySeq = [];
         $promotions = [];
         $earliestWorkspaceSeq = [];
-        /** @var array{workspace: string, report: ?array<mixed>}|null $pendingRun */
+        /** @var array{workspace: string, operation: string, report: ?array<mixed>}|null $pendingRun */
         $pendingRun = null;
 
         foreach ($stream as $event) {
@@ -96,6 +141,7 @@ final class StaleHouseTestRun
                 }
                 $pendingRun = [
                     'workspace' => $workspace,
+                    'operation' => \is_string($event->payload['operation'] ?? null) ? $event->payload['operation'] : '',
                     'report' => \is_array($event->payload['report'] ?? null) ? $event->payload['report'] : null,
                 ];
                 continue;
@@ -112,7 +158,7 @@ final class StaleHouseTestRun
                 $pendingRun = null;
                 continue;
             }
-            if ($event->type === SessionEvent::TrialDiscarded->value) {
+            if (\in_array($event->type, self::PENDING_RESET_EVENTS, true)) {
                 $pendingRun = null;
                 continue;
             }
@@ -134,7 +180,7 @@ final class StaleHouseTestRun
     /**
      * Parse a passing unscoped `test` call, or `null` when scoped, failed, unconfirmed, or lacking green counts.
      *
-     * @param array{workspace: string, report: ?array<mixed>}|null $pendingRun
+     * @param array{workspace: string, operation: string, report: ?array<mixed>}|null $pendingRun
      *
      * @return FullTest|null
      */
@@ -154,7 +200,7 @@ final class StaleHouseTestRun
 
         $raw = $payload['result'] ?? null;
         $result = \is_string($raw) ? json_decode($raw, true) : null;
-        if (!\is_array($result) || ($result['ok'] ?? true) === false) {
+        if (!\is_array($result) || (\array_key_exists('ok', $result) && $result['ok'] !== true)) {
             return null;
         }
 
@@ -167,25 +213,161 @@ final class StaleHouseTestRun
             || ($output['failures'] ?? null) !== 0) {
             return null;
         }
+        if (\array_key_exists('command', $output) && self::commandIsScoped($output['command'])) {
+            return null;
+        }
 
+        $resultWorkspace = \is_string($result['workspace'] ?? null) && $result['workspace'] !== '' ? $result['workspace'] : null;
+        $ranInTrialFlag = ($result['ran_in_trial'] ?? false) === true;
         $matchedPending = $pendingRun !== null
+            && $pendingRun['operation'] === 'test'
             && ($result['ran_in_house'] ?? null) !== true
-            && (!\is_string($result['workspace'] ?? null) || $result['workspace'] === $pendingRun['workspace']);
-        $inTrial = ($result['ran_in_trial'] ?? false) === true || $matchedPending;
+            && ($ranInTrialFlag || ($resultWorkspace !== null && $resultWorkspace === $pendingRun['workspace']))
+            && ($resultWorkspace === null || $resultWorkspace === $pendingRun['workspace']);
+        $inTrial = $ranInTrialFlag || $matchedPending;
         $workspace = $inTrial
-            ? (\is_string($result['workspace'] ?? null) && $result['workspace'] !== ''
-                ? $result['workspace']
-                : ($matchedPending && $pendingRun['workspace'] !== '' ? $pendingRun['workspace'] : null))
+            ? ($resultWorkspace ?? ($matchedPending && $pendingRun['workspace'] !== '' ? $pendingRun['workspace'] : null))
             : null;
         $report = $matchedPending ? $pendingRun['report'] : null;
+        $noReportedChanges = (!\array_key_exists('changed', $result) || $result['changed'] === [])
+            && (!\array_key_exists('workspace_changed', $result) || $result['workspace_changed'] === []);
+        $argWorkspace = $arguments['workspace'] ?? null;
+        $explicitWorkspace = \array_key_exists('workspace', $arguments)
+            && $argWorkspace !== null
+            && $argWorkspace !== ''
+            && $argWorkspace !== 'new';
 
         return [
             'seq' => $event->seq,
             'inTrial' => $inTrial,
             'workspace' => $workspace,
-            'emptyDiff' => $inTrial && $report === [],
+            'emptyDiff' => $inTrial && $report === [] && $noReportedChanges,
+            'explicitWorkspace' => $explicitWorkspace,
             'diffDigest' => $inTrial && \is_array($report) ? WhatAPromotionLands::digestOf($report) : null,
         ];
+    }
+
+    /**
+     * Fail closed whenever a recorded PHPUnit command is malformed, narrows via a scoping flag, or passes any positional path.
+     */
+    private static function commandIsScoped(mixed $command): bool
+    {
+        if (!\is_string($command) || trim($command) === '') {
+            return true;
+        }
+        $tokens = self::tokenizeCommand($command);
+        if ($tokens === null || $tokens === []) {
+            return true;
+        }
+
+        $phpunitIdx = self::findPhpUnitIndex($tokens);
+        if ($phpunitIdx === null) {
+            return true;
+        }
+
+        $count = \count($tokens);
+        for ($i = $phpunitIdx + 1; $i < $count; ++$i) {
+            $tok = $tokens[$i];
+            if ($tok === '--') {
+                return $i + 1 < $count;
+            }
+            if (!str_starts_with($tok, '-')) {
+                // Any positional path/file argument means PHPUnit ran a scoped subset.
+                return true;
+            }
+            $flag = str_contains($tok, '=') ? explode('=', $tok, 2)[0] : $tok;
+            if (\in_array($flag, self::PHPUNIT_SCOPING_FLAGS, true)) {
+                return true;
+            }
+            if (!str_contains($tok, '=') && \in_array($flag, self::PHPUNIT_VALUE_FLAGS, true)) {
+                if ($i + 1 >= $count) {
+                    return true;
+                }
+                ++$i;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Split a command line into shell-like tokens; returns `null` on unclosed quotes.
+     *
+     * @return list<string>|null
+     */
+    private static function tokenizeCommand(string $command): ?array
+    {
+        $tokens = [];
+        $current = '';
+        $inToken = false;
+        $quote = null;
+        $len = \strlen($command);
+        for ($i = 0; $i < $len; ++$i) {
+            $ch = $command[$i];
+            if ($quote !== null) {
+                if ($ch === $quote) {
+                    $quote = null;
+                } elseif ($ch === '\\' && $quote === '"' && $i + 1 < $len) {
+                    $current .= $command[++$i];
+                } else {
+                    $current .= $ch;
+                }
+                continue;
+            }
+            if ($ch === "'" || $ch === '"') {
+                $quote = $ch;
+                $inToken = true;
+            } elseif ($ch === '\\' && $i + 1 < $len) {
+                $current .= $command[++$i];
+                $inToken = true;
+            } elseif (ctype_space($ch)) {
+                if ($inToken) {
+                    $tokens[] = $current;
+                    $current = '';
+                    $inToken = false;
+                }
+            } else {
+                $current .= $ch;
+                $inToken = true;
+            }
+        }
+        if ($quote !== null) {
+            return null;
+        }
+        if ($inToken) {
+            $tokens[] = $current;
+        }
+
+        return $tokens;
+    }
+
+    /**
+     * Locate the `phpunit` binary token (skipping a leading PHP binary and its options), or `null` if absent.
+     *
+     * @param list<string> $tokens
+     */
+    private static function findPhpUnitIndex(array $tokens): ?int
+    {
+        $count = \count($tokens);
+        for ($i = 0; $i < $count; ++$i) {
+            $base = strtolower(basename($tokens[$i]));
+            if ($base === 'phpunit' || $base === 'phpunit.phar' || $base === 'paratest') {
+                return $i;
+            }
+            if ($i === 0 && preg_match('/^php(?:\d+(?:\.\d+)*)?(?:\.exe)?\z/', $base) === 1) {
+                continue;
+            }
+            if (str_starts_with($tokens[$i], '-')) {
+                if (\in_array($tokens[$i], ['-d', '-c', '-z'], true)) {
+                    ++$i;
+                }
+                continue;
+            }
+
+            return null;
+        }
+
+        return null;
     }
 
     /** @param array<mixed> $arguments */
@@ -205,7 +387,7 @@ final class StaleHouseTestRun
     }
 
     /**
-     * Whether a passing unscoped test ran on the house (or a fresh empty-diff trial over the house) after `$lastChangeSeq`.
+     * Whether a passing unscoped test ran on the house (or a freshly materialized empty-diff trial over the house) after `$lastChangeSeq`.
      *
      * @param list<FullTest>     $fullTests
      * @param array<string, int> $earliestWorkspaceSeq
@@ -219,7 +401,7 @@ final class StaleHouseTestRun
             if (!$test['inTrial']) {
                 return true;
             }
-            if ($test['emptyDiff'] && $test['seq'] > $lastChangeSeq) {
+            if ($test['emptyDiff'] && !$test['explicitWorkspace'] && $test['seq'] > $lastChangeSeq) {
                 $firstSeq = $test['workspace'] !== null ? ($earliestWorkspaceSeq[$test['workspace']] ?? $test['seq']) : $test['seq'];
                 if ($firstSeq > $lastChangeSeq) {
                     return true;

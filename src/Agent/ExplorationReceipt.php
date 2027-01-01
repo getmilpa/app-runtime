@@ -170,7 +170,8 @@ final readonly class ExplorationReceipt
                 ? hash('sha256', $result[$field])
                 : null;
         }
-        if (!\is_string($tool) || !\in_array($tool, self::DISCOVERY_TOOLS, true) || ($result['ok'] ?? true) === false) {
+        if (!\is_string($tool) || !\in_array($tool, self::DISCOVERY_TOOLS, true)
+            || (\array_key_exists('ok', $result) && $result['ok'] !== true)) {
             return null;
         }
 
@@ -184,7 +185,9 @@ final readonly class ExplorationReceipt
      */
     private static function structuredFingerprint(string $tool, array $result): ?string
     {
-        $stripped = self::stripVolatile($result);
+        $payload = $result;
+        unset($payload['ok']);
+        $stripped = self::stripVolatile($payload);
         if (!\is_array($stripped) || $stripped === []) {
             return null;
         }
@@ -195,18 +198,33 @@ final readonly class ExplorationReceipt
 
     private static function stripVolatile(mixed $value): mixed
     {
-        if (!\is_array($value)) {
+        if (!\is_array($value) || $value === []) {
             return $value;
         }
         if (array_is_list($value)) {
-            return array_map(self::stripVolatile(...), $value);
+            $list = [];
+            foreach ($value as $item) {
+                $hadContent = \is_array($item) && $item !== [];
+                $cleaned = self::stripVolatile($item);
+                if ($hadContent && $cleaned === []) {
+                    continue;
+                }
+                $list[] = $cleaned;
+            }
+
+            return $list;
         }
         $out = [];
         foreach ($value as $key => $item) {
             if (\is_string($key) && \in_array($key, self::VOLATILE_KEYS, true)) {
                 continue;
             }
-            $out[$key] = self::stripVolatile($item);
+            $hadContent = \is_array($item) && $item !== [];
+            $cleaned = self::stripVolatile($item);
+            if ($hadContent && $cleaned === []) {
+                continue;
+            }
+            $out[$key] = $cleaned;
         }
         ksort($out);
 

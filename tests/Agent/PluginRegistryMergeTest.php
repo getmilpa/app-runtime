@@ -383,6 +383,18 @@ PHP);
         yield 'syntax error' => ["<?php\nreturn [App\\Plugins\\Core\\Core::class\n"];
         yield 'extra statement after return' => ["<?php\nreturn [App\\Plugins\\Core\\Core::class];\n\$sentinel = 1;\n"];
         yield 'side-effect call that must never run' => ["<?php\nfile_put_contents(__DIR__ . '/executed.flag', 'pwn');\nreturn [App\\Plugins\\Core\\Core::class];\n"];
+        yield 'grouped use import' => ["<?php\nuse App\\Plugins\\{Core\\Core, Alpha\\Alpha};\nreturn [Core::class, Alpha::class];\n"];
+        yield 'comma use import' => ["<?php\nuse App\\Plugins\\Core\\Core, App\\Plugins\\Alpha\\Alpha;\nreturn [Core::class, Alpha::class];\n"];
+        yield 'use function import' => ["<?php\nuse function strlen;\nreturn [App\\Plugins\\Core\\Core::class];\n"];
+        yield 'use const import' => ["<?php\nuse const PHP_EOL;\nreturn [App\\Plugins\\Core\\Core::class];\n"];
+        yield 'namespace declaration' => ["<?php\nnamespace App\\Config;\nreturn [\\App\\Plugins\\Core\\Core::class];\n"];
+        yield 'short open tag' => ["<? return [App\\Plugins\\Core\\Core::class];\n"];
+        yield 'closing php tag' => ["<?php\nreturn [App\\Plugins\\Core\\Core::class];\n?>\n"];
+        yield 'declare strict_types=0' => ["<?php\ndeclare(strict_types=0);\nreturn [App\\Plugins\\Core\\Core::class];\n"];
+        yield 'declare ticks=1' => ["<?php\ndeclare(ticks=1);\nreturn [App\\Plugins\\Core\\Core::class];\n"];
+        yield 'duplicate FQCN in same file' => ["<?php\nreturn [App\\Plugins\\Core\\Core::class, App\\Plugins\\Core\\Core::class];\n"];
+        yield 'case-colliding duplicate FQCN in same file' => ["<?php\nreturn [App\\Plugins\\Core\\Core::class, App\\Plugins\\Core\\core::class];\n"];
+        yield 'array spread expression' => ["<?php\nreturn [App\\Plugins\\Core\\Core::class, ...\$extra];\n"];
     }
 
     #[DataProvider('nonDeclarativePluginFiles')]
@@ -604,6 +616,129 @@ PHP);
             $link,
             true,
         ));
+    }
+
+    public function testSingleLineNoTrailingCommaAndCommentOnReturnLineAndCrlfAndCaseCollision(): void
+    {
+        // 1. Single-line `return [Core::class];` (no trailing comma, no whitespace before `]`).
+        file_put_contents(
+            $this->root . '/config/plugins.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nuse App\\Plugins\\Core\\Core;\n\nreturn [Core::class];\n",
+        );
+        $s1 = $this->trial('sl1');
+        $s2 = $this->trial('sl2');
+        file_put_contents(
+            $s1->copy . '/config/plugins.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nuse App\\Plugins\\Core\\Core;\nuse App\\Plugins\\Alpha\\Alpha;\n\nreturn [Core::class, Alpha::class];\n",
+        );
+        file_put_contents(
+            $s2->copy . '/config/plugins.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nuse App\\Plugins\\Core\\Core;\nuse App\\Plugins\\Beta\\Beta;\n\nreturn [Core::class, Beta::class];\n",
+        );
+        self::assertTrue($this->promote($s1)['ok'] ?? false);
+        $singleMerged = $this->promote($s2);
+        self::assertTrue($singleMerged['ok'] ?? false, json_encode($singleMerged) ?: '');
+        self::assertSame(
+            ['App\\Plugins\\Core\\Core', 'App\\Plugins\\Alpha\\Alpha', 'App\\Plugins\\Beta\\Beta'],
+            $this->evaluatedPlugins((string) file_get_contents($this->root . '/config/plugins.php')),
+        );
+
+        // 2. Comment ending on the `return [` line falls back safely to inline `\FQCN::class,`.
+        file_put_contents(
+            $this->root . '/config/plugins.php',
+            "<?php\n/* header */ return [\n    \\App\\Plugins\\Core\\Core::class,\n];\n",
+        );
+        $c1 = $this->trial('cm1');
+        $c2 = $this->trial('cm2');
+        file_put_contents(
+            $c1->copy . '/config/plugins.php',
+            "<?php\n/* header */ return [\n    \\App\\Plugins\\Core\\Core::class,\n    \\App\\Plugins\\Alpha\\Alpha::class,\n];\n",
+        );
+        file_put_contents(
+            $c2->copy . '/config/plugins.php',
+            "<?php\n/* header */ return [\n    \\App\\Plugins\\Core\\Core::class,\n    \\App\\Plugins\\Beta\\Beta::class,\n];\n",
+        );
+        self::assertTrue($this->promote($c1)['ok'] ?? false);
+        $commentMerged = $this->promote($c2);
+        self::assertTrue($commentMerged['ok'] ?? false, json_encode($commentMerged) ?: '');
+        $commentBytes = (string) file_get_contents($this->root . '/config/plugins.php');
+        self::assertStringContainsString('/* header */ return [', $commentBytes);
+        self::assertStringContainsString('\\App\\Plugins\\Beta\\Beta::class,', $commentBytes);
+        self::assertSame(
+            ['App\\Plugins\\Core\\Core', 'App\\Plugins\\Alpha\\Alpha', 'App\\Plugins\\Beta\\Beta'],
+            $this->evaluatedPlugins($commentBytes),
+        );
+
+        // 3. CRLF newline style is preserved without mixing bare LF lines.
+        $crlfBase = "<?php\r\n\r\ndeclare(strict_types=1);\r\n\r\nuse App\\Plugins\\Core\\Core;\r\n\r\nreturn [\r\n    Core::class,\r\n];\r\n";
+        file_put_contents($this->root . '/config/plugins.php', $crlfBase);
+        $r1 = $this->trial('cr1');
+        $r2 = $this->trial('cr2');
+        file_put_contents(
+            $r1->copy . '/config/plugins.php',
+            "<?php\r\n\r\ndeclare(strict_types=1);\r\n\r\nuse App\\Plugins\\Core\\Core;\r\nuse App\\Plugins\\Alpha\\Alpha;\r\n\r\nreturn [\r\n    Core::class,\r\n    Alpha::class,\r\n];\r\n",
+        );
+        file_put_contents(
+            $r2->copy . '/config/plugins.php',
+            "<?php\r\n\r\ndeclare(strict_types=1);\r\n\r\nuse App\\Plugins\\Core\\Core;\r\nuse App\\Plugins\\Beta\\Beta;\r\n\r\nreturn [\r\n    Core::class,\r\n    Beta::class,\r\n];\r\n",
+        );
+        self::assertTrue($this->promote($r1)['ok'] ?? false);
+        self::assertTrue($this->promote($r2)['ok'] ?? false);
+        $crlfMerged = (string) file_get_contents($this->root . '/config/plugins.php');
+        self::assertStringContainsString("\r\n", $crlfMerged);
+        self::assertSame(0, preg_match('/(?<!\r)\n/', $crlfMerged), 'CRLF file must not gain bare LF line endings');
+
+        // 4. Case-colliding FQCN across trials is refused as a conflict.
+        $k1 = $this->trial('kc1');
+        $k2 = $this->trial('kc2');
+        file_put_contents(
+            $k1->copy . '/config/plugins.php',
+            "<?php\ndeclare(strict_types=1);\nreturn [\\App\\Plugins\\Core\\Core::class, \\App\\Plugins\\Alpha\\Alpha::class, \\App\\Plugins\\Beta\\Beta::class, \\App\\Plugins\\Gamma\\Gamma::class];\n",
+        );
+        file_put_contents(
+            $k2->copy . '/config/plugins.php',
+            "<?php\ndeclare(strict_types=1);\nreturn [\\App\\Plugins\\Core\\Core::class, \\App\\Plugins\\Alpha\\Alpha::class, \\App\\Plugins\\Beta\\Beta::class, \\App\\Plugins\\Gamma\\gamma::class];\n",
+        );
+        self::assertTrue($this->promote($k1)['ok'] ?? false);
+        $caseConflict = $this->promote($k2);
+        self::assertFalse($caseConflict['ok'] ?? true);
+        self::assertSame(['config/plugins.php' => ['App\\Plugins\\Gamma\\gamma']], $caseConflict['conflicts'] ?? null);
+    }
+
+    public function testSymlinkedParentDirectoryRefusesInConsentWithoutUncaughtExceptionOrPendingQuestion(): void
+    {
+        $outside = sys_get_temp_dir() . '/milpa-outside-' . bin2hex(random_bytes(5));
+        mkdir($outside, 0o777, true);
+        file_put_contents($outside . '/plugins.php', "<?php\nreturn [\\App\\Plugins\\Core\\Core::class, \\App\\Plugins\\External\\External::class];\n");
+
+        try {
+            $trial = $this->trial('symparent');
+            file_put_contents(
+                $trial->copy . '/config/plugins.php',
+                "<?php\ndeclare(strict_types=1);\nreturn [\\App\\Plugins\\Core\\Core::class, \\App\\Plugins\\Beta\\Beta::class];\n",
+            );
+
+            // Replace house `config` directory with a symlink pointing outside the house.
+            self::rmrf($this->root . '/config');
+            symlink($outside, $this->root . '/config');
+
+            $store = new SessionStore(new InMemoryEventStore());
+            $store->start('s', 'Register plugins', AutonomyMode::Auto);
+            $router = new TrialRouter($this->root, new TrialRunner(), $this->stub());
+            $operation = new Operation('sandbox:promote', 'Promote.', null, mutating: true);
+            $consent = $this->consent($store, $router);
+
+            self::assertFalse($consent->promotableFromAnswer('symparent'));
+            $refusal = $consent->judge($operation, ['workspace' => 'symparent'], null);
+            self::assertNotNull($refusal);
+            self::assertStringContainsString('cannot be promoted', $refusal);
+            self::assertNull($store->load('s')?->question, 'symlinked parent must refuse cleanly with no PendingQuestion');
+        } finally {
+            if (is_link($this->root . '/config')) {
+                unlink($this->root . '/config');
+            }
+            self::rmrf($outside);
+        }
     }
 
     private function consent(SessionStore $store, TrialRouter $router): SessionPromotionConsent

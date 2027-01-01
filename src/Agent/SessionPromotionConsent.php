@@ -65,15 +65,22 @@ final class SessionPromotionConsent
     {
         $root = $this->validRoot($workspace);
         $trial = $root === null ? null : TrialWorkspace::open($root, $workspace);
-        $diff = $trial?->diff() ?? [];
-        if ($trial === null || $diff === []) {
+        if ($trial === null) {
             return false;
         }
-        $staging = $this->stagingState($trial, $diff);
+        try {
+            $diff = $trial->diff();
+            if ($diff === []) {
+                return false;
+            }
+            $staging = $this->stagingState($trial, $diff);
 
-        return $staging->promotable() && !$staging->manualOnly()
-            && isset(TrialPromotionPlan::resolve($trial, $diff)['merges'])
-            && !$this->alreadyApproved($workspace, WhatAPromotionLands::digestOf($diff));
+            return $staging->promotable() && !$staging->manualOnly()
+                && isset(TrialPromotionPlan::resolve($trial, $diff)['merges'])
+                && !$this->alreadyApproved($workspace, WhatAPromotionLands::digestOf($diff));
+        } catch (\RuntimeException) {
+            return false;
+        }
     }
 
     /**
@@ -133,7 +140,11 @@ final class SessionPromotionConsent
                 ? null
                 : "There is no trial «{$workspace}» in this house, so there is nothing to promote.";
         }
-        $diff = $trial->diff();
+        try {
+            $diff = $trial->diff();
+        } catch (\RuntimeException $error) {
+            return "Trial «{$workspace}» cannot be promoted: {$error->getMessage()}";
+        }
         $digest = WhatAPromotionLands::digestOf($diff);
         if ($diff === []) {
             // Nothing to land, nothing to ask. The empty diff is what is admitted: if the trial gains a change before
@@ -152,7 +163,11 @@ final class SessionPromotionConsent
                 return "Trial «{$workspace}» is in staging state «{$staging->name}», so it is not offered for promotion from an answer.";
             }
         }
-        $resolution = TrialPromotionPlan::resolve($trial, $diff);
+        try {
+            $resolution = TrialPromotionPlan::resolve($trial, $diff);
+        } catch (\RuntimeException $error) {
+            return "Trial «{$workspace}» cannot be promoted: {$error->getMessage()}";
+        }
         if (!isset($resolution['merges'])) {
             return self::staleRefusal($workspace, $resolution);
         }

@@ -78,7 +78,15 @@ final class PluginRegistryMerge
             return null;
         }
 
-        $expected = [...array_diff($house['fqcns'], $removed), ...$added];
+        $removedLower = [];
+        foreach ($removed as $fqcn) {
+            $removedLower[strtolower($fqcn)] = true;
+        }
+        $surviving = array_values(array_filter(
+            $house['fqcns'],
+            static fn (string $fqcn): bool => !isset($removedLower[strtolower($fqcn)]),
+        ));
+        $expected = [...$surviving, ...$added];
         if (!self::verifyMerged($mergedBytes, $expected)) {
             return null;
         }
@@ -98,7 +106,8 @@ final class PluginRegistryMerge
      */
     private static function loadInputs(string $basePath, string $proposedPath, string $housePath, bool $baseExisted): ?array
     {
-        if (is_link($basePath) || is_link($proposedPath) || is_link($housePath)) {
+        if (is_link($basePath) || is_link($proposedPath) || is_link($housePath)
+            || is_link(\dirname($basePath)) || is_link(\dirname($proposedPath)) || is_link(\dirname($housePath))) {
             return null;
         }
         if (!is_file($proposedPath) || !is_file($housePath)) {
@@ -507,22 +516,23 @@ final class PluginRegistryMerge
             $occupied[strtolower($firstSegment)] = true;
         }
 
-        $useInsert = self::useInsertionPoint($source, $house);
+        $eol = str_contains($source, "\r\n") ? "\r\n" : "\n";
+        $useInsert = self::useInsertionPoint($source, $house, $eol);
         $newUses = [];
         $newEntries = [];
         foreach ($added as $fqcn) {
             $short = self::shortName($fqcn);
             $shortKey = strtolower($short);
             if ($useInsert !== null && str_contains($fqcn, '\\') && !isset($occupied[$shortKey])) {
-                $newUses[] = "use {$fqcn};\n";
-                $newEntries[] = "    {$short}::class,\n";
+                $newUses[] = "use {$fqcn};{$eol}";
+                $newEntries[] = "    {$short}::class,{$eol}";
                 $occupied[$shortKey] = true;
             } else {
-                $newEntries[] = "    \\{$fqcn}::class,\n";
+                $newEntries[] = "    \\{$fqcn}::class,{$eol}";
             }
         }
 
-        $splices = self::arrayAdditionSplices($source, $house, implode('', $newEntries));
+        $splices = self::arrayAdditionSplices($source, $house, implode('', $newEntries), $eol);
         if ($useInsert !== null && $newUses !== []) {
             $splices[] = [
                 'offset' => $useInsert['offset'],
@@ -530,10 +540,16 @@ final class PluginRegistryMerge
             ];
         }
 
-        usort($splices, static fn (array $a, array $b): int => $b['offset'] <=> $a['offset']);
-        $out = $source;
+        // Coalesce consecutive splices targeting the exact same byte offset in order before applying from back to front.
+        $byOffset = [];
         foreach ($splices as $splice) {
-            $out = substr_replace($out, $splice['text'], $splice['offset'], 0);
+            $offset = $splice['offset'];
+            $byOffset[$offset] = ($byOffset[$offset] ?? '') . $splice['text'];
+        }
+        krsort($byOffset);
+        $out = $source;
+        foreach ($byOffset as $offset => $text) {
+            $out = substr_replace($out, $text, $offset, 0);
         }
 
         return $out;
@@ -546,7 +562,7 @@ final class PluginRegistryMerge
      *
      * @return array{offset: int, prefix: string, suffix: string}|null
      */
-    private static function useInsertionPoint(string $source, array $house): ?array
+    private static function useInsertionPoint(string $source, array $house, string $eol): ?array
     {
         if ($house['imports'] !== []) {
             $lastImport = end($house['imports']);
@@ -561,15 +577,16 @@ final class PluginRegistryMerge
             }
             $hasBlankAfter = ($source[$afterLine] ?? '') === "\n" || substr($source, $afterLine, 2) === "\r\n";
 
-            return ['offset' => $afterLine, 'prefix' => "\n", 'suffix' => $hasBlankAfter ? '' : "\n"];
+            return ['offset' => $afterLine, 'prefix' => $eol, 'suffix' => $hasBlankAfter ? '' : $eol];
         }
 
         $returnLineStart = self::lineStartOf($source, $house['returnStart']);
-        if ($returnLineStart === 0) {
+        $returnPrefix = substr($source, $returnLineStart, $house['returnStart'] - $returnLineStart);
+        if ($returnLineStart === 0 || preg_match('/^[ \t]*\z/', $returnPrefix) !== 1) {
             return null;
         }
 
-        return ['offset' => $returnLineStart, 'prefix' => '', 'suffix' => "\n"];
+        return ['offset' => $returnLineStart, 'prefix' => '', 'suffix' => $eol];
     }
 
     /**
@@ -579,7 +596,7 @@ final class PluginRegistryMerge
      *
      * @return list<array{offset: int, text: string}>
      */
-    private static function arrayAdditionSplices(string $source, array $house, string $entryLines): array
+    private static function arrayAdditionSplices(string $source, array $house, string $entryLines, string $eol): array
     {
         $splices = [];
         $closeStart = $house['arrayCloseStart'];
@@ -587,10 +604,10 @@ final class PluginRegistryMerge
 
         if ($house['entries'] === []) {
             if (!str_contains($betweenOpenAndClose, "\n")) {
-                $splices[] = ['offset' => $closeStart, 'text' => "\n" . $entryLines];
+                $splices[] = ['offset' => $closeStart, 'text' => $eol . $entryLines];
             } else {
                 $insertAt = self::closeLineInsertionOffset($source, $closeStart);
-                $prefix = $insertAt === $closeStart && ($source[$closeStart - 1] ?? '') !== "\n" ? "\n" : '';
+                $prefix = $insertAt === $closeStart && ($source[$closeStart - 1] ?? '') !== "\n" ? $eol : '';
                 $splices[] = ['offset' => $insertAt, 'text' => $prefix . $entryLines];
             }
 
@@ -604,10 +621,10 @@ final class PluginRegistryMerge
         $afterLast = substr($source, $lastEntry['commaEnd'] ?? $lastEntry['end'], $closeStart - ($lastEntry['commaEnd'] ?? $lastEntry['end']));
         if (str_contains($afterLast, "\n")) {
             $insertAt = self::closeLineInsertionOffset($source, $closeStart);
-            $prefix = $insertAt === $closeStart && ($source[$closeStart - 1] ?? '') !== "\n" ? "\n" : '';
+            $prefix = $insertAt === $closeStart && ($source[$closeStart - 1] ?? '') !== "\n" ? $eol : '';
             $splices[] = ['offset' => $insertAt, 'text' => $prefix . $entryLines];
         } else {
-            $splices[] = ['offset' => $closeStart, 'text' => "\n" . $entryLines];
+            $splices[] = ['offset' => $closeStart, 'text' => $eol . $entryLines];
         }
 
         return $splices;

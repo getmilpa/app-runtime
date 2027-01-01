@@ -403,8 +403,14 @@ final class ExplorationReceiptTest extends TestCase
         yield 'self-log agent_argument' => [['tool' => 'agent_argument', 'result' => '{"ok":true,"data":"replayed"}']];
         yield 'empty object payload' => [['tool' => 'plugins_list', 'result' => '{}']];
         yield 'empty list payload' => [['tool' => 'routes_list', 'result' => '[]']];
-        yield 'volatile-only payload' => [['tool' => 'house_context', 'result' => '{"path":"a","workspace":"w1","seq":1,"session":"s","cursor":"c","offset":0,"next_offset":1,"elapsed":2,"timestamp":3,"at":4,"generated_at":5}']];
+        yield 'ok true only payload' => [['tool' => 'plugins_list', 'result' => '{"ok":true}']];
+        yield 'volatile-only payload with ok true' => [['tool' => 'house_context', 'result' => '{"ok":true,"path":"a","workspace":"w1","seq":1,"session":"s","cursor":"c","offset":0,"next_offset":1,"elapsed":2,"timestamp":3,"at":4,"generated_at":5}']];
+        yield 'nested volatile-only map payload' => [['tool' => 'house_context', 'result' => '{"ok":true,"meta":{"cursor":"c1","elapsed":5,"nested":{"at":"2026-01-01"}}}']];
+        yield 'nested volatile-only list payload' => [['tool' => 'discover', 'result' => '{"ok":true,"items":[{"timestamp":1},{"cursor":"c2"}]}']];
         yield 'inner ok false' => [['tool' => 'capabilities', 'result' => '{"ok":false,"capabilities":["web"]}']];
+        yield 'inner ok integer zero' => [['tool' => 'capabilities', 'result' => '{"ok":0,"capabilities":["web"]}']];
+        yield 'inner ok null' => [['tool' => 'capabilities', 'result' => '{"ok":null,"capabilities":["web"]}']];
+        yield 'inner ok string false' => [['tool' => 'capabilities', 'result' => '{"ok":"false","capabilities":["web"]}']];
         yield 'envelope ok false' => [['tool' => 'discover', 'ok' => false, 'result' => '{"operations":["a"]}']];
         yield 'mutating read' => [['tool' => 'discover', 'mutating' => true, 'result' => '{"operations":["a"]}']];
         yield 'awaiting confirmation' => [['tool' => 'discover', 'awaitingConfirmation' => true, 'result' => '{"operations":["a"]}']];
@@ -418,5 +424,21 @@ final class ExplorationReceiptTest extends TestCase
         $receipt = ExplorationReceipt::of($this->sessions->stream('s'));
         self::assertFalse($receipt->permitsExploration());
         self::assertSame([], $receipt->identities);
+    }
+
+    public function testStructuredDiscoveryReadsCannotReopenRecoveryAfterAStall(): void
+    {
+        $probe = new SessionProgressProbe($this->events, 's');
+        for ($step = 1; $step <= 4; ++$step) {
+            $this->round('same');
+            $answer = $probe->afterStep($step);
+        }
+        self::assertSame('pending', $answer['recovery']);
+
+        $this->round('', ['tool' => 'routes_list', 'result' => '{"ok":true,"routes":["/blog"]}']);
+        $receipt = ExplorationReceipt::of($this->sessions->stream('s'));
+        self::assertTrue($receipt->recovering);
+        self::assertFalse($receipt->permitsExploration());
+        self::assertSame('pending', $probe->afterStep(5)['recovery']);
     }
 }

@@ -283,12 +283,110 @@ final class StaleHouseTestRunClosureTest extends TestCase
             $stillStale['reasons'],
         );
 
-        // Fresh empty-diff trial `w3` (materialized after $promoteSeq) proves the current house is green.
+        // Stale empty-diff trial naming an existing workspace (`workspace: "w-old"`) MUST NOT clear the hold,
+        // even when `w-old` had no earlier TrialRunRecorded event in the stream.
+        $this->appendTrialRun('w-old', 'test', []);
+        $this->recordTrialFullTest('w-old', tests: 5, arguments: ['workspace' => 'w-old']);
+        $afterStaleNamed = ClosureVerdict::derive($session, $this->store->facts('s'), $this->store->stream('s'), $lasting);
+        self::assertFalse($afterStaleNamed['verified']);
+        self::assertContains(
+            "the house changed at seq {$promoteSeq} after the last full test run (seq {$firstTestSeq}) — re-run `test` to confirm the house suite is still green",
+            $afterStaleNamed['reasons'],
+        );
+
+        // Fresh empty-diff trial `w3` (omitting `workspace` so the router materialized over the current house) clears the hold.
         $this->appendTrialRun('w3', 'test', []);
-        $this->recordTrialFullTest('w3', tests: 5);
+        $this->recordTrialFullTest('w3', tests: 5, arguments: []);
 
         $fresh = ClosureVerdict::derive($session, $this->store->facts('s'), $this->store->stream('s'), $lasting);
         self::assertTrue($fresh['verified'], implode('; ', $fresh['reasons']));
+    }
+
+    public function testAutoScopedCommandNonStringJunkOrphanedTrialRunDirectMutationAndMissingPromotionReceipt(): void
+    {
+        $lasting = static fn (string $tool, array $args): ?bool => $tool === 'test' ? false : null;
+
+        // 1. Plugin-bound auto-scoped trial `test` (arguments `[]` but output.command ends with a positional path
+        //    or `--filter`) MUST NOT clear a stale full test hold.
+        $firstTestSeq = $this->recordHouseFullTest(
+            tests: 10,
+            command: '/usr/bin/php /app/vendor/bin/phpunit --colors=never --do-not-cache-result --fail-on-empty-test-suite --cache-directory /tmp/milpa-cache',
+        );
+        $promoteSeq = $this->recordPromotionWithServedBlog('w1', ['src/Plugins/Blog/Blog.php']);
+
+        foreach ([
+            '/usr/bin/php /app/var/trials/w2/copy/vendor/bin/phpunit --colors=never --do-not-cache-result --fail-on-empty-test-suite --cache-directory /tmp/c /app/var/trials/w2/copy/tests/Plugins/Blog',
+            '/usr/bin/php /app/vendor/bin/phpunit --colors=never --filter=BlogTest',
+            '/usr/bin/php /app/vendor/bin/phpunit --colors=never --filter BlogTest',
+            '',
+        ] as $scopedCmd) {
+            $this->recordHouseFullTest(tests: 3, command: $scopedCmd);
+            $session = $this->store->load('s');
+            self::assertNotNull($session);
+            $verdict = ClosureVerdict::derive($session, $this->store->facts('s'), $this->store->stream('s'), $lasting);
+            self::assertFalse($verdict['verified'], "scoped command «{$scopedCmd}» must not lift stale hold");
+            self::assertContains(
+                "the house changed at seq {$promoteSeq} after the last full test run (seq {$firstTestSeq}) — re-run `test` to confirm the house suite is still green",
+                $verdict['reasons'],
+            );
+        }
+
+        // 2. Trial test with `report: []` but non-empty `changed` in result fails closed (not treated as emptyDiff).
+        $this->appendTrialRun('w-changed', 'test', []);
+        $this->recordTrialFullTest('w-changed', tests: 10, arguments: ['workspace' => 'new'], extra: ['changed' => ['src/X.php' => 'modified']]);
+        $session = $this->store->load('s');
+        self::assertNotNull($session);
+        self::assertFalse(ClosureVerdict::derive($session, $this->store->facts('s'), $this->store->stream('s'), $lasting)['verified']);
+
+        // 3. Orphaned TrialRunRecorded(operation: 'make') before a direct house `test` MUST NOT misclassify the house `test` as a trial test.
+        $this->appendTrialRun('w-orphan', 'make', ['src/Plugins/Blog/Blog.php' => ['status' => 'modified', 'sha256' => hash('sha256', 'x')]]);
+        $this->recordHouseFullTest(
+            tests: 12,
+            command: '/usr/bin/php /app/vendor/bin/phpunit --colors=never --do-not-cache-result --fail-on-empty-test-suite --cache-directory /tmp/c',
+        );
+        $session = $this->store->load('s');
+        self::assertNotNull($session);
+        $cleared = ClosureVerdict::derive($session, $this->store->facts('s'), $this->store->stream('s'), $lasting);
+        self::assertTrue($cleared['verified'], implode('; ', $cleared['reasons']));
+
+        // 4. Direct host mutation (not sandbox_promote) as $lastChangeSeq triggers the stale full test hold.
+        $lastGreenSeq = $this->events->nextSeq() - 1;
+        $directEditSeq = $this->store->recordToolCall(
+            's',
+            'edit',
+            ['file' => 'src/Plugins/Blog/Blog.php'],
+            (string) json_encode(['ok' => true, 'verified' => 'ok']),
+            ok: true,
+            mutating: true,
+        );
+        $session = $this->store->load('s');
+        self::assertNotNull($session);
+        $afterDirect = ClosureVerdict::derive($session, $this->store->facts('s'), $this->store->stream('s'), $lasting);
+        self::assertFalse($afterDirect['verified']);
+        self::assertContains(
+            "the house changed at seq {$directEditSeq} after the last full test run (seq {$lastGreenSeq}) — re-run `test` to confirm the house suite is still green",
+            $afterDirect['reasons'],
+        );
+    }
+
+    public function testTrialTestedPromotionWithoutTrialPromotedReceiptFailsClosed(): void
+    {
+        $lasting = static fn (string $tool, array $args): ?bool => $tool === 'test' ? false : null;
+        $report = ['src/Plugins/Blog/Blog.php' => ['status' => 'modified', 'sha256' => hash('sha256', 'v1')]];
+
+        $this->appendTrialRun('w1', 'test', $report);
+        $testSeq = $this->recordTrialFullTest('w1', tests: 8);
+        // Deliberately omit `session.trial_promoted` so no host-recorded diff_digest proves what landed.
+        $promoteSeq = $this->recordPromotionWithServedBlog('w1', ['src/Plugins/Blog/Blog.php']);
+
+        $session = $this->store->load('s');
+        self::assertNotNull($session);
+        $verdict = ClosureVerdict::derive($session, $this->store->facts('s'), $this->store->stream('s'), $lasting);
+        self::assertFalse($verdict['verified']);
+        self::assertContains(
+            "the house changed at seq {$promoteSeq} after the last full test run (seq {$testSeq}) — re-run `test` to confirm the house suite is still green",
+            $verdict['reasons'],
+        );
     }
 
     /** @return iterable<string, array{array<string, mixed>, array<string, mixed>, bool}> */
@@ -297,6 +395,11 @@ final class StaleHouseTestRunClosureTest extends TestCase
         yield 'scoped by filter' => [['filter' => 'BlogTest'], ['ok' => true, 'ran' => true, 'tests' => 3, 'errors' => 0, 'failures' => 0], true];
         yield 'scoped by path' => [['path' => 'tests/Plugins/Blog'], ['ok' => true, 'ran' => true, 'tests' => 3, 'errors' => 0, 'failures' => 0], true];
         yield 'scoped by plugin' => [['plugin' => 'Blog'], ['ok' => true, 'ran' => true, 'tests' => 3, 'errors' => 0, 'failures' => 0], true];
+        yield 'non-string array junk in filter' => [['filter' => ['BlogTest']], ['ok' => true, 'ran' => true, 'tests' => 3, 'errors' => 0, 'failures' => 0], true];
+        yield 'non-string int junk in path' => [['path' => 123], ['ok' => true, 'ran' => true, 'tests' => 3, 'errors' => 0, 'failures' => 0], true];
+        yield 'non-string bool junk in plugin' => [['plugin' => true], ['ok' => true, 'ran' => true, 'tests' => 3, 'errors' => 0, 'failures' => 0], true];
+        yield 'outer ok non-boolean zero' => [[], ['ok' => 0, 'output' => ['ok' => true, 'ran' => true, 'tests' => 3, 'errors' => 0, 'failures' => 0]], true];
+        yield 'auto-scoped command path' => [[], ['ok' => true, 'ran' => true, 'tests' => 3, 'errors' => 0, 'failures' => 0, 'command' => '/usr/bin/php /app/vendor/bin/phpunit --colors=never /app/tests/Plugins/Blog'], true];
         yield 'zero tests executed' => [[], ['ok' => true, 'ran' => true, 'tests' => 0, 'errors' => 0, 'failures' => 0], true];
         yield 'ran is false' => [[], ['ok' => true, 'ran' => false, 'tests' => 3, 'errors' => 0, 'failures' => 0], true];
         yield 'has failures' => [[], ['ok' => false, 'ran' => true, 'tests' => 3, 'errors' => 0, 'failures' => 1], false];
@@ -325,33 +428,42 @@ final class StaleHouseTestRunClosureTest extends TestCase
         $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
     }
 
-    private function recordHouseFullTest(int $tests): int
+    private function recordHouseFullTest(int $tests, ?string $command = null): int
     {
+        $payload = [
+            'ok' => true,
+            'ran' => true,
+            'tests' => $tests,
+            'assertions' => $tests * 2,
+            'failures' => 0,
+            'errors' => 0,
+            'output' => "PHPUnit 11.5\nOK ({$tests} tests)",
+            'house_writes' => [],
+        ];
+        if ($command !== null) {
+            $payload['command'] = $command;
+        }
+
         return $this->store->recordToolCall(
             's',
             'test',
             [],
-            (string) json_encode([
-                'ok' => true,
-                'ran' => true,
-                'tests' => $tests,
-                'assertions' => $tests * 2,
-                'failures' => 0,
-                'errors' => 0,
-                'output' => "PHPUnit 11.5\nOK ({$tests} tests)",
-                'house_writes' => [],
-            ]),
+            (string) json_encode($payload),
             ok: true,
             mutating: true,
         );
     }
 
-    private function recordTrialFullTest(string $workspace, int $tests): int
+    /**
+     * @param array<string, mixed>|null $arguments
+     * @param array<string, mixed>      $extra
+     */
+    private function recordTrialFullTest(string $workspace, int $tests, ?array $arguments = null, array $extra = []): int
     {
         return $this->store->recordToolCall(
             's',
             'test',
-            ['workspace' => $workspace],
+            $arguments ?? ['workspace' => $workspace],
             (string) json_encode([
                 'ok' => true,
                 'ran_in_trial' => true,
@@ -366,7 +478,7 @@ final class StaleHouseTestRunClosureTest extends TestCase
                     'errors' => 0,
                     'output' => "OK ({$tests} tests)",
                 ],
-            ]),
+            ] + $extra),
             ok: true,
             mutating: true,
         );
