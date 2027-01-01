@@ -316,18 +316,25 @@ register_shutdown_function(static function () use ($head): void {
     // The methods an `Allow` named, in however many lines it came (getmilpa/framework#290). What is no method name is
     // left out: a byte that is not UTF-8 would lose the whole answer below.
     $allow = [];
-    foreach (\is_array($GLOBALS['__milpaHouseObservedHeaders'] ?? null) ? $GLOBALS['__milpaHouseObservedHeaders'] : [] as $line) {
-        if (\is_string($line) && stripos($line, 'content-type:') === 0) {
+    $observedHeaders = array_values(array_filter(
+        \is_array($GLOBALS['__milpaHouseObservedHeaders'] ?? null) ? $GLOBALS['__milpaHouseObservedHeaders'] : [],
+        'is_string',
+    ));
+    foreach ($observedHeaders as $line) {
+        if (stripos($line, 'content-type:') === 0) {
             $contentType = trim(substr($line, 13));
-        } elseif (\is_string($line) && stripos($line, 'allow:') === 0) {
+        } elseif (stripos($line, 'allow:') === 0) {
             $allow = [...$allow, ...(array) preg_grep('/\A[A-Za-z][\w-]*\z/', array_map('trim', explode(',', substr($line, 6))))];
         }
     }
     $htmlMetrics = null;
     if ($status === 200 && \is_string($contentType) && strtolower(trim(explode(';', $contentType, 2)[0])) === 'text/html') {
         try {
+            require_once __DIR__ . '/../src/Agent/HtmlCspPolicy.php';
+            require_once __DIR__ . '/../src/Agent/HtmlLandmarkInspector.php';
             require_once __DIR__ . '/../src/Agent/HtmlDocumentMetrics.php';
-            $htmlMetrics = Milpa\AppRuntime\Agent\HtmlDocumentMetrics::inspect($body);
+            $csp = Milpa\AppRuntime\Agent\HtmlCspPolicy::fromHeaders($observedHeaders);
+            $htmlMetrics = Milpa\AppRuntime\Agent\HtmlDocumentMetrics::inspectWithCsp($body, $csp);
         } catch (Throwable) {
         }
     }

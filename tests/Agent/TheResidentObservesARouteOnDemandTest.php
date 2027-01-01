@@ -148,7 +148,15 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
             'servedAt' => '/blog', 'bytes' => \strlen('<h1>blog</h1>'), 'sha256' => hash('sha256', '<h1>blog</h1>'),
             // What kind of thing answered (greenhouse decisions/0579): a page, and no declared screen serves it.
             'contentType' => 'text/html', 'surface' => ['kind' => 'visual', 'screen' => null],
-            'html' => ['focusable_elements' => 0, 'inline_styles' => 0, 'inline_scripts' => 0],
+            'html' => [
+                'focusable_elements' => 0,
+                'inline_styles' => 0,
+                'inline_scripts' => 0,
+                'duplicate_ids' => 0,
+                'duplicate_landmarks' => 0,
+                'csp_blocks_inline_styles' => false,
+                'csp_blocks_inline_scripts' => false,
+            ],
         ]], $seen['observed'] ?? null);
         self::assertSame('<h1>blog</h1>', $seen['excerpt'] ?? null);
         self::assertArrayNotHasKey('truncated', $seen);
@@ -553,13 +561,29 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         // 1. Clean accessible strict-CSP HTML leaves note untouched (no HTML check warning).
         $this->controller('<!DOCTYPE html><html><body><a href="/home">Home</a><button>Go</button><script src="/app.js"></script><script type="application/json">{}</script></body></html>');
         $clean = $this->observe(['path' => '/blog']);
-        self::assertSame(['focusable_elements' => 2, 'inline_styles' => 0, 'inline_scripts' => 0], $clean['observed'][0]['html'] ?? null);
+        self::assertSame([
+            'focusable_elements' => 2,
+            'inline_styles' => 0,
+            'inline_scripts' => 0,
+            'duplicate_ids' => 0,
+            'duplicate_landmarks' => 0,
+            'csp_blocks_inline_styles' => false,
+            'csp_blocks_inline_scripts' => false,
+        ], $clean['observed'][0]['html'] ?? null);
         self::assertStringNotContainsString('HTML check', (string) ($clean['note'] ?? ''));
 
         // 2. HTML with 0 focusable elements reports only focusability diagnostic.
         $this->controller('<h1>Static</h1><p>No controls here.</p>');
         $unfocusable = $this->observe(['path' => '/blog']);
-        self::assertSame(['focusable_elements' => 0, 'inline_styles' => 0, 'inline_scripts' => 0], $unfocusable['observed'][0]['html'] ?? null);
+        self::assertSame([
+            'focusable_elements' => 0,
+            'inline_styles' => 0,
+            'inline_scripts' => 0,
+            'duplicate_ids' => 0,
+            'duplicate_landmarks' => 0,
+            'csp_blocks_inline_styles' => false,
+            'csp_blocks_inline_scripts' => false,
+        ], $unfocusable['observed'][0]['html'] ?? null);
         self::assertStringContainsString(
             'HTML check on /blog: 0 keyboard-focusable elements (Tab cannot focus any element — add a link, button, or control).',
             (string) ($unfocusable['note'] ?? ''),
@@ -569,7 +593,15 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         // 3. HTML with inline styles & scripts (plus focusable control) reports only CSP diagnostic.
         $this->controller('<html><head><style>body{}</style></head><body><button onclick="x()" style="color:red">Go</button><script>alert(1)</script></body></html>');
         $inline = $this->observe(['path' => '/blog']);
-        self::assertSame(['focusable_elements' => 1, 'inline_styles' => 2, 'inline_scripts' => 2], $inline['observed'][0]['html'] ?? null);
+        self::assertSame([
+            'focusable_elements' => 1,
+            'inline_styles' => 2,
+            'inline_scripts' => 2,
+            'duplicate_ids' => 0,
+            'duplicate_landmarks' => 0,
+            'csp_blocks_inline_styles' => false,
+            'csp_blocks_inline_scripts' => false,
+        ], $inline['observed'][0]['html'] ?? null);
         self::assertStringContainsString(
             "HTML check on /blog: 2 inline styles and 2 inline scripts (blocked by strict Content-Security-Policy without 'unsafe-inline').",
             (string) ($inline['note'] ?? ''),
@@ -579,7 +611,15 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         // 4. HTML with BOTH 0 focusable elements AND 1 inline style + 1 inline script reports both.
         $this->controller('<div style="padding:1rem"><script>x()</script>Hello</div>');
         $both = $this->observe(['path' => '/blog']);
-        self::assertSame(['focusable_elements' => 0, 'inline_styles' => 1, 'inline_scripts' => 1], $both['observed'][0]['html'] ?? null);
+        self::assertSame([
+            'focusable_elements' => 0,
+            'inline_styles' => 1,
+            'inline_scripts' => 1,
+            'duplicate_ids' => 0,
+            'duplicate_landmarks' => 0,
+            'csp_blocks_inline_styles' => false,
+            'csp_blocks_inline_scripts' => false,
+        ], $both['observed'][0]['html'] ?? null);
         self::assertStringContainsString('0 keyboard-focusable elements', (string) ($both['note'] ?? ''));
         self::assertStringContainsString('1 inline style and 1 inline script', (string) ($both['note'] ?? ''));
 
@@ -591,6 +631,81 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         $non200 = $this->observe(['path' => '/admin']);
         self::assertArrayNotHasKey('html', $non200['observed'][0]);
         self::assertStringNotContainsString('HTML check', (string) ($non200['note'] ?? ''));
+    }
+
+    public function testStrictCspHeadersDuplicateIdsAndDuplicateLandmarksSurfaceInObserveAndHoldClosureUntilFixed(): void
+    {
+        $store = new SessionStore(new InMemoryEventStore());
+        $store->start('s', 'Build the blog: serve GET /blog', AutonomyMode::Auto);
+        $store->recordToolCall('s', 'implement', ['target' => 'Blog'], '{"ok":true}', mutating: true);
+
+        // 1. Strict CSP header + un-nonced inline <style> + duplicate IDs + duplicate ARIA landmarks.
+        $this->controller(
+            '<!DOCTYPE html><html><head><style>body{color:#111}</style></head><body><nav><a id="dup" href="/a">A</a></nav><nav><a id="dup" href="/b">B</a></nav></body></html>',
+            headers: ['Content-Security-Policy' => "default-src 'self'; style-src 'self'"],
+        );
+        $bad = $this->observe(['path' => '/blog']);
+        self::assertTrue($bad['observed'][0]['html']['csp_blocks_inline_styles'] ?? false);
+        self::assertTrue($bad['observed'][0]['html']['csp_blocks_inline_scripts'] ?? false);
+        self::assertSame(1, $bad['observed'][0]['html']['duplicate_ids'] ?? null);
+        self::assertSame(['dup'], $bad['observed'][0]['html']['duplicate_id_samples'] ?? null);
+        self::assertSame(1, $bad['observed'][0]['html']['duplicate_landmarks'] ?? null);
+        self::assertSame(['navigation:(unlabelled)'], $bad['observed'][0]['html']['duplicate_landmark_samples'] ?? null);
+        self::assertStringContainsString('1 inline style blocked by Content-Security-Policy', (string) ($bad['note'] ?? ''));
+        self::assertStringContainsString('1 duplicate HTML id (`dup`)', (string) ($bad['note'] ?? ''));
+        self::assertStringContainsString('1 duplicate ARIA landmark (navigation:(unlabelled))', (string) ($bad['note'] ?? ''));
+
+        $store->recordToolCall('s', 'route_observe', ['path' => '/blog'], (string) json_encode($bad));
+        $held = $this->closure($store);
+        self::assertFalse($held['verified']);
+        $reasons = implode('; ', $held['reasons']);
+        self::assertStringContainsString('1 inline style blocked by Content-Security-Policy', $reasons);
+        self::assertStringContainsString('1 duplicate HTML id (`dup`)', $reasons);
+        self::assertStringContainsString('1 duplicate ARIA landmark (navigation:(unlabelled))', $reasons);
+
+        // 2. Report-Only header does not block closure even with inline <style>.
+        $this->controller(
+            '<!DOCTYPE html><html><head><style>body{}</style></head><body><nav aria-label="Primary"><a href="/a">A</a></nav></body></html>',
+            headers: ['Content-Security-Policy-Report-Only' => "default-src 'self'"],
+        );
+        $reportOnly = $this->observe(['path' => '/blog']);
+        self::assertFalse($reportOnly['observed'][0]['html']['csp_blocks_inline_styles'] ?? true);
+        $store->recordToolCall('s', 'route_observe', ['path' => '/blog'], (string) json_encode($reportOnly));
+        self::assertTrue($this->closure($store)['verified'], implode('; ', $this->closure($store)['reasons']));
+
+        // 3. Strict CSP with matching nonce on <style> and unique IDs/landmarks passes closure cleanly with zero noisy warning.
+        $this->controller(
+            '<!DOCTYPE html><html><head><style nonce="ok123">body{}</style></head><body><nav aria-label="Primary"><a id="a1" href="/a">A</a></nav><nav aria-label="Footer"><a id="a2" href="/b">B</a></nav></body></html>',
+            headers: ['Content-Security-Policy' => "default-src 'self'; style-src 'self' 'nonce-ok123'"],
+        );
+        $fixed = $this->observe(['path' => '/blog']);
+        self::assertFalse($fixed['observed'][0]['html']['csp_blocks_inline_styles'] ?? true);
+        self::assertTrue($fixed['observed'][0]['html']['csp_present'] ?? false);
+        self::assertStringNotContainsString('HTML check', (string) ($fixed['note'] ?? ''), 'nonced inline style permitted by active CSP emits no noisy warning');
+        self::assertSame(0, $fixed['observed'][0]['html']['duplicate_ids'] ?? null);
+        self::assertSame(0, $fixed['observed'][0]['html']['duplicate_landmarks'] ?? null);
+        $store->recordToolCall('s', 'route_observe', ['path' => '/blog'], (string) json_encode($fixed));
+        self::assertTrue($this->closure($store)['verified'], implode('; ', $this->closure($store)['reasons']));
+
+        // 4. Multiple Content-Security-Policy headers intersect fail-closed (permissive + strict = blocked).
+        $this->controller(
+            '<!DOCTYPE html><html><head><style>body{}</style></head><body><a href="/">Home</a></body></html>',
+            headers: ['Content-Security-Policy' => ["style-src 'self' 'unsafe-inline'", "style-src 'self'"]],
+        );
+        $intersected = $this->observe(['path' => '/blog']);
+        self::assertTrue($intersected['observed'][0]['html']['csp_blocks_inline_styles'] ?? false);
+        $store->recordToolCall('s', 'route_observe', ['path' => '/blog'], (string) json_encode($intersected));
+        self::assertFalse($this->closure($store)['verified']);
+
+        // 5. Blocked inline style attribute under strict nonce CSP reports accurate attribute remediation (no false nonce hint).
+        $this->controller(
+            '<!DOCTYPE html><html><head><style nonce="ok123">body{}</style></head><body><a href="/" style="color:red">Home</a></body></html>',
+            headers: ['Content-Security-Policy' => "style-src 'self' 'nonce-ok123'"],
+        );
+        $attrBlocked = $this->observe(['path' => '/blog']);
+        self::assertTrue($attrBlocked['observed'][0]['html']['csp_blocks_inline_styles'] ?? false);
+        self::assertStringContainsString('1 inline style attribute blocked by Content-Security-Policy', (string) ($attrBlocked['note'] ?? ''));
+        self::assertStringContainsString('CSP nonces do not apply to style attributes', (string) ($attrBlocked['note'] ?? ''));
     }
 
     private function trial(string $id): void
@@ -630,13 +745,17 @@ final class Blog implements \Milpa\Interfaces\Plugin\PluginInterface, \Milpa\Run
         self::fail('no route:observe');
     }
 
-    private function controller(string $says, ?string $throws = null): void
+    /** @param array<string, string|list<string>> $headers */
+    private function controller(string $says, ?string $throws = null, array $headers = []): void
     {
-        file_put_contents($this->root . '/src/Plugins/Blog/Controller.php', $this->controllerSource($says, $throws));
+        file_put_contents($this->root . '/src/Plugins/Blog/Controller.php', $this->controllerSource($says, $throws, $headers));
     }
 
-    private function controllerSource(string $says, ?string $throws = null): string
+    /** @param array<string, string|list<string>> $headers */
+    private function controllerSource(string $says, ?string $throws = null, array $headers = []): string
     {
+        $responseHeaders = ['Content-Type' => 'text/html'] + $headers;
+
         return '<?php
 declare(strict_types=1);
 namespace App\Plugins\Blog;
@@ -645,7 +764,7 @@ final class Controller
     public function index(\Psr\Http\Message\ServerRequestInterface $request): \Psr\Http\Message\ResponseInterface
     {
         ' . ($throws !== null ? 'throw new \RuntimeException(' . var_export($throws, true) . ');' : '') . '
-        return new \Nyholm\Psr7\Response(200, ["Content-Type" => "text/html"], ' . var_export($says, true) . ');
+        return new \Nyholm\Psr7\Response(200, ' . var_export($responseHeaders, true) . ', ' . var_export($says, true) . ');
     }
     public function post(\Psr\Http\Message\ServerRequestInterface $request): \Psr\Http\Message\ResponseInterface
     {

@@ -117,7 +117,15 @@ return $loader;
             'servedAt' => '/blog', 'bytes' => \strlen('<h1>blog</h1>'), 'sha256' => hash('sha256', '<h1>blog</h1>'),
             // What kind of thing answered (greenhouse decisions/0579): a page, and no declared screen serves it.
             'contentType' => 'text/html', 'surface' => ['kind' => 'visual', 'screen' => null],
-            'html' => ['focusable_elements' => 0, 'inline_styles' => 0, 'inline_scripts' => 0],
+            'html' => [
+                'focusable_elements' => 0,
+                'inline_styles' => 0,
+                'inline_scripts' => 0,
+                'duplicate_ids' => 0,
+                'duplicate_landmarks' => 0,
+                'csp_blocks_inline_styles' => false,
+                'csp_blocks_inline_scripts' => false,
+            ],
         ]], $receipt['observed'] ?? null, 'only the GET without parameters of the plugin it touched — not /blog/{id}, not the POST, not /other');
         self::assertStringContainsString('GET /blog answered HTTP 200', (string) $receipt['note']);
 

@@ -349,6 +349,7 @@ final class HouseObservedClosure
             $routes[$subject] = ['seq' => $seq, 'status' => $status, 'served' => $isServed,
                 'everServed' => $isServed || ($prior['everServed'] ?? false)];
             if (!$isServed) {
+                unset($unlisted['html:' . $subject]);
                 continue;
             }
             // Learn the bytes even when the route is unnamed. A copy on a named route is still a scaffold.
@@ -362,17 +363,29 @@ final class HouseObservedClosure
                 // A mounted screen must list precisely the public rows it declares (0576).
                 // A visual receipt without a reading stays explicitly unjudged (0579).
                 $content = \is_array($entry['content'] ?? null) ? $entry['content'] : null;
-                $surface = \is_array($entry['surface'] ?? null) ? $entry['surface'] : null;
-                $unlisted[$subject] = $content === null ? null : self::doesNotList($content, $subject, $seq);
-                $served ??= $receipt + match (true) {
-                    $content !== null => ['content' => $content],
-                    ($surface['kind'] ?? null) === 'visual' => ['content' => 'unjudged'],
-                    default => [],
-                } + ($surface === null ? [] : ['surface' => $surface]);
+                $unlisted[$subject] = $content === null ? null : ObservedPageCheck::doesNotList($content, $subject, $seq);
+                $unlisted['html:' . $subject] = ObservedPageCheck::htmlViolation($entry, $subject, $seq);
+                $served ??= self::servedRouteReceipt($receipt, $content, \is_array($entry['surface'] ?? null) ? $entry['surface'] : null);
             }
         }
 
         return $served;
+    }
+
+    /**
+     * @param array{subject: string, seq: int} $receipt
+     * @param array<string, mixed>|null        $content
+     * @param array<string, mixed>|null        $surface
+     *
+     * @return array{subject: string, seq: int, content?: array<string, mixed>|string, surface?: array<string, mixed>}
+     */
+    private static function servedRouteReceipt(array $receipt, ?array $content, ?array $surface): array
+    {
+        return $receipt + match (true) {
+            $content !== null => ['content' => $content],
+            ($surface['kind'] ?? null) === 'visual' => ['content' => 'unjudged'],
+            default => [],
+        } + ($surface === null ? [] : ['surface' => $surface]);
     }
 
     /**
@@ -659,32 +672,6 @@ final class HouseObservedClosure
         // Read the epilogue event without loading the optional AI gateway's progress probe.
         return $event->type === 'session.epilogue_opened'
             || ($event->type === ClosureVerdict::EVENT && ($event->payload['verified'] ?? null) === true);
-    }
-
-    /**
-     * Why a judged page does not list what its screen had to, or null when it does: at least one public row, every
-     * public row shown, and none that is not public (decisions/0576).
-     *
-     * @param array<string, mixed> $content the `content` of a `served` receipt
-     */
-    private static function doesNotList(array $content, string $subject, int $seq): ?string
-    {
-        $entity = \is_string($content['entity'] ?? null) ? $content['entity'] : 'its entity';
-        $public = \is_int($content['public'] ?? null) ? $content['public'] : 0;
-        $shown = \is_int($content['shown'] ?? null) ? $content['shown'] : 0;
-        $leaked = \is_int($content['leaked'] ?? null) ? $content['leaked'] : 0;
-
-        $saw = "the house observed «{$subject}» served";
-        $screen = \is_string($content['screen'] ?? null) ? "«{$content['screen']}»" : 'its screen';
-
-        return match (true) {
-            ($content['declares'] ?? null) === 'no rows' => "{$saw} with nothing to read (seq {$seq}): {$screen} binds no entity's rows and "
-                . 'declares none — bind it to an entity with make what=page (the entity needs PUBLIC_WHEN)',
-            $public < 1 => "{$saw} with nothing to read (seq {$seq}): its screen lists {$entity} and no public row exists — leave rows with entity:seed",
-            $shown < $public => "{$saw} showing {$shown} of {$public} public rows of {$entity} (seq {$seq})",
-            $leaked > 0 => "{$saw} showing {$leaked} row" . ($leaked === 1 ? '' : 's') . " of {$entity} that is not public (seq {$seq})",
-            default => null,
-        };
     }
 
     /**
