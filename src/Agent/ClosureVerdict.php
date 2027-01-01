@@ -152,13 +152,7 @@ final class ClosureVerdict
         $artifacts = $promoted->beside(array_values(array_filter($facts->workState()['artifacts'] ?? [], 'is_array')));
         array_push($reasons, ...self::artifactObligationReasons($artifacts, $promoted, $house, $observation, $summary, $hasEvidence, $ask, $verified !== [], $stream));
         // What the HOUSE saw, apart from what the session's own record lacks: it is said first (below).
-        $seen = self::houseSeenReasons($house, $observation, $ask, $hasTodos, $open, $notListing);
-        if ($stream !== null) {
-            $staleTest = StaleHouseTestRun::reason($stream, $house['lastChangeSeq'], $house['landed']);
-            if ($staleTest !== null) {
-                $seen[] = $staleTest;
-            }
-        }
+        $seen = self::houseSeenReasons($house, $observation, $ask, $hasTodos, $open, $notListing, $stream);
         array_push($reasons, ...$seen);
         // THE WORK THE HOUSE EXECUTED (greenhouse decisions/0599): its own receipts are evidence, and what they leave
         // halfway is said.
@@ -255,6 +249,7 @@ final class ClosureVerdict
      * @param array<string, mixed>|null                  $house
      * @param array{subject: string, seq: int, ...}|null $observation
      * @param list<string>                               $notListing
+     * @param list<Event>|null                           $stream
      *
      * @return list<string>
      */
@@ -265,6 +260,7 @@ final class ClosureVerdict
         bool $hasTodos,
         int $open,
         array $notListing,
+        ?array $stream,
     ): array {
         $requiresExplicitRoute = $ask !== null && $ask->explicitRoutes() !== [] && $open === 0;
         $seen = (!$hasTodos || $requiresExplicitRoute)
@@ -278,6 +274,12 @@ final class ClosureVerdict
             : $notListing;
         if ($observation !== null && !$hasTodos && $ask !== null && $ask->hasMultipleObjectives()) {
             $seen[] = self::missingPlan($ask, $observation);
+        }
+        if ($stream !== null && $house !== null) {
+            $staleTest = StaleHouseTestRun::reason($stream, $house['lastChangeSeq'], $house['landed']);
+            if ($staleTest !== null) {
+                $seen[] = $staleTest;
+            }
         }
 
         return $seen;
@@ -411,25 +413,30 @@ final class ClosureVerdict
                 $reasons[] = $summary->lacks('artifact', $key, "judge {$judge} recorded red for {$artifact}");
                 continue;
             }
-            $touched = array_filter($entry['attempts'] ?? [], static fn ($attempt): bool =>
-                \is_array($attempt)
-                && ($attempt['mutating'] ?? false) === true
-                && ($attempt['awaitingConfirmation'] ?? null) !== true
-                && !$failedMake->provesZeroEffect($attempt));
+            $attempts = $entry['attempts'] ?? [];
             // WHAT NEVER LANDED DOES NOT BIND THE HOUSE (greenhouse decisions/0494 §5). When the house derived its
             // closure, an artifact every mutating attempt of which was a rehearsal or a call that failed is a fact
             // about a copy: the house changed only through what landed, and it observed that served after. Measured
             // (evidence/1024): a blog written in trials and promoted kept five such obligations no call could meet.
             if ($house !== null && $observation !== null && $verification === null
-                && array_intersect(array_column($entry['attempts'] ?? [], 'seq'), $house['landed']) === []) {
+                && array_intersect(array_column($attempts, 'seq'), $house['landed']) === []) {
                 continue;
             }
+            $touched = array_filter($attempts, static fn (mixed $attempt): bool => self::isUnprovenMutation($attempt, $failedMake));
             if (!$current && ($touched !== [] || $verification !== null)) {
                 $reasons[] = $summary->unverified($key, $artifact);
             }
         }
 
         return $reasons;
+    }
+
+    private static function isUnprovenMutation(mixed $attempt, FailedMakeZeroEffect $failedMake): bool
+    {
+        return \is_array($attempt)
+            && ($attempt['mutating'] ?? false) === true
+            && ($attempt['awaitingConfirmation'] ?? null) !== true
+            && !$failedMake->provesZeroEffect($attempt);
     }
 
     /**
@@ -455,11 +462,11 @@ final class ClosureVerdict
     private static function houseOwesPayload(array $owed, bool $holdsAlone): array
     {
         $owes = array_column($owed, 'why');
-        $capabilities = [];
-        foreach ($owed as $one) {
+        $capabilities = array_map(static function (array $one): array {
             unset($one['why']);
-            $capabilities[] = $one;
-        }
+
+            return $one;
+        }, $owed);
         $houseOwes = $owed === [] ? [] : ['houseOwes' => [
             'capabilities' => $capabilities,
             'holdsAlone' => $holdsAlone,

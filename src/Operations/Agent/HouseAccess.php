@@ -14,6 +14,9 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Operations\Agent;
 
+use Milpa\AppRuntime\Agent\BuiltCapabilities;
+use Milpa\AppRuntime\Agent\CapabilityAdmissions;
+use Milpa\AppRuntime\Agent\HouseExecutedWork;
 use Milpa\AppRuntime\Support\AppRoot;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Runtime\Config;
@@ -55,6 +58,25 @@ final readonly class HouseAccess
             return AppRoot::of($this->container, 'agent');
         } catch (\Throwable) {
             return null;
+        }
+    }
+
+    /**
+     * Whether a person's admission covers an operation for a principal, memoized for one invocation — or null without a kernel.
+     *
+     * @return (\Closure(string, ?string): ?bool)|null
+     */
+    public function admittedWork(TurnMemo $memo): ?\Closure
+    {
+        if ($memo->admittedWork !== false) {
+            return $memo->admittedWork;
+        }
+        $kernel = $this->kernel();
+        try {
+            return $memo->admittedWork = $kernel === null ? null
+                : HouseExecutedWork::admittedBy(CapabilityAdmissions::forRoot($kernel->root(), BuiltCapabilities::of($kernel)));
+        } catch (\Throwable) {
+            return $memo->admittedWork = null;
         }
     }
 

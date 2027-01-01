@@ -147,13 +147,7 @@ final readonly class SessionBookkeeping implements ContractProducer
                 // `Compensatable` y no `Guaranteed`: un pendiente se mueve o se reemplaza, pero un
                 // apéndice no se des-apenda. `Guaranteed` es el único nivel que compra MENOS
                 // escrutinio y habría sido la mentira cómoda (greenhouse evidence/0189).
-                effects: new EffectProfile(
-                    mutation: Mutation::Persistent,
-                    externality: Externality::None,
-                    reversibility: Reversibility::Compensatable,
-                    authority: Authority::None,
-                    subject: Subject::Data,
-                ),
+                effects: self::selfLogEffect(),
                 // Fuera de HTTP: escriben en la sesión que está corriendo, y no hay una corriendo
                 // detrás de una petición web.
                 surfaces: ['mcp'],
@@ -198,13 +192,7 @@ final readonly class SessionBookkeeping implements ContractProducer
                 // `Compensatable` y no `Guaranteed`: un pendiente se mueve o se reemplaza, pero un
                 // apéndice no se des-apenda. `Guaranteed` es el único nivel que compra MENOS
                 // escrutinio y habría sido la mentira cómoda (greenhouse evidence/0189).
-                effects: new EffectProfile(
-                    mutation: Mutation::Persistent,
-                    externality: Externality::None,
-                    reversibility: Reversibility::Compensatable,
-                    authority: Authority::None,
-                    subject: Subject::Data,
-                ),
+                effects: self::selfLogEffect(),
                 surfaces: ['mcp'],
             ),
             new Operation(
@@ -237,17 +225,23 @@ final readonly class SessionBookkeeping implements ContractProducer
                 // leaves the app, nothing asks for privilege. Planning and claiming must never ask
                 // permission; the gate that matters guards the world, not the notebook. What keeps
                 // this honest is not a gate but the judge inside: an uncovered claim is refused.
-                effects: new EffectProfile(
-                    mutation: Mutation::Persistent,
-                    externality: Externality::None,
-                    reversibility: Reversibility::Compensatable,
-                    authority: Authority::None,
-                    subject: Subject::Data,
-                ),
+                effects: self::selfLogEffect(),
                 surfaces: ['mcp'],
             ),
             ...$this->debt->operations(),
         ];
+    }
+
+    /** Benign self-log profile shared by the session notebook's own operations. */
+    private static function selfLogEffect(): EffectProfile
+    {
+        return new EffectProfile(
+            mutation: Mutation::Persistent,
+            externality: Externality::None,
+            reversibility: Reversibility::Compensatable,
+            authority: Authority::None,
+            subject: Subject::Data,
+        );
     }
 
     /**
@@ -325,13 +319,12 @@ final readonly class SessionBookkeeping implements ContractProducer
             // Mover uno que existe. El TEXTO se conserva si no se manda otro: un `todo` que sólo venía
             // a marcar `done` no puede borrar la descripción de lo que se hizo, que es lo que después
             // aparece en el resumen al compactar.
-            foreach ($sesion->todos as $todo) {
-                if ($todo->id === $id) {
-                    $actualizado = new Todo($id, $texto !== '' ? $texto : $todo->text, $estado ?? $todo->status);
-                    $this->sessions->setTodo($this->sessionId, $actualizado);
+            $todo = self::findTodo($sesion->todos, $id);
+            if ($todo !== null) {
+                $actualizado = new Todo($id, $texto !== '' ? $texto : $todo->text, $estado ?? $todo->status);
+                $this->sessions->setTodo($this->sessionId, $actualizado);
 
-                    return ['ok' => true, 'todo' => $actualizado->toArray()];
-                }
+                return ['ok' => true, 'todo' => $actualizado->toArray()];
             }
 
             return ['ok' => false, 'error' => "no existe el pendiente «{$id}» en esta sesión"];
@@ -349,15 +342,7 @@ final readonly class SessionBookkeeping implements ContractProducer
         // same collision the generated ids above already avoid. And when it does not exist it is
         // said out loud — swallowing it would leave the agent believing it replaced something.
         $supersedes = \is_string($input['replaces'] ?? null) ? trim($input['replaces']) : '';
-        $found = false;
-        foreach ($sesion->todos as $t) {
-            if ($t->id === $supersedes) {
-                $found = true;
-
-                break;
-            }
-        }
-        if ($supersedes !== '' && !$found) {
+        if ($supersedes !== '' && self::findTodo($sesion->todos, $supersedes) === null) {
             return ['ok' => false, 'error' => "there is no item «{$supersedes}» for this one to supersede"];
         }
 
@@ -414,14 +399,7 @@ final readonly class SessionBookkeeping implements ContractProducer
             ];
         }
 
-        $tarjeta = null;
-        foreach ($sesion->todos as $t) {
-            if ($t->id === $todoId) {
-                $tarjeta = $t;
-
-                break;
-            }
-        }
+        $tarjeta = self::findTodo($sesion->todos, $todoId);
         if ($tarjeta === null) {
             // THE REFUSAL TEACHES (greenhouse decisions/0482): 27 claims named a todo that does not exist
             // («screen», «turn:61»); the open ones are named so the next claim is exact.
@@ -523,14 +501,7 @@ final readonly class SessionBookkeeping implements ContractProducer
         );
 
         $despues = $this->sessions->load($this->sessionId);
-        $cerrado = null;
-        foreach ($despues->todos ?? [] as $t) {
-            if ($t->id === $todoId) {
-                $cerrado = $t;
-
-                break;
-            }
-        }
+        $cerrado = self::findTodo($despues->todos ?? [], $todoId);
 
         return [
             'ok' => true,
@@ -788,6 +759,20 @@ final readonly class SessionBookkeeping implements ContractProducer
         }
 
         return $paths;
+    }
+
+    /**
+     * @param list<Todo> $todos
+     */
+    private static function findTodo(array $todos, string $id): ?Todo
+    {
+        foreach ($todos as $todo) {
+            if ($todo->id === $id) {
+                return $todo;
+            }
+        }
+
+        return null;
     }
 
     /**

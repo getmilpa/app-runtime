@@ -91,12 +91,10 @@ final class SessionProgressProbe implements ProgressProbe
     private ?int $epilogueFrom = null;
 
     /**
-     * @param ?EventStoreInterface $events    the SAME captured event store the session writes
-     *                                        through, or `null` when none is reachable — then the
-     *                                        probe cannot measure and never has an opinion
-     * @param string               $sessionId the session whose stream is measured
-     */
-    /**
+     * @param ?EventStoreInterface                                 $events    the SAME captured event store the session writes
+     *                                                                        through, or `null` when none is reachable — then the
+     *                                                                        probe cannot measure and never has an opinion
+     * @param string                                               $sessionId the session whose stream is measured
      * @param (\Closure(string, array<string, mixed>): ?bool)|null $lasting   which calls last, by their own declaration
      *                                                                        ({@see LastingCalls}, decisions/0523) — the same reading
      *                                                                        the final answer's verdict makes
@@ -230,17 +228,8 @@ final class SessionProgressProbe implements ProgressProbe
                     break;
                 }
             }
-            if (!$recorded && $this->events !== null) {
-                try {
-                    $this->events->append(new Event(
-                        streamId: SessionStore::PREFIX . $this->sessionId,
-                        type: 'session.exploration_observed',
-                        payload: $exploration->toArray(),
-                        seq: $this->events->nextSeq(),
-                    ));
-                } catch (\Throwable) {
-                    // Telemetry cannot break the run; the allowance is derived, not stored here.
-                }
+            if (!$recorded) {
+                $this->recordFact('session.exploration_observed', $exploration->toArray());
             }
 
             return null;
@@ -252,7 +241,7 @@ final class SessionProgressProbe implements ProgressProbe
             // recovery; individual notebook calls neither consume nor reset that window.
             $exhausted = $this->recovering;
             $this->recovering = true;
-            $this->recordStall($step, $receipt);
+            $this->recordFact(self::EVENT, ['atStep' => $step, 'receipt' => $receipt->toArray()]);
             $this->checkpointSeq = $last;
         }
 
@@ -384,28 +373,6 @@ final class SessionProgressProbe implements ProgressProbe
             implode('», «', $scopes),
             \count($scopes) === 1 ? 'is' : 'are',
         );
-    }
-
-    /**
-     * Appends the stall as a fact of the session's own stream — or does nothing at all, the
-     * {@see DebtSignal} doctrine verbatim: the run being observed has priority over observing it.
-     */
-    private function recordStall(int $step, ProgressReceipt $receipt): void
-    {
-        if ($this->events === null) {
-            return;
-        }
-
-        try {
-            $this->events->append(new Event(
-                streamId: SessionStore::PREFIX . $this->sessionId,
-                type: self::EVENT,
-                payload: ['atStep' => $step, 'receipt' => $receipt->toArray()],
-                seq: $this->events->nextSeq(),
-            ));
-        } catch (\Throwable) {
-            // The recorded fact is lost; the notice and the run are not.
-        }
     }
 
     /**

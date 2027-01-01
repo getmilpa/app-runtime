@@ -102,10 +102,7 @@ final class PluginStoreScanner
             }
         }
 
-        $paths = array_keys($found);
-        sort($paths, \SORT_STRING);
-
-        return $paths;
+        return array_keys($found);
     }
 
     /**
@@ -113,14 +110,10 @@ final class PluginStoreScanner
      */
     private static function significantTokens(string $source): array
     {
-        $sig = [];
-        foreach (token_get_all($source) as $token) {
-            if (!\is_array($token) || !isset(self::TRIVIA_TOKENS[$token[0]])) {
-                $sig[] = $token;
-            }
-        }
-
-        return $sig;
+        return array_values(array_filter(
+            token_get_all($source),
+            static fn (array|string $token): bool => !\is_array($token) || !isset(self::TRIVIA_TOKENS[$token[0]]),
+        ));
     }
 
     /**
@@ -170,11 +163,13 @@ final class PluginStoreScanner
     {
         $newTok = $tokens[$index] ?? null;
         $classTok = $tokens[$index + 1] ?? null;
-        $openParen = $tokens[$index + 2] ?? null;
-        if (!\is_array($newTok) || $newTok[0] !== \T_NEW || !\is_array($classTok) || $openParen !== '(') {
-            return false;
-        }
-        if (!\in_array($classTok[0], [\T_STRING, \T_NAME_QUALIFIED, \T_NAME_FULLY_QUALIFIED], true)) {
+        if (
+            !\is_array($newTok)
+            || $newTok[0] !== \T_NEW
+            || !\is_array($classTok)
+            || ($tokens[$index + 2] ?? null) !== '('
+            || !\in_array($classTok[0], [\T_STRING, \T_NAME_QUALIFIED, \T_NAME_FULLY_QUALIFIED], true)
+        ) {
             return false;
         }
         $parts = explode('\\', ltrim($classTok[1], '\\'));
@@ -205,15 +200,12 @@ final class PluginStoreScanner
         $depth = 0;
         for ($i = $start; $i < $count; ++$i) {
             $tok = $tokens[$i];
-            if ($tok === '(' || $tok === '[' || $tok === '{' || (\is_array($tok) && ($tok[0] === \T_CURLY_OPEN || $tok[0] === \T_DOLLAR_OPEN_CURLY_BRACES))) {
-                ++$depth;
-                continue;
+            $delta = self::depthDelta($tok);
+            if ($delta < 0 && $depth === 0) {
+                return [];
             }
-            if ($tok === ')' || $tok === ']' || $tok === '}') {
-                if ($depth === 0) {
-                    return [];
-                }
-                --$depth;
+            if ($delta !== 0) {
+                $depth += $delta;
                 continue;
             }
             if (
@@ -242,14 +234,10 @@ final class PluginStoreScanner
         $count = \count($tokens);
         for ($i = $start; $i < $count; ++$i) {
             $tok = $tokens[$i];
-            if ($depth === 0 && ($tok === ',' || $tok === ']' || $tok === ')' || $tok === ';' || $tok === '}')) {
+            if ($depth === 0 && \in_array($tok, [',', ']', ')', ';', '}'], true)) {
                 break;
             }
-            if ($tok === '(' || $tok === '[' || $tok === '{' || (\is_array($tok) && ($tok[0] === \T_CURLY_OPEN || $tok[0] === \T_DOLLAR_OPEN_CURLY_BRACES))) {
-                ++$depth;
-            } elseif ($tok === ')' || $tok === ']' || $tok === '}') {
-                --$depth;
-            }
+            $depth += self::depthDelta($tok);
             $expr[] = $tok;
             if (\count($expr) > 64) {
                 return [];
@@ -278,21 +266,13 @@ final class PluginStoreScanner
         }
 
         $dotIndex = self::lastTopLevelDot($expr);
-        if ($dotIndex === null || $dotIndex === 0 || $dotIndex !== $count - 2) {
+        if ($dotIndex !== $count - 2 || $dotIndex < 1) {
             return null;
         }
         $rhs = $expr[$dotIndex + 1];
-        if (!\is_array($rhs) || $rhs[0] !== \T_CONSTANT_ENCAPSED_STRING) {
-            return null;
-        }
-        $suffix = self::unquoteLiteral($rhs[1]);
-        if ($suffix === null) {
-            return null;
-        }
+        $suffix = \is_array($rhs) && $rhs[0] === \T_CONSTANT_ENCAPSED_STRING ? self::unquoteLiteral($rhs[1]) : null;
 
-        $lhs = \array_slice($expr, 0, $dotIndex);
-
-        return self::resolveConcatenation($lhs, $suffix);
+        return $suffix === null ? null : self::resolveConcatenation(\array_slice($expr, 0, $dotIndex), $suffix);
     }
 
     /**
@@ -379,16 +359,33 @@ final class PluginStoreScanner
         $depth = 0;
         $last = null;
         foreach ($expr as $index => $tok) {
-            if ($tok === '(' || $tok === '[' || $tok === '{' || (\is_array($tok) && ($tok[0] === \T_CURLY_OPEN || $tok[0] === \T_DOLLAR_OPEN_CURLY_BRACES))) {
-                ++$depth;
-            } elseif ($tok === ')' || $tok === ']' || $tok === '}') {
-                --$depth;
+            $delta = self::depthDelta($tok);
+            if ($delta !== 0) {
+                $depth += $delta;
             } elseif ($depth === 0 && $tok === '.') {
                 $last = $index;
             }
         }
 
         return $last;
+    }
+
+    /**
+     * Returns `+1` for tokens that open a nested delimiter, `-1` for tokens that close one, and `0` otherwise.
+     *
+     * @param array{int, string, int}|string $tok
+     */
+    private static function depthDelta(array|string $tok): int
+    {
+        if (\is_array($tok)) {
+            return $tok[0] === \T_CURLY_OPEN || $tok[0] === \T_DOLLAR_OPEN_CURLY_BRACES ? 1 : 0;
+        }
+
+        return match ($tok) {
+            '(', '[', '{' => 1,
+            ')', ']', '}' => -1,
+            default => 0,
+        };
     }
 
     private static function readPluginSource(string $root, string $plugin): ?string

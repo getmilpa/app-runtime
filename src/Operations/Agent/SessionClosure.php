@@ -16,12 +16,9 @@ namespace Milpa\AppRuntime\Operations\Agent;
 
 use Milpa\Agent\Session;
 use Milpa\Agent\SessionStore;
-use Milpa\AppRuntime\Agent\BuiltCapabilities;
 use Milpa\AppRuntime\Agent\CandidateProjection;
-use Milpa\AppRuntime\Agent\CapabilityAdmissions;
 use Milpa\AppRuntime\Agent\CapabilityExercise;
 use Milpa\AppRuntime\Agent\ClosedSessionDoor;
-use Milpa\AppRuntime\Agent\HouseExecutedWork;
 use Milpa\AppRuntime\Agent\LegClosure;
 
 /**
@@ -156,15 +153,6 @@ final readonly class SessionClosure
      */
     private function admittedWork(): ?\Closure
     {
-        if ($this->memo->admittedWork !== false) {
-            return $this->memo->admittedWork;
-        }
-        $kernel = $this->house->kernel();
-        try {
-            return $this->memo->admittedWork = $kernel === null ? null
-                : HouseExecutedWork::admittedBy(CapabilityAdmissions::forRoot($kernel->root(), BuiltCapabilities::of($kernel)));
-        } catch (\Throwable) {
-            return $this->memo->admittedWork = null;
-        }
+        return $this->house->admittedWork($this->memo);
     }
 }
