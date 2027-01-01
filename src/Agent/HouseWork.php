@@ -235,8 +235,17 @@ final class HouseWork
     private function storesOf(string $plugin): ?array
     {
         if ($this->storage === null) {
-            // The store generated code falls back to when the house declares none: one JSON file per table.
-            $paths = PluginStoreScanner::defaultPaths($this->root, $plugin);
+            $stores = PluginStoreScanner::defaultStores($this->root, $plugin);
+            $paths = $stores['json'];
+            foreach ($stores['sqlite'] as $sqlite) {
+                $dir = $this->sqliteDirectory($sqlite);
+                if ($dir['asks'] !== null) {
+                    return $dir;
+                }
+                $paths[] = $dir['paths'][0];
+            }
+            $paths = array_values(array_unique($paths));
+            sort($paths, \SORT_STRING);
 
             return $paths === [] ? null : ['paths' => $paths, 'asks' => null];
         }
@@ -251,11 +260,9 @@ final class HouseWork
         if (($driver !== 'file' && $driver !== 'sqlite') || $where === null) {
             return null;
         }
-        if ($driver === 'file') {
-            return ['paths' => [$where], 'asks' => null];
-        }
+
         // SQLite writes a journal beside its database, so it is confined by its directory — when it has one to itself.
-        return $this->sqliteDirectory($where);
+        return $driver === 'file' ? ['paths' => [$where], 'asks' => null] : $this->sqliteDirectory($where);
     }
 
     /**
@@ -295,11 +302,8 @@ final class HouseWork
     private function sqliteDirectory(string $where): array
     {
         $directory = \dirname($where);
-        if ($directory === '.' || \in_array($directory, self::SHARED, true)) {
-            return ['paths' => [], 'asks' => \sprintf(
-                'its SQLite database «%s» shares its directory with the house, which is never opened to a handler: it is confined when it lives in a directory of its own',
-                $where,
-            )];
+        if ($directory === '.' || \in_array(strtolower($directory), self::SHARED, true)) {
+            return ['paths' => [], 'asks' => \sprintf('its SQLite database «%s» shares its directory with the house, which is never opened to a handler: it is confined when it lives in a directory of its own', $where)];
         }
 
         return ['paths' => [$directory], 'asks' => null];
@@ -309,11 +313,10 @@ final class HouseWork
     private function relative(string $path): ?string
     {
         $root = rtrim($this->root, '/') . '/';
-        if (! str_starts_with($path, '/')) {
-            return $path;
-        }
 
-        return str_starts_with($path, $root) && \strlen($path) > \strlen($root) ? substr($path, \strlen($root)) : null;
+        return ! str_starts_with($path, '/')
+            ? $path
+            : (str_starts_with($path, $root) && \strlen($path) > \strlen($root) ? substr($path, \strlen($root)) : null);
     }
 
     /** @return array<string, array{0: object, 1: string}> */
@@ -332,9 +335,7 @@ final class HouseWork
             }
         }
 
-        $this->providers = $providers;
-
-        return $providers;
+        return $this->providers = $providers;
     }
 
     /**

@@ -17,12 +17,12 @@ namespace Milpa\AppRuntime\Agent;
 use Milpa\AppRuntime\Config\SecretFiles;
 
 /**
- * Discovers the default house-local JSON state files a plugin uses when no explicit `storage` block is configured.
+ * Discovers the default house-local JSON and SQLite state stores a plugin uses when no explicit `storage` block is configured.
  *
  * Combines the conventional entity-derived `var/<entity>s.json` paths with safe static token inspection of
- * `src/Plugins/<Plugin>/<Plugin>.php`, accepting `var/*.json` literals ONLY in explicit store-declaration
- * positions (`'path' => <expr>` or `new ...FileRepository(<expr>, ...)`). Every discovered path is validated
- * fail-closed against traversal, symlinks, secrets, and house-internal runtime files.
+ * `src/Plugins/<Plugin>/<Plugin>.php` ({@see PluginStoreExpression}), accepting `var/` store literals ONLY in
+ * explicit store-declaration positions. Every discovered path is validated fail-closed against traversal, symlinks,
+ * secrets, house-internal runtime files, and SQLite parent-directory safety.
  *
  * @internal
  */
@@ -32,10 +32,10 @@ final class PluginStoreScanner
     private const MAX_PLUGIN_BYTES = 524_288;
 
     /** Strict relative `var/*.json` path pattern: no leading slash, traversal, dotfiles, backslashes, or control bytes. */
-    private const VALID_STORE_PATTERN = '/\Avar\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.json\z/';
+    private const VALID_JSON_PATTERN = '/\Avar\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.json\z/';
 
-    /** Depth of `src/Plugins/<Plugin>/<Plugin>.php` below the house root. */
-    private const PLUGIN_DEPTH = 3;
+    /** Strict relative `var/*.{sqlite,sqlite3,db}` pattern: same containment rules as JSON, case-insensitive extension. */
+    private const VALID_SQLITE_PATTERN = '/\Avar\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:sqlite3?|db)\z/i';
 
     /** Runtime/house files under `var/` that auto-discovery must never mount writable (lowercased). */
     private const DENIED_FILES = [
@@ -52,13 +52,6 @@ final class PluginStoreScanner
         'var/seeds',
     ];
 
-    /** @var array<int, true> */
-    private const TRIVIA_TOKENS = [
-        \T_WHITESPACE => true,
-        \T_COMMENT => true,
-        \T_DOC_COMMENT => true,
-    ];
-
     /**
      * Returns the sorted, deduplicated default relative `var/*.json` store paths for `$plugin`.
      *
@@ -66,8 +59,18 @@ final class PluginStoreScanner
      */
     public static function defaultPaths(string $root, string $plugin): array
     {
+        return self::defaultStores($root, $plugin)['json'];
+    }
+
+    /**
+     * Returns sorted, deduplicated default JSON files and plugin-declared SQLite database files for `$plugin`.
+     *
+     * @return array{json: list<string>, sqlite: list<string>}
+     */
+    public static function defaultStores(string $root, string $plugin): array
+    {
         if (preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $plugin) !== 1) {
-            return [];
+            return ['json' => [], 'sqlite' => []];
         }
 
         $derived = array_map(
@@ -75,317 +78,37 @@ final class PluginStoreScanner
             glob(rtrim($root, '/') . '/src/Plugins/' . $plugin . '/Entities/*.php') ?: [],
         );
         $discovered = self::scanPluginClass($root, $plugin);
-        $paths = array_values(array_unique([...$derived, ...$discovered]));
-        sort($paths, \SORT_STRING);
+        $json = array_values(array_unique([...$derived, ...$discovered['json']]));
+        $sqlite = array_values(array_unique($discovered['sqlite']));
+        sort($json, \SORT_STRING);
+        sort($sqlite, \SORT_STRING);
 
-        return $paths;
+        return ['json' => $json, 'sqlite' => $sqlite];
     }
 
     /**
-     * Tokenizes `src/Plugins/<Plugin>/<Plugin>.php` without executing it and returns validated relative `var/*.json` paths.
+     * Tokenizes `src/Plugins/<Plugin>/<Plugin>.php` without executing it and returns validated relative store paths.
      *
-     * @return list<string>
+     * @return array{json: list<string>, sqlite: list<string>}
      */
     private static function scanPluginClass(string $root, string $plugin): array
     {
         $source = self::readPluginSource($root, $plugin);
         if ($source === null) {
-            return [];
+            return ['json' => [], 'sqlite' => []];
         }
 
-        $tokens = self::significantTokens($source);
-        $found = [];
-        foreach (self::storeExpressions($tokens) as $expr) {
-            $candidate = self::extractFromExpression($expr);
-            if ($candidate !== null && self::isValidStorePath($root, $candidate)) {
-                $found[$candidate] = true;
+        $json = [];
+        $sqlite = [];
+        foreach (PluginStoreExpression::candidates($source) as [$kind, $candidate]) {
+            if (($kind === 'any' || $kind === 'json') && self::isValidStorePath($root, $candidate, self::VALID_JSON_PATTERN)) {
+                $json[$candidate] = true;
+            } elseif (($kind === 'any' || $kind === 'sqlite' || $kind === 'dsn') && self::isValidSqlitePath($root, $candidate)) {
+                $sqlite[$candidate] = true;
             }
         }
 
-        return array_keys($found);
-    }
-
-    /**
-     * @return list<array{int, string, int}|string>
-     */
-    private static function significantTokens(string $source): array
-    {
-        return array_values(array_filter(
-            token_get_all($source),
-            static fn (array|string $token): bool => !\is_array($token) || !isset(self::TRIVIA_TOKENS[$token[0]]),
-        ));
-    }
-
-    /**
-     * Extracts value token slices from `'path' => <expr>` array entries and `new ...FileRepository(<expr>, ...)` calls.
-     *
-     * @param list<array{int, string, int}|string> $tokens
-     *
-     * @return list<list<array{int, string, int}|string>>
-     */
-    private static function storeExpressions(array $tokens): array
-    {
-        $expressions = [];
-        $count = \count($tokens);
-
-        for ($i = 0; $i < $count; ++$i) {
-            $token = $tokens[$i];
-            if (
-                \is_array($token)
-                && $token[0] === \T_CONSTANT_ENCAPSED_STRING
-                && self::unquoteLiteral($token[1]) === 'path'
-                && \is_array($tokens[$i + 1] ?? null)
-                && $tokens[$i + 1][0] === \T_DOUBLE_ARROW
-            ) {
-                $slice = self::readExpression($tokens, $i + 2);
-                if ($slice !== []) {
-                    $expressions[] = $slice;
-                }
-                continue;
-            }
-
-            if (self::isNewFileRepository($tokens, $i)) {
-                $argStart = $i + 3;
-                $expr = self::firstOrPathArgument($tokens, $argStart);
-                if ($expr !== []) {
-                    $expressions[] = $expr;
-                }
-            }
-        }
-
-        return $expressions;
-    }
-
-    /**
-     * @param list<array{int, string, int}|string> $tokens
-     */
-    private static function isNewFileRepository(array $tokens, int $index): bool
-    {
-        $newTok = $tokens[$index] ?? null;
-        $classTok = $tokens[$index + 1] ?? null;
-        if (
-            !\is_array($newTok)
-            || $newTok[0] !== \T_NEW
-            || !\is_array($classTok)
-            || ($tokens[$index + 2] ?? null) !== '('
-            || !\in_array($classTok[0], [\T_STRING, \T_NAME_QUALIFIED, \T_NAME_FULLY_QUALIFIED], true)
-        ) {
-            return false;
-        }
-        $parts = explode('\\', ltrim($classTok[1], '\\'));
-
-        return strtolower($parts[array_key_last($parts)]) === 'filerepository';
-    }
-
-    /**
-     * Reads either the first positional argument or a named `file:` argument of `new ...FileRepository(...)`.
-     *
-     * @param list<array{int, string, int}|string> $tokens
-     *
-     * @return list<array{int, string, int}|string>
-     */
-    private static function firstOrPathArgument(array $tokens, int $start): array
-    {
-        $count = \count($tokens);
-        if ($start >= $count || $tokens[$start] === ')') {
-            return [];
-        }
-
-        // Positional first argument (not `name: ...`).
-        if (!(\is_array($tokens[$start]) && $tokens[$start][0] === \T_STRING && ($tokens[$start + 1] ?? null) === ':')) {
-            return self::readExpression($tokens, $start);
-        }
-
-        // Named arguments: locate `file: <expr>` at argument-list depth 0.
-        $depth = 0;
-        for ($i = $start; $i < $count; ++$i) {
-            $tok = $tokens[$i];
-            $delta = self::depthDelta($tok);
-            if ($delta < 0 && $depth === 0) {
-                return [];
-            }
-            if ($delta !== 0) {
-                $depth += $delta;
-                continue;
-            }
-            if (
-                $depth === 0
-                && \is_array($tok)
-                && $tok[0] === \T_STRING
-                && strtolower($tok[1]) === 'file'
-                && ($tokens[$i + 1] ?? null) === ':'
-            ) {
-                return self::readExpression($tokens, $i + 2);
-            }
-        }
-
-        return [];
-    }
-
-    /**
-     * @param list<array{int, string, int}|string> $tokens
-     *
-     * @return list<array{int, string, int}|string>
-     */
-    private static function readExpression(array $tokens, int $start): array
-    {
-        $expr = [];
-        $depth = 0;
-        $count = \count($tokens);
-        for ($i = $start; $i < $count; ++$i) {
-            $tok = $tokens[$i];
-            if ($depth === 0 && \in_array($tok, [',', ']', ')', ';', '}'], true)) {
-                break;
-            }
-            $depth += self::depthDelta($tok);
-            $expr[] = $tok;
-            if (\count($expr) > 64) {
-                return [];
-            }
-        }
-
-        return $expr;
-    }
-
-    /**
-     * Extracts a candidate house-relative `var/*.json` path from a store-declaration value expression.
-     *
-     * @param list<array{int, string, int}|string> $expr
-     */
-    private static function extractFromExpression(array $expr): ?string
-    {
-        $count = \count($expr);
-        if ($count === 1 && \is_array($expr[0]) && $expr[0][0] === \T_CONSTANT_ENCAPSED_STRING) {
-            $value = self::unquoteLiteral($expr[0][1]);
-
-            return $value !== null && str_starts_with($value, 'var/') ? $value : null;
-        }
-
-        if ($count >= 4 && $expr[0] === '"' && $expr[$count - 1] === '"') {
-            return self::extractFromInterpolatedString($expr);
-        }
-
-        $dotIndex = self::lastTopLevelDot($expr);
-        if ($dotIndex !== $count - 2 || $dotIndex < 1) {
-            return null;
-        }
-        $rhs = $expr[$dotIndex + 1];
-        $suffix = \is_array($rhs) && $rhs[0] === \T_CONSTANT_ENCAPSED_STRING ? self::unquoteLiteral($rhs[1]) : null;
-
-        return $suffix === null ? null : self::resolveConcatenation(\array_slice($expr, 0, $dotIndex), $suffix);
-    }
-
-    /**
-     * @param list<array{int, string, int}|string> $expr
-     */
-    private static function extractFromInterpolatedString(array $expr): ?string
-    {
-        $count = \count($expr);
-        $tail = $expr[$count - 2];
-        $beforeTail = $expr[$count - 3];
-        if (!\is_array($tail) || $tail[0] !== \T_ENCAPSED_AND_WHITESPACE) {
-            return null;
-        }
-        // Reject leading literal prefixes like `"/tmp{$root}/var/x.json"`.
-        for ($i = 1; $i < $count - 2; ++$i) {
-            if (\is_array($expr[$i]) && $expr[$i][0] === \T_ENCAPSED_AND_WHITESPACE) {
-                return null;
-            }
-        }
-        $validAnchor = $beforeTail === '}'
-            || (\is_array($beforeTail) && $beforeTail[0] === \T_VARIABLE)
-            || (\is_array($beforeTail) && $beforeTail[0] === \T_STRING && \is_array($expr[$count - 4] ?? null) && $expr[$count - 4][0] === \T_OBJECT_OPERATOR);
-        if (!$validAnchor) {
-            return null;
-        }
-
-        $decoded = self::decodeDoubleQuoted($tail[1]);
-
-        return $decoded !== null && str_starts_with($decoded, '/var/') ? substr($decoded, 1) : null;
-    }
-
-    /**
-     * @param list<array{int, string, int}|string> $lhs
-     */
-    private static function resolveConcatenation(array $lhs, string $suffix): ?string
-    {
-        if (\count($lhs) === 1 && \is_array($lhs[0]) && $lhs[0][0] === \T_CONSTANT_ENCAPSED_STRING) {
-            return null;
-        }
-        if (\count($lhs) === 1 && \is_array($lhs[0]) && $lhs[0][0] === \T_DIR) {
-            $prefix = str_repeat('/..', self::PLUGIN_DEPTH) . '/var/';
-
-            return str_starts_with($suffix, $prefix) ? 'var/' . substr($suffix, \strlen($prefix)) : null;
-        }
-        if (self::isWrongDepthDirname($lhs)) {
-            return null;
-        }
-
-        return str_starts_with($suffix, '/var/') ? substr($suffix, 1) : null;
-    }
-
-    /**
-     * Rejects `dirname(__DIR__, N)` when `N !== PLUGIN_DEPTH` so paths outside the house root cannot alias `var/`.
-     *
-     * @param list<array{int, string, int}|string> $lhs
-     */
-    private static function isWrongDepthDirname(array $lhs): bool
-    {
-        $first = $lhs[0] ?? null;
-        if (!\is_array($first) || !(\in_array($first[0], [\T_STRING, \T_NAME_FULLY_QUALIFIED], true) && strtolower(ltrim($first[1], '\\')) === 'dirname')) {
-            return false;
-        }
-        if (($lhs[1] ?? null) !== '(' || !\is_array($lhs[2] ?? null) || $lhs[2][0] !== \T_DIR) {
-            return false;
-        }
-        if (($lhs[3] ?? null) === ')') {
-            return true;
-        }
-
-        return !(
-            ($lhs[3] ?? null) === ','
-            && \is_array($lhs[4] ?? null)
-            && $lhs[4][0] === \T_LNUMBER
-            && (int) $lhs[4][1] === self::PLUGIN_DEPTH
-            && ($lhs[5] ?? null) === ')'
-        );
-    }
-
-    /**
-     * @param list<array{int, string, int}|string> $expr
-     */
-    private static function lastTopLevelDot(array $expr): ?int
-    {
-        $depth = 0;
-        $last = null;
-        foreach ($expr as $index => $tok) {
-            $delta = self::depthDelta($tok);
-            if ($delta !== 0) {
-                $depth += $delta;
-            } elseif ($depth === 0 && $tok === '.') {
-                $last = $index;
-            }
-        }
-
-        return $last;
-    }
-
-    /**
-     * Returns `+1` for tokens that open a nested delimiter, `-1` for tokens that close one, and `0` otherwise.
-     *
-     * @param array{int, string, int}|string $tok
-     */
-    private static function depthDelta(array|string $tok): int
-    {
-        if (\is_array($tok)) {
-            return $tok[0] === \T_CURLY_OPEN || $tok[0] === \T_DOLLAR_OPEN_CURLY_BRACES ? 1 : 0;
-        }
-
-        return match ($tok) {
-            '(', '[', '{' => 1,
-            ')', ']', '}' => -1,
-            default => 0,
-        };
+        return ['json' => array_keys($json), 'sqlite' => array_keys($sqlite)];
     }
 
     private static function readPluginSource(string $root, string $plugin): ?string
@@ -418,32 +141,6 @@ final class PluginStoreScanner
         return \is_string($contents) ? $contents : null;
     }
 
-    private static function unquoteLiteral(string $literal): ?string
-    {
-        if (\strlen($literal) < 2) {
-            return null;
-        }
-        $quote = $literal[0];
-        $inner = substr($literal, 1, -1);
-        if ($quote === "'") {
-            return preg_replace('/\\\\([\\\\\'])/', '$1', $inner);
-        }
-        if ($quote === '"') {
-            return self::decodeDoubleQuoted($inner);
-        }
-
-        return null;
-    }
-
-    private static function decodeDoubleQuoted(string $inner): ?string
-    {
-        if (str_contains($inner, "\0") || preg_match('/(?:^|[^\\\\])(?:\\\\\\\\)*\\\\(?:0|x00|u\{0+\})/i', $inner) === 1) {
-            return null;
-        }
-
-        return preg_replace('/\\\\([\\\\"$])/', '$1', $inner);
-    }
-
     private static function isDeniedRuntimeStore(string $candidate): bool
     {
         $low = strtolower($candidate);
@@ -459,10 +156,28 @@ final class PluginStoreScanner
         return false;
     }
 
-    private static function isValidStorePath(string $root, string $candidate): bool
+    private static function isValidSqlitePath(string $root, string $candidate): bool
+    {
+        if (!self::isValidStorePath($root, $candidate, self::VALID_SQLITE_PATTERN)) {
+            return false;
+        }
+        $dir = \dirname($candidate);
+        if ($dir === 'var') {
+            // Retain bare `var/<file>.sqlite` so HouseWork::sqliteDirectory() asks a person instead of mounting `var/`.
+            return true;
+        }
+
+        return !self::isDeniedRuntimeStore($dir)
+            && HouseWork::notAPlaceForState($root, $dir) === null
+            && !SecretFiles::isSecret($dir)
+            && !SecretFiles::withheldFromCopy($dir)
+            && !is_file(rtrim($root, '/') . '/' . $dir);
+    }
+
+    private static function isValidStorePath(string $root, string $candidate, string $pattern): bool
     {
         if (
-            preg_match(self::VALID_STORE_PATTERN, $candidate) !== 1
+            preg_match($pattern, $candidate) !== 1
             || self::isDeniedRuntimeStore($candidate)
             || HouseWork::notAPlaceForState($root, $candidate) !== null
             || SecretFiles::isSecret($candidate)

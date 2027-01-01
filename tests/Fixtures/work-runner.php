@@ -60,9 +60,17 @@ if ($case === 'sqlite') {
     try {
         $pdo = new PDO('sqlite:' . $root . '/' . $input['path']);
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $mode = null;
+        if (($input['wal'] ?? false) === true) {
+            $mode = strtolower((string) $pdo->query('PRAGMA journal_mode = WAL')->fetchColumn());
+        }
         $pdo->exec('CREATE TABLE IF NOT EXISTS herramientas (nombre TEXT)');
         $pdo->exec("INSERT INTO herramientas VALUES ('Taladro')");
-        echo json_encode(['ok' => true, 'rows' => (int) $pdo->query('SELECT COUNT(*) FROM herramientas')->fetchColumn()]), "\n";
+        $out = ['ok' => true, 'rows' => (int) $pdo->query('SELECT COUNT(*) FROM herramientas')->fetchColumn()];
+        if ($mode !== null) {
+            $out['journal_mode'] = $mode;
+        }
+        echo json_encode($out), "\n";
         exit(0);
     } catch (Throwable $e) {
         echo json_encode(['ok' => false, 'error' => $e->getMessage()]), "\n";
