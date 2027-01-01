@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.259.5](https://github.com/getmilpa/app-runtime/compare/v0.259.4...v0.259.5) (2027-01-01)
+
+
+### Bug Fixes
+
+* merge config/plugins.php per class, expand exploration reads, and guard stale full test runs ([#1073](https://github.com/getmilpa/app-runtime/issues/1073)) ([09f0c7c](https://github.com/getmilpa/app-runtime/commit/09f0c7ca728fc5c9e55b797c277a85ff3ce31d5e))
+
 ## [0.259.4](https://github.com/getmilpa/app-runtime/compare/v0.259.3...v0.259.4) (2027-01-01)
 
 
