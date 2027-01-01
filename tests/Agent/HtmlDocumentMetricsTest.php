@@ -383,10 +383,14 @@ HTML;
         self::assertSame(0, $clean['duplicate_ids']);
         self::assertSame(0, $clean['duplicate_landmarks'], implode(', ', $clean['duplicate_landmark_samples']));
 
-        // Individually verify hidden, aria-hidden, and closed dialog suppress duplicate landmarks.
+        // Individually verify hidden, inert, aria-hidden, closed dialog, and role-scoped aside behavior.
         self::assertSame(0, HtmlDocumentMetrics::inspect('<nav>A</nav><nav hidden>B</nav>')['duplicate_landmarks'] ?? null);
+        self::assertSame(0, HtmlDocumentMetrics::inspect('<nav>A</nav><section inert><nav>B</nav></section>')['duplicate_landmarks'] ?? null);
         self::assertSame(0, HtmlDocumentMetrics::inspect('<nav>A</nav><nav aria-hidden="true">B</nav>')['duplicate_landmarks'] ?? null);
+        self::assertSame(0, HtmlDocumentMetrics::inspect('<nav>A</nav><dialog><nav>B</nav></dialog>')['duplicate_landmarks'] ?? null);
         self::assertSame(1, HtmlDocumentMetrics::inspect('<header>Top</header><dialog open><header>Open</header></dialog>')['duplicate_landmarks'] ?? null);
+        self::assertSame(0, HtmlDocumentMetrics::inspect('<aside>A</aside><div role="article"><aside>B</aside></div>')['duplicate_landmarks'] ?? null);
+        self::assertSame(1, HtmlDocumentMetrics::inspect('<main><aside>A</aside><aside>B</aside></main>')['duplicate_landmarks'] ?? null);
 
         // Role fallback token (`role="foo navigation"`), case-insensitive landmark name collision, and multi-ID aria-labelledby.
         $edgeDuplicates = <<<'HTML'

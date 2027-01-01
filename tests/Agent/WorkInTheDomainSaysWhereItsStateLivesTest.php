@@ -374,7 +374,7 @@ final class Prestamos
         $g = ['path' => \dirname(__DIR__, 3) . '/var/dirname_store.json'];
         $h = new FileRepository('var/repo_short.json');
         $i = new \Milpa\Data\FileRepository($root . '/var/repo_fqcn.json');
-        $j = new Data\FileRepository(entity: 'Item', path: 'var/repo_named.json');
+        $j = new Data\FileRepository(entityClass: 'Item', file: 'var/repo_named.json');
         $dupDefault = ['path' => $root . '/var/herramientas.json'];
         $dupCustom = ['path' => 'var/training_sessions.json'];
     }
@@ -419,7 +419,8 @@ final class Prestamos
         $root = '/house';
         // Non-store-declaration positions must never grant write access.
         file_get_contents('var/socios.json');
-        $err = new \RuntimeException('var/live-nonces.json');
+        $err = new \RuntimeException('var/otros.json');
+        $err2 = new \RuntimeException('var/live-nonces.json');
         $ignored = ['other' => 'var/not_a_path_key.json'];
         $badDirname = ['path' => dirname(__DIR__, 2) . '/var/wrong_depth2.json'];
         $badDirname4 = ['path' => dirname(__DIR__, 4) . '/var/wrong_depth4.json'];

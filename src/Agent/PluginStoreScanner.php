@@ -183,7 +183,7 @@ final class PluginStoreScanner
     }
 
     /**
-     * Reads either the first positional argument or a named `path:` argument of `new ...FileRepository(...)`.
+     * Reads either the first positional argument or a named `file:` argument of `new ...FileRepository(...)`.
      *
      * @param list<array{int, string, int}|string> $tokens
      *
@@ -201,7 +201,7 @@ final class PluginStoreScanner
             return self::readExpression($tokens, $start);
         }
 
-        // Named arguments: locate `path: <expr>` at argument-list depth 0.
+        // Named arguments: locate `file: <expr>` at argument-list depth 0.
         $depth = 0;
         for ($i = $start; $i < $count; ++$i) {
             $tok = $tokens[$i];
@@ -220,7 +220,7 @@ final class PluginStoreScanner
                 $depth === 0
                 && \is_array($tok)
                 && $tok[0] === \T_STRING
-                && strtolower($tok[1]) === 'path'
+                && strtolower($tok[1]) === 'file'
                 && ($tokens[$i + 1] ?? null) === ':'
             ) {
                 return self::readExpression($tokens, $i + 2);
@@ -251,6 +251,9 @@ final class PluginStoreScanner
                 --$depth;
             }
             $expr[] = $tok;
+            if (\count($expr) > 64) {
+                return [];
+            }
         }
 
         return $expr;
