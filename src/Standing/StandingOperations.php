@@ -594,9 +594,10 @@ final class StandingOperations implements CommandProvider
         if ($book === null || !$book->ledger()->exists()) {
             return ['ok' => true, 'grants' => [], 'note' => 'Nobody has given a standing grant in this house. A person gives one with standing:grant --sign.'];
         }
-        $now = new \DateTimeImmutable();
         $only = \is_string($input['grant'] ?? null) ? trim($input['grant']) : null;
         $policy = $this->policy();
+        // The judge's own clock, never the container's `Clock`: any plugin can bind that one, and no grant is judged by it.
+        $now = $policy?->standing()->now() ?? new \DateTimeImmutable();
         $grants = [];
         foreach ($book->records() as $record) {
             if ($only !== null && $only !== '' && $record->grant->id !== $only) {

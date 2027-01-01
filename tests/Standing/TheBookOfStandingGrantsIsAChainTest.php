@@ -18,6 +18,8 @@ use Milpa\AppRuntime\Operations\SessionOperations;
 use Milpa\AppRuntime\Standing\StandingLedger;
 use Milpa\Command\Standing\GrantState;
 use Milpa\Container\DIContainer;
+use Milpa\Interfaces\Clock;
+use Milpa\Support\FixedClock;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -463,6 +465,29 @@ final class TheBookOfStandingGrantsIsAChainTest extends TestCase
         $none = $this->house->as(LabHouse::PERSON, 'standing:granted', ['grant' => 'another']);
         self::assertSame([], $none['grants']);
         self::assertStringNotContainsString('«release-line»', implode("\n", $none['recent']));
+    }
+
+    /**
+     * THE LIST AND THE JUDGE READ ONE CLOCK (getmilpa/framework#293): a grant is listed in force until the very
+     * moment the judge stops lending under it, and expired from then on. It is the judge's clock and no other — any
+     * plugin can put a `Clock` in the container, and a list that read that one would call in force what is refused.
+     */
+    public function testAGrantIsListedAsExpiredFromTheMomentItsJudgeRefusesIt(): void
+    {
+        $this->house->granted(['expires_at' => '2026-10-11T13:00:00+00:00']);
+        $this->house->container->registerService(Clock::class, new FixedClock('2026-10-11T12:00:00+00:00'));
+        $candidate = $this->house->candidate('a.tar', 'candidate a');
+        $this->house->as(LabHouse::SEAT, 'lab:scan', ['path' => $candidate]);
+        $listed = fn (): string => $this->house->as(LabHouse::PERSON, 'standing:granted')['grants'][0]['stands_as'];
+
+        $this->house->later(3599);
+        $this->house->as(LabHouse::SEAT, 'lab:watch');
+        self::assertSame('in force', $listed());
+        self::assertSame(['ok' => true], $this->house->as(LabHouse::SEAT, 'lab:merge', ['path' => $candidate]));
+
+        $this->house->later(1);
+        self::assertSame('expired', $listed());
+        self::assertStringContainsString('expired at 2026-10-11T13:00:00+00:00', $this->house->as(LabHouse::SEAT, 'lab:merge', ['path' => $candidate])['refused']);
     }
 
     public function testAStopOnAGrantNobodyGaveNamesNothing(): void
