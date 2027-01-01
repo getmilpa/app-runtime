@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.259.2](https://github.com/getmilpa/app-runtime/compare/v0.259.1...v0.259.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* harden sub-agent artifacts, progress probe, and result paging ([#1067](https://github.com/getmilpa/app-runtime/issues/1067)) ([4acf392](https://github.com/getmilpa/app-runtime/commit/4acf392bc5c30c49b755a73e84471b05af71d7d7))
+
 ## [0.259.1](https://github.com/getmilpa/app-runtime/compare/v0.259.0...v0.259.1) (2027-01-01)
 
 
