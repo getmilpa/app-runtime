@@ -463,4 +463,87 @@ final class SubAgentArtifactOutcomeGateTest extends TestCase
         ));
         self::assertSame(['{"findings":[]}', $debt], array_column($assistantTurns, 'content'));
     }
+
+    /** @return iterable<string, array{RunEnd, string}> */
+    public static function nonAnswerRuntimeFailures(): iterable
+    {
+        yield 'progress_stalled' => [RunEnd::ProgressStalled, AgentOrchestrator::PROGRESS_STALLED];
+        yield 'blocked' => [RunEnd::Blocked, 'the child session could not be opened'];
+        yield 'context_budget_exhausted' => [RunEnd::ContextBudgetExhausted, AgentOrchestrator::CONTEXT_BUDGET_EXHAUSTED];
+        yield 'failed' => [RunEnd::Failed, 'provider failed'];
+        yield 'tool_refused' => [RunEnd::ToolRefused, 'tool refused by gate'];
+    }
+
+    #[DataProvider('nonAnswerRuntimeFailures')]
+    public function testNonContractRuntimeFailureReportsOkFalseOnSpawnAndResume(RunEnd $end, string $answer): void
+    {
+        $spawner = new SubAgentSpawner(
+            $this->store,
+            'parent',
+            static fn (): array => ['answer' => $answer, 'steps' => 3, 'termination' => $end->value],
+            new TreeBudget(20),
+        );
+
+        $spawned = $spawner->spawn(['brief' => 'inspect the module']);
+
+        self::assertFalse($spawned['ok']);
+        self::assertSame($end->value, $spawned['termination'] ?? null);
+        self::assertSame("the sub-agent ended ({$end->value}) before finishing", $spawned['error'] ?? null);
+        self::assertSame($answer, $spawned['report']);
+        self::assertArrayNotHasKey('artifact_failed', $spawned);
+
+        $resumed = $spawner->resume(['sub_session' => (string) $spawned['sub_session']]);
+
+        self::assertFalse($resumed['ok']);
+        self::assertSame($end->value, $resumed['termination'] ?? null);
+        self::assertSame("the sub-agent ended ({$end->value}) before finishing", $resumed['error'] ?? null);
+        self::assertSame($answer, $resumed['report']);
+        self::assertArrayNotHasKey('artifact_failed', $resumed);
+    }
+
+    /** @return iterable<string, array{?string, string}> */
+    public static function modelAuthoredNonContractOutcomes(): iterable
+    {
+        yield 'final_answer' => [RunEnd::FinalAnswer->value, 'all checks passed'];
+        yield 'house_debt' => [RunEnd::HouseDebt->value, 'HOUSE_DEBT: missing read-only index'];
+        yield 'legacy_null' => [null, 'completed without termination field'];
+    }
+
+    #[DataProvider('modelAuthoredNonContractOutcomes')]
+    public function testNonContractModelAuthoredOutcomesStayOkTrue(?string $termination, string $answer): void
+    {
+        $run = ['answer' => $answer, 'steps' => 2];
+        if ($termination !== null) {
+            $run['termination'] = $termination;
+        }
+        $spawner = new SubAgentSpawner($this->store, 'parent', static fn (): array => $run);
+
+        $report = $spawner->spawn(['brief' => 'check status']);
+
+        self::assertTrue($report['ok']);
+        self::assertSame($answer, $report['report']);
+        self::assertArrayNotHasKey('termination', $report);
+        self::assertArrayNotHasKey('error', $report);
+    }
+
+    public function testNonContractPausedChildWithConfirmationRequiredStaysOkTrueAndPaused(): void
+    {
+        $spawner = new SubAgentSpawner(
+            $this->store,
+            'parent',
+            function (string $brief, string $childId): array {
+                $this->store->ask($childId, new PendingQuestion('perm:make', 'Allow make?', ['yes', 'no'], '{}'));
+
+                return ['answer' => 'Allow make?', 'steps' => 1, 'termination' => RunEnd::ConfirmationRequired->value];
+            },
+        );
+
+        $report = $spawner->spawn(['brief' => 'run make']);
+
+        self::assertTrue($report['ok']);
+        self::assertTrue($report['paused'] ?? false);
+        self::assertSame('Allow make?', $report['question'] ?? null);
+        self::assertArrayNotHasKey('termination', $report);
+        self::assertArrayNotHasKey('error', $report);
+    }
 }

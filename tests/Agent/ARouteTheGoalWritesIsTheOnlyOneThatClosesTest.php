@@ -23,6 +23,7 @@ use Milpa\AppRuntime\Agent\ClosureVerdict;
 use Milpa\AppRuntime\Agent\HouseObservedClosure;
 use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\AppRuntime\Agent\StandingAsk;
+use Milpa\AppRuntime\Agent\WhatAPromotionLands;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\FileEventStore;
 use Milpa\EventStore\InMemoryEventStore;
@@ -315,6 +316,98 @@ final class ARouteTheGoalWritesIsTheOnlyOneThatClosesTest extends TestCase
         $control = $this->verdict();
         self::assertTrue($control['verified'], implode('; ', $control['reasons']));
         self::assertSame('recorded_work_and_house_observation', $control['scope']);
+    }
+
+    /**
+     * Even when all promoted artifacts are verified and a tactical todo is closed with evidence, a goal that
+     * explicitly writes a route cannot close or open the epilogue after code landed until that route is served 200.
+     */
+    public function testClosedTacticalTodoOverPromotedCapabilityCannotCloseWithoutObservingTheWrittenRoute(): void
+    {
+        $goal = "Deliver the Panel plugin:\n"
+            . "1. Register the Panel capability with its operational commands.\n"
+            . '2. Serve the dashboard at GET /panel with live status rows.';
+        $this->store->setGoal('s', $goal);
+        $probe = new SessionProgressProbe($this->events, 's');
+
+        $this->store->setTodo('s', new Todo('t1', 'Land Panel capability', TodoStatus::Pending));
+
+        // Promote a verified capability file (so every touched artifact is promoted & current) WITHOUT serving GET /panel.
+        $workspace = 'w-panel-1';
+        $path = 'src/Plugins/Panel/Operations/PanelOp.php';
+        $report = [$path => ['status' => 'added', 'sha256' => str_repeat('b', 64)]];
+        $this->store->recordTrialRun('s', ['workspace' => $workspace, 'operation' => 'implement', 'report' => $report]);
+        $this->store->recordToolCall('s', 'implement', ['plugin' => 'Panel', 'class' => 'PanelOp'], (string) json_encode([
+            'ran_in_trial' => true,
+            'applied' => false,
+            'workspace' => $workspace,
+            'changed' => [$path => 'added'],
+            'output' => ['ok' => true, 'file' => $path, 'verified' => 'php -l ok'],
+        ]), mutating: true);
+        $this->store->recordTrialPromotion('s', [
+            'workspace' => $workspace,
+            'paths' => [$path],
+            'diff_digest' => WhatAPromotionLands::digestOf($report),
+            'by' => 'agent',
+        ]);
+        $this->store->recordToolCall('s', 'sandbox_promote', ['workspace' => $workspace], (string) json_encode([
+            'ok' => true,
+            'promoted' => [$path],
+            'evidence' => [
+                'predicate' => 'promoted',
+                'subject' => $workspace,
+                'environment' => ['kind' => 'house'],
+                'from' => ['kind' => 'trial', 'workspace' => $workspace],
+                'paths' => [$path],
+            ],
+            'capabilities' => [[
+                'predicate' => 'declared',
+                'subject' => 'Panel',
+                'environment' => ['kind' => 'house'],
+                'operations' => [['name' => 'panel:status', 'file' => $path, 'mutating' => false, 'effects' => true, 'scoped' => true]],
+            ]],
+        ]), mutating: true);
+        $this->store->completeTodo('s', 't1', Evidence::operationOk('e1', 'sandbox_promote'));
+
+        $verdict = $this->verdict();
+        self::assertFalse($verdict['verified'], 'GET /panel was never observed served 200 after code landed');
+        self::assertSame('recorded_work', $verdict['scope']);
+        self::assertCount(1, $verdict['reasons'], 'only the missing explicit route holds closure when promoted artifacts are current');
+        self::assertStringContainsString('GET /panel', $verdict['reasons'][0]);
+
+        $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
+        self::assertArrayNotHasKey('epilogue', $probe->afterStep(1) ?? [], 'epilogue must not open before GET /panel is observed');
+        self::assertSame([], array_values(array_filter(
+            $this->events->replay(SessionStore::PREFIX . 's'),
+            static fn (Event $e): bool => $e->type === SessionProgressProbe::EPILOGUE_OPENED,
+        )));
+
+        // Positive control: once GET /panel IS observed serving 200 fresh (non-scaffold), closure verifies and epilogue opens.
+        $this->store->recordToolCall('s', 'route_observe', ['path' => '/panel'], (string) json_encode([
+            'ok' => true,
+            'observed' => [$this->served('/panel', self::POSTS, 222)],
+        ]), mutating: false);
+
+        $closed = $this->verdict();
+        self::assertTrue($closed['verified'], implode('; ', $closed['reasons']));
+        self::assertSame('recorded_work_and_house_observation', $closed['scope']);
+
+        $this->events->append(new Event(SessionStore::PREFIX . 's', 'session.model_called', [], $this->events->nextSeq()));
+        $step = $probe->afterStep(2);
+        self::assertSame(SessionProgressProbe::EPILOGUE_CALLS, $step['epilogue'] ?? null);
+        self::assertCount(1, array_values(array_filter(
+            $this->events->replay(SessionStore::PREFIX . 's'),
+            static fn (Event $e): bool => $e->type === SessionProgressProbe::EPILOGUE_OPENED,
+        )));
+    }
+
+    /** Control: when nothing landed in the house, a verified todo still closes even if the goal mentions a route. */
+    public function testClosedTodoWithoutAnyHouseChangeStillClosesEvenWhenGoalWritesARoute(): void
+    {
+        $this->store->setTodo('s', new Todo('t1', 'Check GET /blog specification', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'spec-checked'));
+
+        self::assertTrue($this->verdict()['verified']);
     }
 
     /** A route the goal does not write still counts AGAINST the house when it fails. */

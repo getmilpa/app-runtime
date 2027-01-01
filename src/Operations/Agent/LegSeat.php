@@ -16,15 +16,9 @@ namespace Milpa\AppRuntime\Operations\Agent;
 
 use Milpa\Agent\SessionStore;
 use Milpa\AiGateway\SecondOpinionGate;
-use Milpa\AppRuntime\Agent\ConfinedWork;
-use Milpa\AppRuntime\Agent\PluginAuthoringPolicy;
-use Milpa\AppRuntime\Agent\TrialAwareRegistry;
 use Milpa\AppRuntime\Support\ContratoInstalado;
-use Milpa\AppRuntime\Support\Operations;
 use Milpa\AppRuntime\Support\StderrLogger;
-use Milpa\AppRuntime\Web\ScreenDrafts;
 use Milpa\Runtime\Kernel;
-use Milpa\ToolRuntime\ToolRegistry;
 
 /**
  * Where a leg sits down to work: its obligation, its gate, its notebook and delegation, what was withdrawn from it, and
@@ -38,7 +32,7 @@ final readonly class LegSeat
         private HouseAccess $house,
         private LegSettings $settings,
         private SeatWiring $seat,
-        private SeatGates $gates,
+        private SeatConfinement $confinement,
         private SessionNotebooks $notebooks,
         private ToolTable $table,
         private ChildLegs $children,
@@ -79,9 +73,7 @@ final readonly class LegSeat
 
         // THE REFUSAL SAYS WHO GRANTS IT (greenhouse decisions/0543): the call policy answers before the registry does, so
         // it answers as in this seat's session for the leg, and the house's own is put back when the leg ends.
-        $giveBack = $this->seat->seatThePolicy($registry, $leg->store, $leg->session);
-
-        return new SeatedTools($this->confined($registry, $leg, $kernel), $giveBack);
+        return $this->confinement->seat($registry, $leg->store, $leg->session, $kernel);
     }
 
     /**
@@ -128,40 +120,5 @@ final readonly class LegSeat
             logger: new StderrLogger(),
             mesa: $leg->table,
         );
-    }
-
-    /**
-     * WHEN TRIALS ARE ON, the registry the model calls through runs a confined mutation in a disposable copy instead of on
-     * the host — with the SAME router the gate composed the call by, so the plan it judged is the plan that runs (greenhouse
-     * decisions/0069). WORK IN THE DOMAIN runs in the house, not in a copy, by the same work layer (decisions/0588).
-     */
-    private function confined(ToolRegistry $registry, Leg $leg, Kernel $kernel): ToolRegistry
-    {
-        $router = $this->host->trialRouter($kernel);
-        if ($router === null) {
-            return $registry;
-        }
-        $container = $this->house->container;
-        $confined = new TrialAwareRegistry(
-            $registry,
-            $router,
-            Operations::all($kernel, $kernel->root()),
-            $leg->store,
-            $leg->session !== '' ? $leg->session : null,
-            static function () use ($container): ?ScreenDrafts {
-                $drafts = $container->has(ScreenDrafts::class) ? $container->get(ScreenDrafts::class) : null;
-
-                return $drafts instanceof ScreenDrafts ? $drafts : null;
-            },
-            // What leaves this leg's process does not pass through the house's boundary, and is not to ask its gate who
-            // judges it (greenhouse decisions/0615).
-            PluginAuthoringPolicy::judgeOf($kernel->container()),
-        );
-        $work = $this->gates->houseWork($kernel);
-        if ($work !== null) {
-            $confined->runsWorkInTheHouse($work, new ConfinedWork($kernel->root(), $router->runner(), HouseAccess::resource('work-run.php')));
-        }
-
-        return $confined;
     }
 }

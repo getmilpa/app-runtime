@@ -51,6 +51,9 @@ final readonly class HouseMoves
     public function playWhatAPersonDecided(object $orchestrator): void
     {
         $scope = $this->host->scope();
+        if ($scope->intakeSession !== null && $scope->intakeSession !== '' && $scope->intakeSession !== $scope->session) {
+            return;
+        }
         $session = $scope->session;
         $store = $this->host->sessionStore();
         $events = $this->host->events();
@@ -94,6 +97,9 @@ final readonly class HouseMoves
             return;
         }
         $scope = $this->host->scope();
+        if ($scope->intakeSession !== null && $scope->intakeSession !== '' && $scope->intakeSession !== $scope->session) {
+            return;
+        }
         $session = $scope->session;
         $store = $this->host->sessionStore();
         $events = $this->host->events();

@@ -354,6 +354,16 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
 
             return $result;
         }
+        if ($name === 'agent_spawn' || $name === 'agent_resume') {
+            $observation = DelegatedEffectObserver::prepare($this->sessions, $this->sessionId, $name, $args);
+            $result = $this->inner->call($name, $args, $ctx);
+            $effect = $observation->observe($result);
+            if ($effect !== null) {
+                $this->recordEffect($name, $args, $effect);
+            }
+
+            return $result;
+        }
 
         return $operation?->name === 'sandbox:promote'
             ? $this->promoteCall($name, $args, $ctx)
