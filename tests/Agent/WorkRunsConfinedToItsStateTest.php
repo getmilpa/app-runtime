@@ -259,6 +259,52 @@ final class WorkRunsConfinedToItsStateTest extends TestCase
         self::assertFalse($denied->output['ok'] ?? null);
     }
 
+    public function testAbsentDottedSqliteParentDirectoryIsCreatedAsDirectoryUnderRealConfinement(): void
+    {
+        if (! \extension_loaded('pdo_sqlite')) {
+            self::markTestSkipped('pdo_sqlite is not loaded here');
+        }
+        require_once \dirname(__DIR__) . '/Fixtures/work-plugins.php';
+        mkdir($this->root . '/src/Plugins/Prestamos/Entities', 0o755, true);
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Entities/Herramienta.php', '<?php // entity');
+        file_put_contents(
+            $this->root . '/src/Plugins/Prestamos/Prestamos.php',
+            "<?php\n\$a = ['driver' => 'sqlite', 'path' => (new \\Milpa\\Runtime\\Support\\RootResolver())->resolve() . '/var/db.v1/app.sqlite'];\n"
+            . "\$b = ['dsn' => 'sqlite:' . (new \\Milpa\\Runtime\\Support\\RootResolver())->resolve() . '/var/local.data/app.sqlite'];\n",
+        );
+
+        self::assertFileDoesNotExist($this->root . '/var/db.v1');
+        self::assertFileDoesNotExist($this->root . '/var/local.data');
+
+        $work = new HouseWork($this->root, [new \App\Plugins\Prestamos\PlainPlugin()], null, $this->runner);
+        $op = new Operation(
+            name: 'herramientas.agregar',
+            description: 'Add',
+            handler: static fn (): array => ['ok' => true],
+            mutating: true,
+            effects: new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::ManualRecovery, Authority::WriteAsUser, subject: Subject::Data),
+        );
+        $plan = $work->planFor($op);
+        self::assertNotNull($plan);
+        self::assertNull($plan->asks);
+        self::assertTrue($plan->confined);
+        self::assertSame(['var/db.v1', 'var/herramientas.json', 'var/local.data'], $plan->state);
+        self::assertSame(['var/db.v1', 'var/local.data'], $plan->directories);
+
+        $confined = new ConfinedWork($this->root, $this->runner, \dirname(__DIR__) . '/Fixtures/work-runner.php');
+        $outcome = $confined->run($plan, ['fixture' => 'sqlite', 'path' => 'var/db.v1/app.sqlite', 'wal' => true]);
+        self::assertSame(0, $outcome->run->exit, $outcome->run->stderr . $outcome->run->stdout);
+        self::assertSame(['ok' => true, 'rows' => 1, 'journal_mode' => 'wal'], $outcome->run->output);
+        self::assertTrue($outcome->changed);
+        self::assertDirectoryExists($this->root . '/var/db.v1');
+        self::assertFileExists($this->root . '/var/db.v1/app.sqlite');
+        self::assertFileDoesNotExist($this->root . '/var/local.data', 'empty newly prepared directory is cleaned up when untouched');
+
+        $denied = $this->work(['fixture' => 'sqlite', 'path' => 'var/otra/app.sqlite', 'wal' => true], ['var/db.v1']);
+        self::assertSame(1, $denied->exit);
+        self::assertFalse($denied->output['ok'] ?? null);
+    }
+
     public function testNoStateNoRun(): void
     {
         $this->expectException(\RuntimeException::class);

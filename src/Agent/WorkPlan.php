@@ -24,12 +24,13 @@ namespace Milpa\AppRuntime\Agent;
 final readonly class WorkPlan
 {
     /**
-     * @param list<string> $state    the paths the call may write, relative to the house root; empty when unknown
-     * @param string       $source   who said so: `declared` by the plugin, or the `entities` it registers
-     * @param ?string      $refused  why this call never runs, or null
-     * @param ?string      $asks     why a person is asked before this call runs, or null
-     * @param bool         $confined whether the call runs in the confined child: read-only root, no network, only `state` to write
-     * @param bool         $preImage whether the house keeps what the state was before the call
+     * @param list<string> $state       the paths the call may write, relative to the house root; empty when unknown
+     * @param string       $source      who said so: `declared` by the plugin, or the `entities` it registers
+     * @param ?string      $refused     why this call never runs, or null
+     * @param ?string      $asks        why a person is asked before this call runs, or null
+     * @param bool         $confined    whether the call runs in the confined child: read-only root, no network, only `state` to write
+     * @param bool         $preImage    whether the house keeps what the state was before the call
+     * @param list<string> $directories paths in `$state` known to be directories (e.g. SQLite parent dirs)
      */
     public function __construct(
         public string $operation,
@@ -39,6 +40,7 @@ final readonly class WorkPlan
         public ?string $asks = null,
         public bool $confined = false,
         public bool $preImage = false,
+        public array $directories = [],
     ) {
     }
 }

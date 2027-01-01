@@ -23,6 +23,7 @@ use Milpa\AppRuntime\Agent\ClosedSessionDoor;
 use Milpa\AppRuntime\Agent\ClosureVerdict;
 use Milpa\AppRuntime\Agent\DeliveryScope;
 use Milpa\AppRuntime\Agent\ObservedExecutor;
+use Milpa\AppRuntime\Agent\SessionBookkeeping;
 use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\AppRuntime\Agent\StandingAsk;
 
@@ -297,5 +298,96 @@ final class AMultiObjectiveAskIsNotClosedByOneRouteTest extends ClosureHistoryTe
         // Control 4: a declared DeliveryScope still routes to DeliveryClosure (never opens epilogue between steps).
         DeliveryScope::record($this->events, 's', DeliveryScopeTest::scope(), ObservedExecutor::unknown());
         self::assertNull($this->betweenSteps());
+    }
+
+    public function testReopenedTodoAfterGoalChangeOrPostClosureTurnIgnoresHistoricalReceipts(): void
+    {
+        $multiGoal = "Build the academy suite:\n"
+            . "1. Academies CRUD plugin.\n"
+            . "2. Athletes CRUD plugin.\n"
+            . '3. Live dashboard serving GET /panel.';
+
+        // Variant A: t1 closed on /old, goal changed to 3 deliverables, t1 reopened and closed only on /panel.
+        $this->store->start('s', 'Serve GET /old', AutonomyMode::Auto);
+        $this->promote(['src/Plugins/Old/Old.php'], $this->wholeOperations(), [$this->served('/old')]);
+        $this->notebookCall('todo', ['text' => 'Serve page']);
+        $claimedOld = $this->notebookCall('work:claim-verified', ['todo' => 't1', 'kind' => 'screen-served', 'reference' => '/old']);
+        self::assertTrue($claimedOld['ok'] ?? false);
+
+        $this->store->setGoal('s', $multiGoal);
+        $this->notebookCall('todo', ['id' => 't1', 'status' => 'in_progress']);
+        $this->promote(['src/Plugins/Panel/Panel.php'], $this->wholeOperations(), [$this->served('/panel')]);
+        $claimedPanel = $this->notebookCall('work:claim-verified', ['todo' => 't1', 'kind' => 'screen-served', 'reference' => '/panel']);
+        self::assertTrue($claimedPanel['ok'] ?? false);
+
+        $probeA = new SessionProgressProbe($this->events, 's');
+        self::assertFalse($this->verdict()['verified'], 'historical /old receipt must not bypass single-route guard after goal change');
+        self::assertStringContainsString('only 1 todo (t1) covering the observed route «/panel»', $this->verdict()['reasons'][0]);
+        self::assertFalse($this->betweenSteps()['verified'] ?? true);
+        self::assertArrayNotHasKey('epilogue', $this->step($probeA, 0) ?? []);
+
+        // Positive control on Variant A: reopening t1 and closing with a fresh post-cutoff test-passed receipt closes cleanly.
+        $this->notebookCall('todo', ['id' => 't1', 'status' => 'in_progress']);
+        $this->store->recordToolCall('s', 'test', ['path' => 'tests/Plugins/Panel'], (string) json_encode([
+            'ran_in_trial' => true, 'applied' => false, 'workspace' => 'wt', 'changed' => [],
+            'output' => ['ok' => true, 'ran' => true, 'tests' => 2, 'assertions' => 4, 'failures' => 0, 'errors' => 0],
+        ]), mutating: true);
+        $claimedTest = $this->notebookCall('work:claim-verified', ['todo' => 't1', 'kind' => 'test-passed', 'reference' => 'tests/Plugins/Panel']);
+        self::assertTrue($claimedTest['ok'] ?? false);
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+        self::assertTrue($this->betweenSteps()['verified'] ?? false);
+
+        // Variant B: verified closure, then post-closure human turn with 3 deliverables, t1 reopened and closed only on /panel.
+        $this->setUp();
+        $this->store->start('s', 'Serve GET /old', AutonomyMode::Auto);
+        $this->promote(['src/Plugins/Old/Old.php'], $this->wholeOperations(), [$this->served('/old')]);
+        $this->notebookCall('todo', ['text' => 'Serve page']);
+        self::assertTrue($this->notebookCall('work:claim-verified', ['todo' => 't1', 'kind' => 'screen-served', 'reference' => '/old'])['ok'] ?? false);
+        $first = $this->verdict();
+        self::assertTrue($first['verified']);
+        ClosureVerdict::record($this->events, 's', ['verified' => true, 'reasons' => [], 'scope' => (string) $first['scope']]);
+
+        $this->store->recordTurn('s', 'user', $multiGoal);
+        $this->notebookCall('todo', ['id' => 't1', 'status' => 'in_progress']);
+        $this->promote(['src/Plugins/Panel/Panel.php'], $this->wholeOperations(), [$this->served('/panel')]);
+        self::assertTrue($this->notebookCall('work:claim-verified', ['todo' => 't1', 'kind' => 'screen-served', 'reference' => '/panel'])['ok'] ?? false);
+
+        $probeB = new SessionProgressProbe($this->events, 's');
+        self::assertFalse($this->verdict()['verified'], 'historical /old receipt must not bypass single-route guard after post-closure reopening turn');
+        self::assertStringContainsString('only 1 todo (t1) covering the observed route «/panel»', $this->verdict()['reasons'][0]);
+        self::assertFalse($this->betweenSteps()['verified'] ?? true);
+        self::assertArrayNotHasKey('epilogue', $this->step($probeB, 0) ?? []);
+    }
+
+    public function testSingleTodoWithTwoEquivalentRouteReceiptsStillHoldsMultiObjectiveClosure(): void
+    {
+        $goal = "Deliver:\n1. Module A.\n2. Module B.\n3. Live GET /panel.";
+        $this->store->start('s', $goal, AutonomyMode::Auto);
+        $this->promote(['src/Plugins/Panel/Panel.php'], $this->wholeOperations(), [$this->served('/panel')]);
+        $this->store->setTodo('s', new Todo('t1', 'Build /panel', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::ScreenServed, '/panel'));
+        $this->store->completeTodo('s', 't1', new Evidence('e2', EvidenceKind::ScreenServed, '/panel/'));
+
+        $probe = new SessionProgressProbe($this->events, 's');
+        self::assertFalse($this->verdict()['verified']);
+        self::assertStringContainsString('only 1 todo (t1) covering the observed route «/panel»', $this->verdict()['reasons'][0]);
+        self::assertArrayNotHasKey('epilogue', $this->step($probe, 0) ?? []);
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     *
+     * @return array<string, mixed>
+     */
+    private function notebookCall(string $operation, array $input): array
+    {
+        foreach ((new SessionBookkeeping($this->store, 's', $this->events))->operations() as $op) {
+            if ($op->name === $operation) {
+                self::assertIsCallable($op->handler);
+                /** @var array<string, mixed> */
+                return ($op->handler)($input);
+            }
+        }
+        self::fail("Operation {$operation} was not offered by SessionBookkeeping.");
     }
 }

@@ -321,7 +321,7 @@ final class ClosureVerdict
         if ($open > 0 || \count($plannedIds) !== 1 || isset($observation['capability'])) {
             return null;
         }
-        $evidence = $session->evidenceFor($plannedIds[0]);
+        $evidence = $ask->evidenceFor($session, $plannedIds[0]);
         $subjectKey = strtolower(trim($observation['subject'], '/'));
         if ($evidence === [] || array_filter($evidence, static fn ($e): bool => $e->kind !== EvidenceKind::ScreenServed || strtolower(trim($e->reference, '/')) !== $subjectKey) !== []) {
             return null;

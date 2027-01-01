@@ -128,26 +128,25 @@ final class HouseWork
         if ($target === null || $target instanceof WorkPlan) {
             return $target;
         }
-        [$paths, $source] = $target;
+        [$paths, $source, $directories] = $target;
         foreach ($paths as $path) {
-            $why = self::notAPlaceForState($this->root, $path);
-            if ($why !== null) {
+            if (($why = self::notAPlaceForState($this->root, $path)) !== null) {
                 return self::invalidStatePlan($operation->name, $source, $path, $why);
             }
         }
         if (! $this->runner->available()) {
-            return new WorkPlan($operation->name, $paths, $source, asks: 'this house cannot confine a process here, so the call would run with the whole house open to it');
+            return new WorkPlan($operation->name, $paths, $source, asks: 'this house cannot confine a process here, so the call would run with the whole house open to it', directories: $directories);
         }
         $guaranteed = $operation->effectCeiling()->reversibility === Reversibility::Guaranteed;
         $fits = self::size($this->root, $paths) <= self::PRE_IMAGE_LIMIT;
         if (! $guaranteed && ! $fits) {
-            return new WorkPlan($operation->name, $paths, $source, asks: 'its state is larger than the pre-image the house keeps, and the operation does not guarantee its own way back', confined: true);
+            return new WorkPlan($operation->name, $paths, $source, asks: 'its state is larger than the pre-image the house keeps, and the operation does not guarantee its own way back', confined: true, directories: $directories);
         }
 
-        return new WorkPlan($operation->name, $paths, $source, confined: true, preImage: $fits);
+        return new WorkPlan($operation->name, $paths, $source, confined: true, preImage: $fits, directories: $directories);
     }
 
-    /** @return array{0: list<string>, 1: string}|WorkPlan|null */
+    /** @return array{0: list<string>, 1: string, 2: list<string>}|WorkPlan|null */
     private function resolveTarget(Operation $operation): array|WorkPlan|null
     {
         $provider = $this->providers()[$operation->name] ?? null;
@@ -157,7 +156,7 @@ final class HouseWork
             }
             $sql = $this->sqlStores($operation->name);
 
-            return $sql instanceof WorkPlan ? $sql : [$sql, 'storage'];
+            return $sql instanceof WorkPlan ? $sql : [$sql, 'storage', $sql];
         }
         [$plugin, $name] = $provider;
         $declared = $plugin instanceof DeclaresWorkState ? $plugin->workState() : [];
@@ -168,14 +167,14 @@ final class HouseWork
             }
 
             /** @var list<string> $paths */
-            return [$paths, 'declared'];
+            return [$paths, 'declared', []];
         }
         $stores = $this->storesOf($name);
 
         return match (true) {
             $stores === null => null,
             $stores['asks'] !== null => new WorkPlan($operation->name, [], 'entities', asks: $stores['asks']),
-            default => [$stores['paths'], 'entities'],
+            default => [$stores['paths'], 'entities', $stores['directories']],
         };
     }
 
@@ -230,31 +229,34 @@ final class HouseWork
      * The stores of the entities this plugin registers, from the house's own storage — null when it has nowhere to
      * keep state the house can name.
      *
-     * @return array{paths: list<string>, asks: ?string}|null
+     * @return array{paths: list<string>, asks: ?string, directories: list<string>}|null
      */
     private function storesOf(string $plugin): ?array
     {
         if ($this->storage === null) {
             $stores = PluginStoreScanner::defaultStores($this->root, $plugin);
             $paths = $stores['json'];
+            $directories = [];
             foreach ($stores['sqlite'] as $sqlite) {
                 $dir = $this->sqliteDirectory($sqlite);
                 if ($dir['asks'] !== null) {
                     return $dir;
                 }
-                $paths[] = $dir['paths'][0];
+                $paths[] = $directories[] = $dir['paths'][0];
             }
             $paths = array_values(array_unique($paths));
+            $directories = array_values(array_unique($directories));
             sort($paths, \SORT_STRING);
+            sort($directories, \SORT_STRING);
 
-            return $paths === [] ? null : ['paths' => $paths, 'asks' => null];
+            return $paths === [] ? null : ['paths' => $paths, 'asks' => null, 'directories' => $directories];
         }
         if ((glob($this->root . '/src/Plugins/' . $plugin . '/Entities/*.php') ?: []) === []) {
             return null;
         }
         $driver = \is_array($this->storage) ? ($this->storage['driver'] ?? null) : null;
         if ($driver === 'mysql') {
-            return ['paths' => [], 'asks' => self::NETWORK_ASKS];
+            return ['paths' => [], 'asks' => self::NETWORK_ASKS, 'directories' => []];
         }
         $where = \is_array($this->storage) && \is_string($this->storage['path'] ?? null) ? $this->relative($this->storage['path']) : null;
         if (($driver !== 'file' && $driver !== 'sqlite') || $where === null) {
@@ -262,7 +264,7 @@ final class HouseWork
         }
 
         // SQLite writes a journal beside its database, so it is confined by its directory — when it has one to itself.
-        return $driver === 'file' ? ['paths' => [$where], 'asks' => null] : $this->sqliteDirectory($where);
+        return $driver === 'file' ? ['paths' => [$where], 'asks' => null, 'directories' => []] : $this->sqliteDirectory($where);
     }
 
     /**
@@ -298,15 +300,15 @@ final class HouseWork
         return $dir['asks'] !== null ? new WorkPlan($operation, [], 'storage', asks: $dir['asks']) : $dir['paths'];
     }
 
-    /** @return array{paths: list<string>, asks: ?string} */
+    /** @return array{paths: list<string>, asks: ?string, directories: list<string>} */
     private function sqliteDirectory(string $where): array
     {
         $directory = \dirname($where);
         if ($directory === '.' || \in_array(strtolower($directory), self::SHARED, true)) {
-            return ['paths' => [], 'asks' => \sprintf('its SQLite database «%s» shares its directory with the house, which is never opened to a handler: it is confined when it lives in a directory of its own', $where)];
+            return ['paths' => [], 'asks' => \sprintf('its SQLite database «%s» shares its directory with the house, which is never opened to a handler: it is confined when it lives in a directory of its own', $where), 'directories' => []];
         }
 
-        return ['paths' => [$directory], 'asks' => null];
+        return ['paths' => [$directory], 'asks' => null, 'directories' => [$directory]];
     }
 
     /** A path of the house's storage block, relative to the house — or null when it lies outside it. */

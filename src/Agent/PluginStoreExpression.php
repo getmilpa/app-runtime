@@ -94,9 +94,12 @@ final class PluginStoreExpression
             ) {
                 $key = self::unquoteLiteral($token[1]);
                 if ($key === 'path' || $key === 'dsn') {
-                    $slice = self::readExpression($tokens, $i + 2);
-                    if ($slice !== []) {
-                        $expressions[] = [$key === 'dsn' ? 'dsn' : 'any', $slice];
+                    $kind = self::kindForArrayKey($key, self::enclosingArrayDriver($tokens, $i));
+                    if ($kind !== null) {
+                        $slice = self::readExpression($tokens, $i + 2);
+                        if ($slice !== []) {
+                            $expressions[] = [$kind, $slice];
+                        }
                     }
                 }
                 continue;
@@ -112,6 +115,93 @@ final class PluginStoreExpression
         }
 
         return $expressions;
+    }
+
+    /** @return 'any'|'json'|'sqlite'|'dsn'|null */
+    private static function kindForArrayKey(string $key, ?string $driver): ?string
+    {
+        if ($key === 'dsn') {
+            return $driver === null || $driver === 'sqlite' ? 'dsn' : null;
+        }
+
+        return match ($driver) {
+            null => 'any',
+            'file' => 'json',
+            'sqlite' => 'sqlite',
+            default => null,
+        };
+    }
+
+    /**
+     * Reads the effective literal `'driver'` value at depth 0 of the immediately enclosing array (`[...]` or `array(...)`),
+     * returning `null` when absent, non-array, or dynamically assigned.
+     *
+     * @param list<array{int, string, int}|string> $tokens
+     */
+    private static function enclosingArrayDriver(array $tokens, int $keyIndex): ?string
+    {
+        $open = self::enclosingArrayOpen($tokens, $keyIndex);
+        if ($open === null) {
+            return null;
+        }
+
+        $depth = 0;
+        $driver = null;
+        $count = \count($tokens);
+        for ($j = $open + 1; $j < $count; ++$j) {
+            $tok = $tokens[$j];
+            $delta = self::depthDelta($tok);
+            if ($delta < 0 && $depth === 0) {
+                break;
+            }
+            if ($delta !== 0) {
+                $depth += $delta;
+                continue;
+            }
+            if (
+                $depth === 0
+                && \is_array($tok)
+                && $tok[0] === \T_CONSTANT_ENCAPSED_STRING
+                && \is_array($tokens[$j + 1] ?? null)
+                && $tokens[$j + 1][0] === \T_DOUBLE_ARROW
+                && self::unquoteLiteral($tok[1]) === 'driver'
+            ) {
+                $val = self::unwrapParens(self::readExpression($tokens, $j + 2));
+                $literal = \count($val) === 1 && \is_array($val[0]) && $val[0][0] === \T_CONSTANT_ENCAPSED_STRING
+                    ? self::unquoteLiteral($val[0][1])
+                    : null;
+                $driver = $literal !== null ? strtolower($literal) : null;
+            }
+        }
+
+        return $driver;
+    }
+
+    /**
+     * Returns the token index of `[` or `array(` immediately enclosing `$keyIndex`, or `null` outside an array literal.
+     *
+     * @param list<array{int, string, int}|string> $tokens
+     */
+    private static function enclosingArrayOpen(array $tokens, int $keyIndex): ?int
+    {
+        $depth = 0;
+        for ($i = $keyIndex - 1; $i >= 0; --$i) {
+            $tok = $tokens[$i];
+            $delta = self::depthDelta($tok);
+            if ($delta < 0) {
+                ++$depth;
+            } elseif ($delta > 0) {
+                if ($depth > 0) {
+                    --$depth;
+                } elseif ($tok === '[' || ($tok === '(' && \is_array($tokens[$i - 1] ?? null) && $tokens[$i - 1][0] === \T_ARRAY)) {
+                    return $i;
+                } else {
+                    return null;
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

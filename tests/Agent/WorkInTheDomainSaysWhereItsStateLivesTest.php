@@ -682,6 +682,84 @@ PHP);
         self::assertNull($plan->refused);
         self::assertNull($plan->asks);
         self::assertSame(['var/db', 'var/herramientas.json'], $plan->state);
+        self::assertSame(['var/db'], $plan->directories);
+    }
+
+    public function testArrayDriverScopeConstrainsPathExpressionsWithoutLeakingAcrossSiblingOrNestedArrays(): void
+    {
+        // Exact 64 significant tokens (accepted) vs 65 significant tokens (rejected).
+        $expr64 = 'foo($a)' . str_repeat(' . $b', 29) . " . '/var/tok64/app.sqlite'";
+        $expr65 = '$a' . str_repeat(' . $b', 31) . " . '/var/tok65/app.sqlite'";
+
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace App\Plugins\Prestamos;
+final class Prestamos
+{
+    public function boot(): void
+    {
+        \$root = '/house';
+        \$cfgDriver = 'sqlite';
+        // driver => file must never treat .sqlite/.db paths as SQLite or trigger bare-var asks.
+        \$fileBare = ['driver' => 'file', 'path' => \$root . '/var/app.sqlite'];
+        \$fileAfter = ['path' => \$root . '/var/app_after.sqlite', 'driver' => 'FILE'];
+        \$fileDb = ['driver' => 'file', 'path' => \$root . '/var/files/notes.db'];
+        \$fileLong = array('driver' => 'file', 'path' => \$root . '/var/long_files/notes.db');
+        \$fileDsn = ['driver' => 'file', 'dsn' => 'sqlite:' . \$root . '/var/file_dsn/app.sqlite'];
+        \$fileJson = ['driver' => 'file', 'path' => \$root . '/var/valid_file.json'];
+        // Other non-file/non-sqlite drivers must not be auto-mounted.
+        \$mysql = ['driver' => 'mysql', 'path' => \$root . '/var/mysql_dir/app.sqlite'];
+        \$memory = ['driver' => 'memory', 'path' => 'var/mem_ignored.json'];
+        // driver => sqlite is SQLite-only (ignores .json).
+        \$sqliteJson = ['driver' => 'sqlite', 'path' => 'var/sqlite_not_json.json'];
+        // Last duplicate driver key wins.
+        \$dupLastFile = ['driver' => 'sqlite', 'path' => 'var/last_wins_file/app.db', 'driver' => 'file'];
+        // Sibling and nested arrays must not cross-contaminate driver scope.
+        \$siblings = [
+            ['driver' => 'file', 'path' => 'var/sibling_file/notes.db'],
+            ['driver' => 'sqlite', 'path' => 'var/sibling_sqlite/app.sqlite'],
+        ];
+        \$outerFileInnerBare = [
+            'driver' => 'file',
+            'nested' => ['path' => 'var/nested_inner/app.sqlite'],
+        ];
+        \$outerBareInnerFile = [
+            'meta' => ['driver' => 'file'],
+            'path' => 'var/nested_outer/app.sqlite',
+        ];
+        \$dynamicDriver = ['driver' => \$cfgDriver, 'path' => 'var/dynamic_dir/app.sqlite'];
+        \$dottedDir = ['driver' => 'sqlite', 'path' => \$root . '/var/db.v1/app.sqlite'];
+        \$boundary64 = ['path' => {$expr64}];
+        \$boundary65 = ['path' => {$expr65}];
+    }
+}
+PHP);
+
+        $plan = $this->work()->planFor(self::operation('herramientas.agregar'));
+
+        self::assertNotNull($plan);
+        self::assertNull($plan->refused);
+        self::assertNull($plan->asks, 'file driver with var/app.sqlite must never trigger bare-var SQLite asks');
+        self::assertTrue($plan->confined);
+        self::assertSame([
+            'var/db.v1',
+            'var/dynamic_dir',
+            'var/herramientas.json',
+            'var/nested_inner',
+            'var/nested_outer',
+            'var/sibling_sqlite',
+            'var/tok64',
+            'var/valid_file.json',
+        ], $plan->state);
+        self::assertSame([
+            'var/db.v1',
+            'var/dynamic_dir',
+            'var/nested_inner',
+            'var/nested_outer',
+            'var/sibling_sqlite',
+            'var/tok64',
+        ], $plan->directories);
     }
 
     /** The house's work layer over a fixture plugin that provides the two domain operations. */

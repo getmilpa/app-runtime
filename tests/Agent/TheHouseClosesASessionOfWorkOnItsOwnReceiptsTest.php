@@ -345,6 +345,7 @@ final class TheHouseClosesASessionOfWorkOnItsOwnReceiptsTest extends TestCase
             }
         }
         self::assertNotNull($claimOp);
+        self::assertIsCallable($claimOp->handler);
         $claimResult = ($claimOp->handler)(['todo' => 'missing', 'kind' => 'operation-ok', 'reference' => 'ledger_post']);
         self::assertFalse($claimResult['ok']);
         self::assertStringNotContainsString('already closed it', (string) ($claimResult['error'] ?? ''));
