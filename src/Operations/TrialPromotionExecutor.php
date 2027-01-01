@@ -113,7 +113,44 @@ final readonly class TrialPromotionExecutor
         // is spent. Collapse it — free the ~656 KB, keep the tiny pre-image for manual undo (0069).
         $ws->collapse();
 
-        return TrialPromotionReceipt::describe($plan, $this->observer, $routes, $directRecord);
+        return TrialPromotionReceipt::describe($plan, $this->observer, $routes, $directRecord, $this->otherTrialsWithChanges($ws->id));
+    }
+
+    /**
+     * Scans remaining open trials for uncommitted changes and flags any that now conflict with the updated house.
+     *
+     * @return list<array{workspace: string, files: list<string>, conflicts?: list<string>}>
+     */
+    private function otherTrialsWithChanges(string $promotedId): array
+    {
+        $others = [];
+        foreach (TrialWorkspace::ids($this->root) as $otherId) {
+            if ($otherId === $promotedId) {
+                continue;
+            }
+            $other = TrialWorkspace::open($this->root, $otherId);
+            if ($other === null) {
+                continue;
+            }
+            try {
+                $diff = $other->diff();
+                if ($diff === []) {
+                    continue;
+                }
+                $files = array_keys($diff);
+                sort($files);
+                $conflicts = $other->stale();
+            } catch (\Throwable) {
+                continue;
+            }
+            $others[] = [
+                'workspace' => $otherId,
+                'files' => $files,
+                ...($conflicts !== [] ? ['conflicts' => $conflicts] : []),
+            ];
+        }
+
+        return $others;
     }
 
     /** @param array<string, mixed> $input */

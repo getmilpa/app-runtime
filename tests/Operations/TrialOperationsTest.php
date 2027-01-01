@@ -209,6 +209,62 @@ final class TrialOperationsTest extends TestCase
         self::assertFileDoesNotExist($root . '/src/New.php.milpa-part');
     }
 
+    public function testPromoteReportsOtherOpenTrialsWithChangesAndFlagsConflictsWhileIgnoringEmptyOrCorruptOnes(): void
+    {
+        $root = $this->root();
+        $almacen = new SessionStore(new InMemoryEventStore());
+
+        $w1 = TrialWorkspace::materialize($root, 'w1', $this->stub());
+        file_put_contents($w1->copy . '/config/x.php', "<?php return ['x' => 2];\n");
+
+        // Non-conflicting open sibling trial.
+        $w2 = TrialWorkspace::materialize($root, 'w2', $this->stub());
+        file_put_contents($w2->copy . '/src/Other.php', "<?php // other\n");
+
+        // Conflicting open sibling trial (touches the same config/x.php promoted by w1).
+        $w3 = TrialWorkspace::materialize($root, 'w3', $this->stub());
+        file_put_contents($w3->copy . '/config/x.php', "<?php return ['x' => 99];\n");
+
+        // Empty open sibling trial (must be omitted).
+        TrialWorkspace::materialize($root, 'w4', $this->stub());
+
+        // Corrupt open sibling trial (must be ignored safely without breaking promotion).
+        $w5 = TrialWorkspace::materialize($root, 'w5', $this->stub());
+        file_put_contents($w5->baseDirectory() . '/manifest.json', '{corrupt');
+
+        $receipt = $this->invoke($root, $almacen, 'sandbox:promote', ['workspace' => 'w1']);
+
+        self::assertTrue($receipt['ok'] ?? false, json_encode($receipt) ?: '');
+        self::assertSame([
+            ['workspace' => 'w2', 'files' => ['src/Other.php']],
+            ['workspace' => 'w3', 'files' => ['config/x.php'], 'conflicts' => ['config/x.php']],
+        ], $receipt['other_trials_with_changes'] ?? null);
+        self::assertStringContainsString(
+            ' Other open trial(s) still hold uncommitted changes: w2 (src/Other.php — promote or discard); w3 (config/x.php — conflicts with updated house, replay in a fresh trial).',
+            (string) ($receipt['note'] ?? ''),
+        );
+    }
+
+    public function testPromoteOmitsOtherTrialsFieldAndKeepsNoteIdenticalWhenNoSiblingHoldsChanges(): void
+    {
+        $root = $this->root();
+        $almacen = new SessionStore(new InMemoryEventStore());
+
+        $w1 = TrialWorkspace::materialize($root, 'w1', $this->stub());
+        file_put_contents($w1->copy . '/src/New.php', "<?php // new\n");
+        // Empty sibling trial must not trigger the warning.
+        TrialWorkspace::materialize($root, 'w2', $this->stub());
+
+        $receipt = $this->invoke($root, $almacen, 'sandbox:promote', ['workspace' => 'w1']);
+
+        self::assertTrue($receipt['ok'] ?? false, json_encode($receipt) ?: '');
+        self::assertArrayNotHasKey('other_trials_with_changes', $receipt);
+        self::assertSame(
+            'Promoted into the house. What the trial observed (served, passed) was observed in the copy; observe it here before claiming it about the house.',
+            $receipt['note'],
+        );
+    }
+
     /** @param array<string, mixed> $input @return array<string, mixed> */
     private function invoke(string $root, SessionStore $almacen, string $name, array $input): array
     {
