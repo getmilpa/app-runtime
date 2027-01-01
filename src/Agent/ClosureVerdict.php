@@ -154,11 +154,7 @@ final class ClosureVerdict
         $artifacts = $promoted->beside(array_values(array_filter($facts->workState()['artifacts'] ?? [], 'is_array')));
         array_push($reasons, ...self::artifactObligationReasons($artifacts, $promoted, $house, $observation, $summary, $hasEvidence, $ask, $verified !== [], $stream));
         // What the HOUSE saw, apart from what the session's own record lacks: it is said first (below).
-        $seen = !$hasTodos && $house !== null && $observation === null && $house['lastChangeSeq'] !== null && $house['reason'] !== null
-            ? [$house['reason']] : $notListing;
-        if ($observation !== null && !$hasTodos && $ask !== null && $ask->hasMultipleObjectives()) {
-            $seen[] = self::missingPlan($ask, $observation);
-        }
+        $seen = self::houseSeenReasons($house, $observation, $ask, $hasTodos, $notListing);
         array_push($reasons, ...$seen);
         // THE WORK THE HOUSE EXECUTED (greenhouse decisions/0599): its own receipts are evidence, and what they leave
         // halfway is said.
@@ -247,6 +243,31 @@ final class ClosureVerdict
             payload: $closure,
             seq: $events->nextSeq(),
         ));
+    }
+
+    /**
+     * What the house saw, apart from what the session's own record lacks.
+     *
+     * @param array<string, mixed>|null                  $house
+     * @param array{subject: string, seq: int, ...}|null $observation
+     * @param list<string>                               $notListing
+     *
+     * @return list<string>
+     */
+    private static function houseSeenReasons(
+        ?array $house,
+        ?array $observation,
+        ?StandingAsk $ask,
+        bool $hasTodos,
+        array $notListing,
+    ): array {
+        $seen = !$hasTodos && $house !== null && $observation === null && $house['lastChangeSeq'] !== null && $house['reason'] !== null
+            ? [$house['reason']] : $notListing;
+        if ($observation !== null && !$hasTodos && $ask !== null && $ask->hasMultipleObjectives()) {
+            $seen[] = self::missingPlan($ask, $observation);
+        }
+
+        return $seen;
     }
 
     /** @param array{subject: string, seq: int, ...} $observation */

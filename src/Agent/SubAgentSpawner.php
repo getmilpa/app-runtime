@@ -16,22 +16,15 @@ namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Agent\AutonomyMode;
 use Milpa\Agent\SessionStore;
+use Milpa\AiGateway\AgentOrchestrator;
+use Milpa\AiGateway\RunInterrupted;
 use Milpa\AppRuntime\Agent\Artifact\ArtifactCheck;
 use Milpa\AppRuntime\Agent\Artifact\ArtifactContract;
 use Milpa\AppRuntime\Agent\Artifact\ArtifactRegistry;
-use Milpa\AppRuntime\Agent\Role\AgentRole;
 use Milpa\AppRuntime\Agent\Role\RoleRegistry;
 use Milpa\AppRuntime\Agent\Skill\SkillRegistry;
 use Milpa\AppRuntime\Support\ContratoInstalado;
 use Milpa\Command\Consent\OperationId;
-use Milpa\Command\Effect\Authority;
-use Milpa\Command\Effect\EffectProfile;
-use Milpa\Command\Effect\Externality;
-use Milpa\Command\Effect\Mutation;
-use Milpa\Command\Effect\Reversibility;
-use Milpa\Command\Effect\Subject;
-use Milpa\AiGateway\AgentOrchestrator;
-use Milpa\AiGateway\RunInterrupted;
 use Milpa\Command\Operation;
 use Milpa\Console\McpProjector;
 
@@ -78,6 +71,8 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
         . 'capabilities_enable, always go here. Otherwise go on without that step. Use agent_resume only once the '
         . 'question has been answered.';
 
+    private readonly SubAgentDescriptors $descriptors;
+
     /**
      * @param \Closure(string, string, array<int, array{role: string, content: string}>, list<string>, list<array{role: string, content: string, class: string}>): array{answer: string, steps: int, termination?: string|null} $runChild Runs one child turn with its brief, id, provider history, prerequisites, and the composer-owned declaration of that history. Fresh children receive two empty windows; resumed children receive both projections of their own Session.
      */
@@ -113,6 +108,13 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
         /** @var array<string, string> */
         private readonly array $parentActs = [],
     ) {
+        $this->descriptors = new SubAgentDescriptors(
+            $this->roles,
+            $this->artifacts,
+            $this->spawn(...),
+            $this->resume(...),
+            $this->message(...),
+        );
     }
 
     /**
@@ -129,7 +131,7 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
      */
     public function contractFor(string $tool): ?Operation
     {
-        foreach ([$this->operation(), $this->resumeOperation(), $this->messageOperation(), $this->rolesOperation()] as $operacion) {
+        foreach ($this->descriptors->all() as $operacion) {
             if (McpProjector::toolName($operacion->name) === $tool) {
                 return $operacion;
             }
@@ -151,129 +153,10 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
         return $undeclared === null ? null : $undeclared . ' Nothing ran and nobody was asked.';
     }
 
-    /**
-     * The roles this app declares, by name, or that there are none: a free phrase was never one of them.
-     *
-     * @return array{type: string, enum?: list<string>, description: string}
-     */
-    private function roleSchema(): array
-    {
-        $declared = $this->roles->names();
-        if ($declared === []) {
-            return ['type' => 'string', 'description' => 'Optional declared role name. This app declares no roles — omit this field.'];
-        }
-
-        return [
-            'type' => 'string',
-            'enum' => $declared,
-            'description' => 'Optional: the declared role the sub-agent works as, by name. A role brings its own '
-                . 'prompt and restrictions. Omit this field to delegate without one.',
-        ];
-    }
-
     /** La herramienta que el padre ve en su catálogo. El hijo no la recibe: profundidad 1 por construcción. */
     public function operation(): Operation
     {
-        return new Operation(
-            'agent_spawn',
-            'Delegate a sub-task to a sub-agent with a fresh context. The sub-agent does not see this '
-            . 'conversation: give it in `brief` everything it needs (the goal, concrete paths, '
-            . 'constraints) and in `done_when` how it will know it has finished. It returns its final '
-            . 'report, never its history. Useful when a sub-task is self-contained and this conversation '
-            . 'cares about its result, not about how it got there.',
-            fn (array $input): array => $this->spawn($input),
-            inputSchema: [
-                'type' => 'object',
-                'properties' => [
-                    'brief' => [
-                        'type' => 'string',
-                        'description' => 'The whole assignment: the goal, the inputs (paths, not pasted content) and '
-                            . 'the constraints. NUMBER IT: what is numbered arrives, and what hangs after the list is '
-                            . 'lost — measured, 8/8 against 1/8.',
-                    ],
-                    'done_when' => [
-                        'type' => 'string',
-                        'description' => 'OPTIONAL, and only if you can name a fact the sub-agent can check WITH THE '
-                            . 'TOOLS IT HAS. A criterion it cannot reach is worse than none: it leaves it looking for a '
-                            . 'state that never comes. When in doubt, leave it out.',
-                    ],
-                    'must' => [
-                        'type' => 'array',
-                        'items' => ['type' => 'string'],
-                        'description' => 'Obligations the sub-agent must ALWAYS meet, one per item '
-                            . '(e.g. «write a plan before you start»). They go apart from the brief because they '
-                            . 'arrive guaranteed: the system numbers them and puts them at the end of the assignment. '
-                            . 'Measured, an obligation of order given this way is met 8/8. For a PROHIBITION prefer '
-                            . '`deny`, which enforces it; for a hard guarantee of order, `first`.',
-                    ],
-                    'deny' => [
-                        'type' => 'array',
-                        'items' => ['type' => 'string'],
-                        'description' => 'Tools the sub-agent must NOT have, by name (e.g. «plugins_lock»). It is '
-                            . 'not a request: they leave its catalogue and it cannot call them. Prefer this to asking '
-                            . 'in `must` — what is asked for is met less often than what does not exist.',
-                    ],
-                    'first' => [
-                        'type' => 'array',
-                        'items' => ['type' => 'string'],
-                        'description' => 'Tools the sub-agent has to run BEFORE any other, by name (e.g. «plan»). '
-                            . 'It is not a request: until they have run, the rest of its calls do not proceed. It is '
-                            . 'the enforced form of «do X before you start» — asking in `must` delivers the sentence, '
-                            . 'this changes what it can do.',
-                    ],
-                    'role' => $this->roleSchema(),
-                    'produces' => [
-                        'type' => 'string',
-                        'enum' => $this->artifacts->kinds(),
-                        'description' => 'Optional, and PREFER IT over describing a format in the brief: the '
-                            . 'artifact the sub-agent must deliver. The system tells it the exact shape, CHECKS what '
-                            . 'comes back and hands it back to fix if it does not comply — so what reaches you '
-                            . 'already has that shape and you read it field by field instead of interpreting it. '
-                            . 'A format asked for in prose is checked by nobody.',
-                    ],
-                ],
-                'required' => ['brief'],
-            ],
-            // NO muta — y no es un tecnicismo: el spawn en sí sólo abre la bitácora del hijo. Cada
-            // mutación que el hijo intente la juzga SU compuerta con el techo del linaje, que es
-            // donde la pausa puede señalar la llamada concreta. Gatear el spawn juzgaría la
-            // categoría («¿autorizas delegar?») en vez de la intención («¿autorizas ESTE make?»),
-            // que es exactamente el orden que la política evita.
-            mutating: false,
-            // ── EL TECHO DE DELEGAR, declarado (greenhouse evidence/0190) ─────────────────────
-            //
-            // Corría SIN perfil, así que `unclassified` lo pinaba en el máximo de los cinco ejes y
-            // la compuerta lo negaba — el agente no podía delegar y nadie sabía por qué. Un techo
-            // no se puede DERIVAR de lo que nadie clasificó (decisions/0032), así que esto es lo
-            // que hace derivable la mitad de delegación.
-            //
-            // Se declara lo que es y no lo que conviene: `WriteAsUser` porque delegar NO escala —
-            // el hijo corre como el mismo principal y su techo está acotado por el del padre
-            // (decisions/0143), así que llamarlo `Privileged` sería inflarlo para recuperar por el
-            // eje equivocado un escrutinio que se decide abajo. `Executable` porque lo que arranca
-            // es una corrida, no un dato. `Irreversible` porque el trabajo de un hijo no se
-            // des-hace.
-            //
-            // Y COMO ESE TECHO HONESTO NO DISPARA S2 —`WriteAsUser` pesa menos que `Privileged`—
-            // la confirmación se DECLARA aparte, en vez de heredarse de no haber declarado nada.
-            // Delegar gasta presupuesto y corre trabajo arbitrario: que un humano lo autorice una
-            // vez por sesión es una decisión de producto, y ahora está dicha en vez de ser un
-            // efecto secundario del silencio.
-            requiresConfirmation: true,
-            effects: self::delegationEffects(),
-        );
-    }
-
-    /** Shared EffectProfile for spawning and resuming a child session. */
-    private static function delegationEffects(): EffectProfile
-    {
-        return new EffectProfile(
-            Mutation::Persistent,
-            Externality::None,
-            Reversibility::Irreversible,
-            Authority::WriteAsUser,
-            subject: Subject::Executable,
-        );
+        return $this->descriptors->spawn();
     }
 
     /**
@@ -392,9 +275,6 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
     }
 
     /**
-     * La herramienta para retomar a un hijo contestado (Q-P19-Q). Tampoco la ve el hijo.
-     */
-    /**
      * The catalogue of specialists — and where each one came from.
      *
      * The origin is not decoration: «why does the reviewer behave like that» has a different answer
@@ -406,99 +286,18 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
      */
     public function rolesOperation(): Operation
     {
-        return new Operation(
-            'agent:roles',
-            'The specialists this app can delegate to, and where each one came from.',
-            fn (): array => [
-                'ok' => true,
-                'roles' => array_map(
-                    static fn (AgentRole $role): array => $role->toArray(),
-                    $this->roles->all(),
-                ),
-                // COLLISIONS ARE SHOWN, never swallowed. When an app's own role displaces one that
-                // arrived in a package, the displaced one is named — otherwise «the reviewer stopped
-                // denying make» is a mystery whose cause lives in a file nobody thought to open.
-                'collisions' => $this->roles->collisions(),
-            ],
-            mutating: false,
-            effects: EffectProfile::readOnly(),
-            surfaces: ['cli', 'tui', 'mcp'],
-        );
+        return $this->descriptors->roles();
     }
 
     /**
      * The channel: a message to another session in this tree — and nothing more than a message.
      *
-     * ── WHAT IT ADDS THAT DID NOT EXIST ─────────────────────────────────────────────────────────
-     *
-     * Until now a parent could only WAIT for its child's report. It could not correct it halfway,
-     * hand it something it learned after delegating, or tell it to stop looking where it was looking.
-     * And a child could say nothing until it finished — a scout that found the answer in step two
-     * still had to run to the end before anybody heard about it.
-     *
-     * ── WHAT A MESSAGE CANNOT DO, WHICH IS THE OTHER HALF OF THE CONTRACT ───────────────────────
-     *
-     * It carries INFORMATION, never authority. It does not grant a permission, does not raise the
-     * autonomy ceiling, does not answer a pending question and does not close a session. Each of
-     * those has its own operation, and the last three are kept out of the agent's catalogue on
-     * purpose (Q-P19-M).
-     *
-     * Without that rule a parent could write «you may write files now» and the lineage ceiling would
-     * become a suggestion — the cheapest authority laundering there is, precisely because it travels
-     * through a channel that looks harmless.
-     *
-     * ── AND WHO MAY TALK TO WHOM IS CHECKED HERE, NOT IN THE STORE ──────────────────────────────
-     *
-     * Only up to a parent or down to one's own child, and filiation is read from the stream — not
-     * from the id looking similar. A session that could message a stranger would be operating in a
-     * tree nobody put it in.
+     * It carries INFORMATION, never authority. Only up to a parent or down to one's own child, and
+     * filiation is read from the stream — not from the id looking similar.
      */
     public function messageOperation(): Operation
     {
-        return new Operation(
-            'agent_message',
-            'Send a message to another session in this tree: a sub-agent of yours, or whoever '
-            . 'delegated to you. Use it to correct mid-task, to pass on something you learned after '
-            . 'delegating, or to say something without waiting to finish. IT CARRIES INFORMATION, '
-            . 'NOT PERMISSIONS: it authorises nothing, raises no autonomy and answers no pending '
-            . 'question.',
-            fn (array $input): array => $this->message($input),
-            inputSchema: [
-                'type' => 'object',
-                'properties' => [
-                    'to' => [
-                        'type' => 'string',
-                        'description' => 'The target session id: a sub-agent of yours, or whoever delegated to you.',
-                    ],
-                    'message' => [
-                        'type' => 'string',
-                        'description' => 'What you want to tell them. It reaches their conversation marked as coming from you.',
-                    ],
-                ],
-                'required' => ['to', 'message'],
-            ],
-            // IT MUTATES NOTHING IN THE WORLD: it writes a line in the log of another session in the
-            // same tree. Gating it would ask permission to speak, and what this house gates is effects.
-            mutating: false,
-            effects: new EffectProfile(
-                Mutation::Persistent,
-                Externality::None,
-                // The stream is append-only by doctrine: a message once said is not withdrawn.
-                Reversibility::Irreversible,
-                Authority::WriteAsUser,
-                // EL SUJETO FALTABA, y sin él este techo salía `unknown` COMPLETO aunque los otros
-                // cuatro ejes estuvieran declarados. Declarar un perfil y clasificarlo entero no son
-                // lo mismo, y el conteo de «operaciones sin perfil» no ve la diferencia: ésta tenía
-                // perfil y no estaba clasificada (greenhouse evidence/0190).
-                //
-                // Escribe en la bitácora de OTRA sesión — de ahí `WriteAsUser` arriba — pero lo que
-                // escribe son datos, no código ni configuración.
-                subject: Subject::Data,
-            ),
-            // NO `namedTarget`: `to` is the id of a session, drawn after the person wrote the prompt, so holding it to
-            // ADR-0044 asked on every message and was answered by nobody (getmilpa/framework#270). Who may be written
-            // to is not left open by that: message() reads it from the stream, and refuses anyone but parent or child.
-        );
+        return $this->descriptors->message();
     }
 
     /**
@@ -557,30 +356,7 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
      */
     public function resumeOperation(): Operation
     {
-        return new Operation(
-            'agent_resume',
-            'Resume a sub-agent that was left paused and whose question has already been answered. It '
-            . 'runs with its own history — resuming is not re-delegating — and returns its new report. Use '
-            . 'the sub_session that agent_spawn gave you back.',
-            fn (array $input): array => $this->resume($input),
-            inputSchema: [
-                'type' => 'object',
-                'properties' => [
-                    'sub_session' => [
-                        'type' => 'string',
-                        'description' => 'The id of the child session that agent_spawn returned.',
-                    ],
-                ],
-                'required' => ['sub_session'],
-            ],
-            // Misma razón que el spawn: retomar sólo corre la vuelta; cada mutación del hijo la
-            // juzga SU compuerta con el techo del linaje, en cada llamada.
-            mutating: false,
-            // Same ceiling and confirmation as operation(): resuming runs the child with its own
-            // history, which is the same class of act as spawning it ({@see self::delegationEffects()}).
-            requiresConfirmation: true,
-            effects: self::delegationEffects(),
-        );
+        return $this->descriptors->resume();
     }
 
     /**
