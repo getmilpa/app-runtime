@@ -47,6 +47,9 @@ final class ArtifactCheck
     /** JSON is often delivered wrapped in a fence even when the brief says not to. */
     private const FENCE = '/\A\s*```(?:json)?\s*(.+?)\s*```\s*\z/s';
 
+    /** Tool badge prepended by AgentOrchestrator::run() whenever a turn executed tools. */
+    private const TOOL_BADGE = '/\A\x{1F527}\s*/u';
+
     public function __construct(private readonly SchemaValidator $validator = new SchemaValidator())
     {
     }
@@ -63,6 +66,7 @@ final class ArtifactCheck
     public function check(ArtifactContract $contract, string $answer): array
     {
         $raw = trim($answer);
+        $raw = preg_replace(self::TOOL_BADGE, '', $raw) ?? $raw;
         if (preg_match(self::FENCE, $raw, $fenced) === 1) {
             // The fence is forgiven and not reported. It is a formatting habit, not a misunderstanding
             // of the contract, and bouncing the child for it would spend a turn teaching punctuation.

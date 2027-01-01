@@ -133,6 +133,35 @@ final class ArtifactContractTest extends TestCase
         self::assertArrayNotHasKey('artifact_retried', $result);
     }
 
+    /** A tool-using child receives the orchestrator tool badge and still validates on the first try. */
+    public function testAToolUsingChildReturningBadgedJsonValidatesOnTheFirstTry(): void
+    {
+        $calls = 0;
+        $spawner = new SubAgentSpawner(
+            $this->store,
+            'parent',
+            function (string $brief, string $childId) use (&$calls): array {
+                ++$calls;
+                $this->store->recordToolCall($childId, 'plugins_list', [], 'ok', true, false);
+
+                return [
+                    'answer' => '🔧 {"goal":"ship it","steps":[{"what":"read","touches":["a.php"]}]}',
+                    'steps' => 2,
+                    'termination' => 'final_answer',
+                ];
+            },
+        );
+
+        $result = $this->delegate($spawner, 'plan');
+
+        self::assertSame(1, $calls, 'must validate on the first try without burning a correction turn');
+        self::assertTrue($result['ok']);
+        self::assertSame('plan', $result['artifact']['kind']);
+        self::assertSame('ship it', $result['artifact']['payload']['goal']);
+        self::assertArrayNotHasKey('artifact_retried', $result);
+        self::assertArrayNotHasKey('hollow', $result);
+    }
+
     /**
      * A MALFORMED RETURN GOES BACK TO THE CHILD, NOT UP TO THE PARENT — and this is the whole point.
      *

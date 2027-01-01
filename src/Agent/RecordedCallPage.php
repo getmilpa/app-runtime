@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Agent\SessionEvent;
 use Milpa\Agent\SessionStore;
+use Milpa\Command\Consent\OperationId;
 use Milpa\EventStore\Event;
 use Milpa\ToolRuntime\Contracts\ResultBudget;
 
@@ -61,11 +62,26 @@ final readonly class RecordedCallPage
                 : 'session and positive integer seq are required'];
         }
         $stream = $sessions->stream($session);
-        $event = SessionTextPager::findRecordedCall($stream, $seq);
+        $event = self::findTarget($stream, $seq, $argumentPage);
 
         return \is_string($event)
             ? ['ok' => false, 'error' => $event]
             : (new self($input, $session, $event, $argument))->page($budget, $stream, $leg);
+    }
+
+    /** @param list<Event> $stream */
+    private static function findTarget(array $stream, int $seq, bool $argumentPage): Event|string
+    {
+        $event = SessionTextPager::findRecordedCall($stream, $seq);
+        if (\is_string($event)) {
+            return $event;
+        }
+        $tool = $event->payload['tool'] ?? null;
+        if (!$argumentPage && \is_string($tool) && (new OperationId('agent:result'))->is($tool)) {
+            return "seq {$seq} is itself an agent_result lookup; pass the original tool call's seq directly instead of paging an agent_result wrapper";
+        }
+
+        return $event;
     }
 
     /**

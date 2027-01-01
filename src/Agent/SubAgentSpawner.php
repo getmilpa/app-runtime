@@ -260,13 +260,19 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
             // vez por sesión es una decisión de producto, y ahora está dicha en vez de ser un
             // efecto secundario del silencio.
             requiresConfirmation: true,
-            effects: new EffectProfile(
-                Mutation::Persistent,
-                Externality::None,
-                Reversibility::Irreversible,
-                Authority::WriteAsUser,
-                subject: Subject::Executable,
-            ),
+            effects: self::delegationEffects(),
+        );
+    }
+
+    /** Shared EffectProfile for spawning and resuming a child session. */
+    private static function delegationEffects(): EffectProfile
+    {
+        return new EffectProfile(
+            Mutation::Persistent,
+            Externality::None,
+            Reversibility::Irreversible,
+            Authority::WriteAsUser,
+            subject: Subject::Executable,
         );
     }
 
@@ -298,10 +304,7 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
         if (!$composed['ok']) {
             return $composed;
         }
-        $brief = $composed['brief'];
-        $prohibidas = $composed['deny'];
-        $runFirst = $composed['first'];
-        $contract = $composed['contract'];
+        ['brief' => $brief, 'deny' => $prohibidas, 'first' => $runFirst, 'contract' => $contract] = $composed;
 
         // `first` HOLDS EVERY OTHER CALL until its tools have run: one that is about to be withdrawn would hold them for good.
         foreach ($this->parentActs as $act => $why) {
@@ -329,10 +332,8 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
 
         // Monotonic lineage inheritance: a child session never regains options withdrawn from its parent/ancestors.
         $inherited = $this->inheritedRemovals();
-        foreach ($inherited as $tool) {
-            if (!\in_array($tool, $prohibidas, true)) {
-                $this->sessions->removeOption($childId, $tool, 'inherited-from-parent', 'withdrawn in an ancestor session; a sub-agent never regains removed options');
-            }
+        foreach (array_diff($inherited, $prohibidas) as $tool) {
+            $this->sessions->removeOption($childId, $tool, 'inherited-from-parent', 'withdrawn in an ancestor session; a sub-agent never regains removed options');
         }
 
         $allDenied = array_values(array_unique([...$prohibidas, ...$inherited]));
@@ -575,37 +576,10 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
             // Misma razón que el spawn: retomar sólo corre la vuelta; cada mutación del hijo la
             // juzga SU compuerta con el techo del linaje, en cada llamada.
             mutating: false,
-            // ── EL TECHO DE RETOMAR, y es el mismo que el de delegar ──────────────────────────
-            //
-            // Retomar corre al hijo con su propio historial: la misma clase de acto que arrancarlo,
-            // con el mismo techo. Declararlo más bajo porque «ya se había autorizado antes» sería
-            // confundir la autorización de UNA corrida con la de la siguiente.
-            //
-            // Corría SIN perfil, así que `unclassified` lo pinaba en el máximo de los cinco ejes y
-            // la compuerta lo negaba — el agente no podía delegar y nadie sabía por qué. Un techo
-            // no se puede DERIVAR de lo que nadie clasificó (decisions/0032), así que esto es lo
-            // que hace derivable la mitad de delegación.
-            //
-            // Se declara lo que es y no lo que conviene: `WriteAsUser` porque delegar NO escala —
-            // el hijo corre como el mismo principal y su techo está acotado por el del padre
-            // (decisions/0143), así que llamarlo `Privileged` sería inflarlo para recuperar por el
-            // eje equivocado un escrutinio que se decide abajo. `Executable` porque lo que arranca
-            // es una corrida, no un dato. `Irreversible` porque el trabajo de un hijo no se
-            // des-hace.
-            //
-            // Y COMO ESE TECHO HONESTO NO DISPARA S2 —`WriteAsUser` pesa menos que `Privileged`—
-            // la confirmación se DECLARA aparte, en vez de heredarse de no haber declarado nada.
-            // Delegar gasta presupuesto y corre trabajo arbitrario: que un humano lo autorice una
-            // vez por sesión es una decisión de producto, y ahora está dicha en vez de ser un
-            // efecto secundario del silencio.
+            // Same ceiling and confirmation as operation(): resuming runs the child with its own
+            // history, which is the same class of act as spawning it ({@see self::delegationEffects()}).
             requiresConfirmation: true,
-            effects: new EffectProfile(
-                Mutation::Persistent,
-                Externality::None,
-                Reversibility::Irreversible,
-                Authority::WriteAsUser,
-                subject: Subject::Executable,
-            ),
+            effects: self::delegationEffects(),
         );
     }
 
@@ -674,7 +648,29 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
      */
     private static function authoredByTheModel(array $run): bool
     {
-        return \in_array($run['termination'] ?? null, [null, self::FINAL_ANSWER, self::HOUSE_DEBT], true);
+        return \in_array(self::effectiveTermination($run), [null, self::FINAL_ANSWER, self::HOUSE_DEBT], true);
+    }
+
+    /**
+     * Whether a run may deliver a declared artifact: only a final answer (or an older runner reporting
+     * neither a termination nor the exhaustion sentinel). `house_debt` is model evidence, not an artifact.
+     *
+     * @param array{answer: string, steps: int, termination?: string|null} $run
+     */
+    private static function mayDeliverArtifact(array $run): bool
+    {
+        return \in_array(self::effectiveTermination($run), [null, self::FINAL_ANSWER], true);
+    }
+
+    /** @param array{answer: string, steps: int, termination?: string|null} $run */
+    private static function effectiveTermination(array $run): ?string
+    {
+        return $run['termination'] ?? (self::isExhaustionSentinel($run['answer']) ? self::STEPS_EXHAUSTED : null);
+    }
+
+    private static function isExhaustionSentinel(string $answer): bool
+    {
+        return class_exists(AgentOrchestrator::class) && $answer === AgentOrchestrator::STEPS_EXHAUSTED;
     }
 
     /** The `RunEnd` value of a model that answered. */
@@ -682,6 +678,15 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
 
     /** The `RunEnd` value of a model that declared a house debt — its own words, kept as evidence. */
     private const HOUSE_DEBT = 'house_debt';
+
+    /** The `RunEnd` value of a run that reached its step ceiling. */
+    private const STEPS_EXHAUSTED = 'steps_exhausted';
+
+    /** Teaching discrepancy for a conforming artifact from a child session that invoked no tools. */
+    private const HOLLOW_DISCREPANCY = 'Your artifact conforms, but this session called no tools — a '
+        . 'report without looking is silence, not a finding. Use the tools to look, '
+        . 'then answer again in the same shape: findings anchored to places you '
+        . 'actually opened, and `searched` listing where you looked.';
 
     /**
      * La vuelta del hijo y su reporte: una sola verdad para spawn y resume.
@@ -724,9 +729,8 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
             ];
         }
 
-        $answer = $run['answer'];
         if (self::authoredByTheModel($run)) {
-            $this->sessions->recordTurn($childId, 'assistant', $answer);
+            $this->sessions->recordTurn($childId, 'assistant', $run['answer']);
         }
 
         // SE DESCUENTA LO QUE GASTÓ, no lo que se le autorizó: un hijo que terminó en dos pasos deja
@@ -736,121 +740,132 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
 
         $report = [
             'ok' => true,
-            'report' => $answer,
+            'report' => $run['answer'],
             'sub_session' => $childId,
             'steps' => $run['steps'],
         ];
 
-        // ── IS THIS THE ARTIFACT THAT WAS ASKED FOR? ──────────────────────────────────────────
-        //
-        // If not, control goes back TO THE CHILD with the discrepancy, not up to the parent (§5.2).
-        // The child is the only one that can fix its own output and it is still alive; handing the
-        // parent something malformed turns its next move into a guess about what the child meant.
-        //
-        // ONE RETRY, and the number is chosen: two attempts tell «wrong envelope» apart from «cannot
-        // produce this shape», and from the third on the tree would be spending its budget on
-        // formatting instead of on work.
-        //
-        // AND NEVER WHILE IT WAITS FOR A PERSON: a child that stopped to ask has not finished, so there is no artifact to
-        // correct yet. Sent back, it asked the same thing again and reached the parent as one that cannot produce the shape.
         $question = $this->sessions->load($childId)?->question?->question;
         if ($contract !== null && $question === null) {
-            $verdict = $this->artifactCheck->check($contract, $answer);
-
-            // ── THE HOLLOW-SCOUT GUARD (greenhouse decisions/0008) ─────────────────────────────
-            //
-            // A conforming artifact from a session that called NO tools is not a report — it is
-            // silence with formatting. The worry was already written a few lines below («a
-            // conforming, hollow artifact is worse than a malformed one: nobody looks at it
-            // twice») and had no muscle: 50 of 75 children in one measured rental answered their
-            // findings artifact without a single recorded call, and the parent re-delegated into
-            // a storm (evidence/0014). Causality, not quality: the guard counts RECORDED calls
-            // in the child's session — never the words in the answer, which can be fabricated.
-            $looked = ($this->sessions->load($childId)->toolCalls ?? 0) > 0;
-            $discrepancy = null;
-            if (!$verdict['ok']) {
-                $discrepancy = $verdict['discrepancy'];
-            } elseif (!$looked) {
-                $discrepancy = 'Your artifact conforms, but this session called no tools — a '
-                    . 'report without looking is silence, not a finding. Use the tools to look, '
-                    . 'then answer again in the same shape: findings anchored to places you '
-                    . 'actually opened, and `searched` listing where you looked.';
-            }
-
-            if ($discrepancy !== null) {
-                $this->sessions->recordTurn($childId, 'user', $discrepancy);
-
-                // ── THE CHILD CORRECTS ITSELF WITH ITS OWN WINDOW, NOT FROM SCRATCH ────────────
-                //
-                // This used to pass `[]`, while the message it receives says — word for word — «keep
-                // the work you already did: this is about the shape, not about what you found». It
-                // asked the child to keep something that had just been taken out of its sight.
-                //
-                // With luck it reinvented something similar. Without luck it returned JSON with the
-                // right shape and hollow content — WHICH PASSES VALIDATION. A conforming, hollow
-                // artifact is worse than a malformed one: nobody looks at it twice.
-                //
-                // It is reloaded from the store rather than kept from before because the failed turn
-                // has already been written: `window()` includes that attempt, which is precisely what
-                // the child has to correct. Same as `resume`, for the same reason — correcting is not
-                // re-delegating.
-                $child = $this->sessions->load($childId);
-                $childWindow = $child?->window() ?? [];
-                $declaredChildWindow = $child?->classifiedWindow() ?? [];
-                $secondTry = ($this->runChild)($discrepancy, $childId, $childWindow, [], $declaredChildWindow);
-                $this->budget?->anota($secondTry['steps']);
-                if (self::authoredByTheModel($secondTry)) {
-                    $this->sessions->recordTurn($childId, 'assistant', $secondTry['answer']);
-                }
-                $report['steps'] += $secondTry['steps'];
-                $report['report'] = $secondTry['answer'];
-                $answer = $secondTry['answer'];
-                $report['artifact_retried'] = true;
-                $corrected = $this->sessions->load($childId);
-                $question = $corrected?->question?->question;
-                if ($question === null) {
-                    $verdict = $this->artifactCheck->check($contract, $answer);
-                    $looked = ($corrected->toolCalls ?? 0) > 0;
-                }
-            }
-
-            if ($question !== null) {
-                // It asked while correcting: what it owes is still pending, not failed.
-            } elseif ($verdict['ok']) {
-                $report['artifact'] = ['kind' => $contract->kind, 'payload' => $verdict['payload']];
-
-                // A REPEAT HOLLOW TRAVELS MARKED, NEVER BLOCKED AND NEVER SILENTLY TRUSTED: the
-                // parent decides with the fact in front of it. The mark goes in the TEXT the
-                // parent reads, not only in a field a model never sees.
-                if (!$looked) {
-                    $report['hollow'] = true;
-                    $report['report'] = '[hollow report: this sub-session called no tools — what '
-                        . 'follows is claimed, not observed.]' . "\n\n" . (string) $report['report'];
-                }
-            } else {
-                // NOT RETURNED AS IF IT HAD COMPLIED. An artifact that failed and arrives marked
-                // `ok` teaches the parent to read fields that are not there; the child's work is NOT
-                // thrown away — it travels as `report` — but the label tells the truth about its shape.
-                $report['ok'] = false;
-                $report['error'] = sprintf(
-                    'the sub-agent did not deliver the «%s» artifact even after being told what was '
-                    . 'missing; its answer travels in `report`, without the requested shape',
-                    $contract->kind,
-                );
-                $report['artifact_failed'] = $contract->kind;
-            }
+            [$report, $run, $question] = $this->settleArtifact($childId, $contract, $run, $report);
         }
 
-        // AGOTARSE SE DICE (§5.4, ADR-0029): un techo alcanzado que se entregara como reporte
-        // completo fabricaría la evidencia de que terminó.
-        if (class_exists(AgentOrchestrator::class) && $answer === AgentOrchestrator::STEPS_EXHAUSTED) {
+        if (self::effectiveTermination($run) === self::STEPS_EXHAUSTED) {
             $report['exhausted'] = true;
-            $report['report'] = 'El sub-agente se quedó sin pasos antes de terminar.';
+            if (self::isExhaustionSentinel($run['answer'])) {
+                $report['report'] = 'El sub-agente se quedó sin pasos antes de terminar.';
+            }
         }
 
         // LA PAUSA DEL HIJO LLEGA AL PADRE CON NOMBRE, no desaparece (falsificador 5 de Q-P19-P).
         // El hijo quedó esperando en SU sesión; contestarle es de la superficie, no de este reporte.
         return $question === null ? $report : self::waiting($report, $question, $contract);
+    }
+
+    /**
+     * Checks the declared artifact contract against an eligible final answer, granting at most one
+     * correction turn when the tree still has step budget left. Runtime outcomes and `house_debt`
+     * declarations never enter artifact validation or retry.
+     *
+     * @param array{answer: string, steps: int, termination?: string|null} $run
+     * @param array<string, mixed>                                         $report
+     *
+     * @return array{0: array<string, mixed>, 1: array{answer: string, steps: int, termination?: string|null}, 2: ?string}
+     */
+    private function settleArtifact(string $childId, ArtifactContract $contract, array $run, array $report): array
+    {
+        if (!self::mayDeliverArtifact($run)) {
+            return [self::endedBeforeArtifact($report, $contract, $run), $run, null];
+        }
+
+        $verdict = $this->artifactCheck->check($contract, $run['answer']);
+        $looked = ($this->sessions->load($childId)->toolCalls ?? 0) > 0;
+        $discrepancy = !$verdict['ok'] ? $verdict['discrepancy'] : ($looked ? null : self::HOLLOW_DISCREPANCY);
+
+        if ($discrepancy !== null && ($this->budget === null || $this->budget->restante() > 0)) {
+            [$report, $run, $question, $looked] = $this->retryArtifact($childId, $discrepancy, $report);
+            if ($question !== null) {
+                return [$report, $run, $question];
+            }
+            if (!self::mayDeliverArtifact($run)) {
+                return [self::endedBeforeArtifact($report, $contract, $run, retried: true), $run, null];
+            }
+            $verdict = $this->artifactCheck->check($contract, $run['answer']);
+        }
+
+        if ($verdict['ok']) {
+            $report['artifact'] = ['kind' => $contract->kind, 'payload' => $verdict['payload']];
+            if (!$looked) {
+                $report['hollow'] = true;
+                $report['report'] = '[hollow report: this sub-session called no tools — what '
+                    . 'follows is claimed, not observed.]' . "\n\n" . (string) $report['report'];
+            }
+
+            return [$report, $run, null];
+        }
+
+        return [self::failArtifact($report, $contract, sprintf(
+            !empty($report['artifact_retried'])
+                ? 'the sub-agent did not deliver the «%s» artifact even after being told what was missing; its answer travels in `report`, without the requested shape'
+                : 'the sub-agent did not deliver the «%s» artifact and no tree budget remained for a retry; its answer travels in `report`, without the requested shape',
+            $contract->kind,
+        )), $run, null];
+    }
+
+    /**
+     * @param array<string, mixed>                                         $report
+     * @param array{answer: string, steps: int, termination?: string|null} $run
+     *
+     * @return array<string, mixed>
+     */
+    private static function endedBeforeArtifact(array $report, ArtifactContract $contract, array $run, bool $retried = false): array
+    {
+        return self::failArtifact($report, $contract, sprintf(
+            'the sub-agent ended (%s)%s before delivering the «%s» artifact; its last output travels in `report`',
+            self::effectiveTermination($run) ?? 'unknown',
+            $retried ? ' during the artifact retry' : '',
+            $contract->kind,
+        ));
+    }
+
+    /**
+     * Runs the single correction turn with the child's own window so its prior work remains in sight.
+     *
+     * @param array<string, mixed> $report
+     *
+     * @return array{0: array<string, mixed>, 1: array{answer: string, steps: int, termination?: string|null}, 2: ?string, 3: bool}
+     */
+    private function retryArtifact(string $childId, string $discrepancy, array $report): array
+    {
+        $this->sessions->recordTurn($childId, 'user', $discrepancy);
+        $child = $this->sessions->load($childId);
+        $secondTry = ($this->runChild)(
+            $discrepancy,
+            $childId,
+            $child?->window() ?? [],
+            [],
+            $child?->classifiedWindow() ?? [],
+        );
+        $this->budget?->anota($secondTry['steps']);
+        if (self::authoredByTheModel($secondTry)) {
+            $this->sessions->recordTurn($childId, 'assistant', $secondTry['answer']);
+        }
+        $report['steps'] += $secondTry['steps'];
+        $report['report'] = $secondTry['answer'];
+        $report['artifact_retried'] = true;
+        $corrected = $this->sessions->load($childId);
+
+        return [$report, $secondTry, $corrected?->question?->question, ($corrected->toolCalls ?? 0) > 0];
+    }
+
+    /**
+     * @param array<string, mixed> $report
+     *
+     * @return array<string, mixed>
+     */
+    private static function failArtifact(array $report, ArtifactContract $contract, string $error): array
+    {
+        return [...$report, 'ok' => false, 'error' => $error, 'artifact_failed' => $contract->kind];
     }
 
     /**
