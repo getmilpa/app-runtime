@@ -135,7 +135,11 @@ final readonly class TrialPromotionExecutor
                 }
                 $files = array_keys($diff);
                 sort($files);
-                $conflicts = $other->stale();
+                $resolution = TrialPromotionPlan::resolve($other, $diff);
+                $conflicts = isset($resolution['merges'])
+                    ? []
+                    : array_values(array_unique([...($resolution['stale'] ?? []), ...array_keys($resolution['conflicts'] ?? [])]));
+                sort($conflicts);
             } catch (\Throwable) {
                 continue;
             }

@@ -38,8 +38,11 @@ use Milpa\AppRuntime\Web\ScreenStore;
  */
 final class KeyedDeclarations
 {
+    /** Relative path of the house's plugin declaration registry. */
+    public const PLUGIN_REGISTRY_PATH = 'config/plugins.php';
+
     /** The declaration stores with identity, relative to the house root. Only these, measured first. */
-    public const PATHS = [ScreenStore::DEFAULT_PATH, ComponentWords::PATH];
+    public const PATHS = [ScreenStore::DEFAULT_PATH, ComponentWords::PATH, self::PLUGIN_REGISTRY_PATH];
 
     /** Whether `$rel` is a store judged per key. */
     public static function handles(string $rel): bool
@@ -72,8 +75,12 @@ final class KeyedDeclarations
     public static function merge(string $root, string $trialDir, string $copyDir, string $rel, array $baseline): ?array
     {
         $basePath = $trialDir . '/base/' . $rel;
-        if (\array_key_exists($rel, $baseline) && ! is_file($basePath)) {
+        $baseExisted = \array_key_exists($rel, $baseline);
+        if ($baseExisted && ! is_file($basePath)) {
             return null;
+        }
+        if ($rel === self::PLUGIN_REGISTRY_PATH) {
+            return PluginRegistryMerge::merge($basePath, $copyDir . '/' . $rel, $root . '/' . $rel, $baseExisted);
         }
         $base = self::read($basePath);
         $proposed = self::read($copyDir . '/' . $rel);
@@ -120,6 +127,9 @@ final class KeyedDeclarations
      */
     private static function read(string $path): ?array
     {
+        if (is_link($path)) {
+            return null;
+        }
         if (! is_file($path)) {
             return [];
         }

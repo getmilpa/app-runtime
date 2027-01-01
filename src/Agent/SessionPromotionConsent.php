@@ -17,6 +17,7 @@ namespace Milpa\AppRuntime\Agent;
 use Milpa\Agent\Principal;
 use Milpa\Agent\Session;
 use Milpa\Agent\SessionStore;
+use Milpa\AppRuntime\Operations\TrialPromotionPlan;
 use Milpa\AppRuntime\Operations\TrialPromotionStagingGuard;
 use Milpa\Command\Effect\ProfileComposition;
 use Milpa\Command\Operation;
@@ -71,6 +72,7 @@ final class SessionPromotionConsent
         $staging = $this->stagingState($trial, $diff);
 
         return $staging->promotable() && !$staging->manualOnly()
+            && isset(TrialPromotionPlan::resolve($trial, $diff)['merges'])
             && !$this->alreadyApproved($workspace, WhatAPromotionLands::digestOf($diff));
     }
 
@@ -150,6 +152,10 @@ final class SessionPromotionConsent
                 return "Trial «{$workspace}» is in staging state «{$staging->name}», so it is not offered for promotion from an answer.";
             }
         }
+        $resolution = TrialPromotionPlan::resolve($trial, $diff);
+        if (!isset($resolution['merges'])) {
+            return self::staleRefusal($workspace, $resolution);
+        }
         if ($this->alreadyApproved($workspace, $digest)) {
             if (!$askingFromAnswer) {
                 $this->promotionDigests[$workspace] = $digest;
@@ -166,6 +172,21 @@ final class SessionPromotionConsent
         return \is_string($workspace) && preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/', $workspace) === 1
             ? ($this->trialRouter?->root() ?? $this->houseRoot)
             : null;
+    }
+
+    /**
+     * @param array{ok: false, error: string, stale?: list<string>, conflicts?: array<string, list<string>>} $resolution
+     */
+    private static function staleRefusal(string $workspace, array $resolution): string
+    {
+        $details = $resolution['stale'] ?? [];
+        foreach ($resolution['conflicts'] ?? [] as $path => $keys) {
+            $details[] = $path . ' (' . implode(', ', $keys) . ')';
+        }
+        sort($details);
+        $list = $details === [] ? 'the target moved since the trial' : implode(', ', $details);
+
+        return "Trial «{$workspace}» cannot be promoted because the house moved since the trial ({$list}); this is a new proposal. Rehearse the change in a fresh trial; nothing was promoted.";
     }
 
     /** @param array<string, mixed> $arguments */

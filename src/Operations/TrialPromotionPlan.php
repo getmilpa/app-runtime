@@ -149,11 +149,13 @@ final readonly class TrialPromotionPlan
     }
 
     /**
+     * Resolve stale trial destinations against keyed declaration stores before writing to the house.
+     *
      * @param array<string, Change> $diff
      *
      * @return array{merges: array<string, Merge>}|array{ok: false, error: string, stale?: list<string>, conflicts?: array<string, list<string>>}
      */
-    private static function resolve(TrialWorkspace $ws, array $diff): array
+    public static function resolve(TrialWorkspace $ws, array $diff): array
     {
         // NO MERGE OF WHAT ACTUALLY COLLIDES (greenhouse decisions/0467, refining 0068). A moved keyed
         // declaration store is judged per key: the keys this trial touched merge into the house when the
