@@ -16,9 +16,12 @@ namespace Milpa\AppRuntime\Tests\Agent;
 
 use Milpa\Agent\AutonomyMode;
 use Milpa\Agent\EffectObservation;
+use Milpa\Agent\PendingQuestion;
 use Milpa\Agent\ProgressReceipt;
 use Milpa\Agent\SessionEvent;
 use Milpa\Agent\SessionStore;
+use Milpa\AiGateway\AgentOrchestrator;
+use Milpa\AiGateway\RunEnd;
 use Milpa\AppRuntime\Agent\ConsentBridge;
 use Milpa\AppRuntime\Agent\DelegatedEffectObserver;
 use Milpa\AppRuntime\Agent\FileEffectObserver;
@@ -37,7 +40,9 @@ use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\InMemoryEventStore;
+use Milpa\ToolRuntime\Contracts\ToolContext;
 use Milpa\ToolRuntime\ToolRegistry;
+use Milpa\ValueObjects\Tooling\ToolOptions;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
@@ -87,9 +92,14 @@ final class DelegatedEffectPropagationTest extends TestCase
                 $childInner = new ToolRegistry(new NullLogger());
                 $childInner->register('implement', 'edits a file', ['type' => 'object'], static fn (): array => ['ok' => true]);
                 $childRegistry = new TrialAwareRegistry($childInner, $router, [$implementOp], $sessions, $childId);
+                $child = $sessions->load($childId);
+                self::assertNotNull($child);
+                $childGate = new SessionToolGate($sessions, $child, [$implementOp], trialRouter: $router);
+                $childBridge = new ConsentBridge($childRegistry, [], $childGate, $childGate);
 
-                $res = $childRegistry->call('implement', ['key' => $brief, 'workspace' => 'new']);
-                self::assertTrue($res->success, (string) $res->error);
+                $res = $childBridge->callTool('implement', ['key' => $brief, 'workspace' => 'new']);
+                self::assertIsArray($res);
+                self::assertTrue($res['ran_in_trial'] ?? false);
 
                 return ['answer' => 'implemented in trial', 'steps' => 1, 'termination' => 'final_answer'];
             },
@@ -142,7 +152,8 @@ final class DelegatedEffectPropagationTest extends TestCase
         $sessions = new SessionStore($events);
         $sessions->start('parent', 'Delegate scouts', AutonomyMode::Auto);
         $sessions->start('foreign', 'Other tree', AutonomyMode::Auto);
-        $sessions->recordEffectObservation('foreign', 'implement', [], new EffectObservation('app-runtime/file-effects/v1', true, [hash('sha256', 'foreign-artifact')]));
+        $foreignObs = $sessions->recordEffectObservation('foreign', 'implement', [], new EffectObservation('app-runtime/file-effects/v1', true, [hash('sha256', 'foreign-artifact')]));
+        $sessions->recordToolCall('foreign', 'implement', [], '{"ok":true}', true, true, effectObservationSeq: $foreignObs);
 
         $mode = 'read_only';
         $spawner = new SubAgentSpawner(
@@ -153,18 +164,20 @@ final class DelegatedEffectPropagationTest extends TestCase
                     $sessions->recordToolCall($childId, 'source_read', ['path' => 'A.php'], '{"ok":true,"content":"hi"}', true, false);
                 } elseif ($mode === 'untrusted_observations') {
                     // Finding-only observation, unknown observation, and failed linked call must all be ignored.
-                    $sessions->recordEffectObservation(
+                    $findingObs = $sessions->recordEffectObservation(
                         $childId,
                         'implement',
                         ['a' => 1],
                         new EffectObservation(FileEffectObserver::FINDING_ONLY, true, [hash('sha256', 'finding-only')], [], [hash('sha256', 'diag')]),
                     );
-                    $sessions->recordEffectObservation(
+                    $sessions->recordToolCall($childId, 'implement', ['a' => 1], '{"ok":true}', true, true, effectObservationSeq: $findingObs);
+                    $unknownObs = $sessions->recordEffectObservation(
                         $childId,
                         'implement',
                         ['a' => 2],
                         new EffectObservation('app-runtime/file-effects/v1', false),
                     );
+                    $sessions->recordToolCall($childId, 'implement', ['a' => 2], '{"ok":true}', true, true, effectObservationSeq: $unknownObs);
                     $failedObsSeq = $sessions->recordEffectObservation(
                         $childId,
                         'implement',
@@ -267,6 +280,163 @@ final class DelegatedEffectPropagationTest extends TestCase
         self::assertSame(1, $resume2Receipt->newArtifacts);
         self::assertSame(1, $resume2Receipt->newEvidence);
         self::assertSame(ProgressReceipt::ADVANCING, $resume2Receipt->progress);
+    }
+
+    public function testOrphanedMismatchedReusedStaleAndAwaitingConfirmationChildObservationsNeverPropagate(): void
+    {
+        $root = $this->root();
+        $router = new TrialRouter($root, new TrialRunner(bwrap: $this->fakeExecBwrap()), \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
+
+        $events = new InMemoryEventStore();
+        $sessions = new SessionStore($events);
+        $sessions->start('parent', 'Strict child witness verification', AutonomyMode::Auto);
+
+        $scenario = '';
+        $spawner = new SubAgentSpawner(
+            $sessions,
+            'parent',
+            static function (string $brief, string $childId) use ($sessions, &$scenario): array {
+                $id = static fn (string $label): string => hash('sha256', "neg:{$scenario}:{$label}");
+                $validObs = static fn (string $label): EffectObservation => new EffectObservation('app-runtime/file-effects/v1', true, [$id($label)]);
+
+                if ($scenario === 'orphaned') {
+                    // 1. Orphaned session.effect_observed with no matching session.tool_called.
+                    $sessions->recordEffectObservation($childId, 'implement', ['n' => 1], $validObs('orphan'));
+                } elseif ($scenario === 'tool_mismatch') {
+                    // 2a. Mismatched tool name between observation and tool_called.
+                    $obs = $sessions->recordEffectObservation($childId, 'implement', ['n' => 1], $validObs('tool-mismatch'));
+                    $sessions->recordToolCall($childId, 'edit', ['n' => 1], '{"ok":true}', true, true, effectObservationSeq: $obs);
+                } elseif ($scenario === 'args_mismatch') {
+                    // 2b. Mismatched argumentsDigest between observation and tool_called.
+                    $obs = $sessions->recordEffectObservation($childId, 'implement', ['n' => 1], $validObs('args-mismatch'));
+                    $sessions->recordToolCall($childId, 'implement', ['n' => 2], '{"ok":true}', true, true, effectObservationSeq: $obs);
+                } elseif ($scenario === 'reused_after_failure') {
+                    // 3. Reused effectObservationSeq across a failed call and a later succeeding call.
+                    $obs = $sessions->recordEffectObservation($childId, 'implement', ['n' => 1], $validObs('reused'));
+                    $sessions->recordToolCall($childId, 'implement', ['n' => 1], '{"ok":false}', false, true, effectObservationSeq: $obs);
+                    $sessions->recordToolCall($childId, 'implement', ['n' => 1], '{"ok":true}', true, true, effectObservationSeq: $obs);
+                } elseif ($scenario === 'stale_out_of_window') {
+                    // 4. Stale/out-of-window observation separated by an intervening tool_called ($witness->seq <= $previousCallSeq).
+                    $obs = $sessions->recordEffectObservation($childId, 'implement', ['n' => 1], $validObs('stale'));
+                    $sessions->recordToolCall($childId, 'source_read', ['path' => 'A.php'], '{"ok":true,"content":"x"}', true, false);
+                    $sessions->recordToolCall($childId, 'implement', ['n' => 1], '{"ok":true}', true, true, effectObservationSeq: $obs);
+                } elseif ($scenario === 'awaiting_confirmation') {
+                    // 5. Child call awaiting confirmation must not count as a completed effect.
+                    $obs = $sessions->recordEffectObservation($childId, 'implement', ['n' => 1], $validObs('confirm'));
+                    $sessions->recordToolCall($childId, 'implement', ['n' => 1], '{"ok":true,"requires_confirmation":true}', true, true, awaitingConfirmation: true, effectObservationSeq: $obs);
+                }
+
+                return ['answer' => "ran {$scenario}", 'steps' => 1, 'termination' => 'final_answer'];
+            },
+        );
+
+        $bridge = $this->parentBridge($events, $sessions, $router, [], $spawner);
+
+        foreach (['orphaned', 'tool_mismatch', 'args_mismatch', 'reused_after_failure', 'stale_out_of_window', 'awaiting_confirmation'] as $case) {
+            $scenario = $case;
+            $result = $bridge->callTool('agent_spawn', ['brief' => "case {$case}"]);
+            self::assertIsArray($result);
+            self::assertTrue($result['ok'] ?? false, "spawn for {$case} completed");
+
+            $parentEffects = array_values(array_filter(
+                $sessions->stream('parent'),
+                static fn (Event $e): bool => $e->type === SessionEvent::EffectObserved->value,
+            ));
+            self::assertSame([], $parentEffects, "invalid child witness scenario «{$case}» must emit zero parent EffectObserved events");
+        }
+
+        $receipt = ProgressReceipt::of($sessions->stream('parent'), 0, PHP_INT_MAX);
+        self::assertSame(0, $receipt->newArtifacts);
+        self::assertSame(0, $receipt->newEvidence);
+    }
+
+    public function testConfirmationPendingPausedAndFailedDelegationOutcomesEmitZeroParentArtifacts(): void
+    {
+        $root = $this->root();
+        $router = new TrialRouter($root, new TrialRunner(bwrap: $this->fakeExecBwrap()), \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
+
+        $events = new InMemoryEventStore();
+        $sessions = new SessionStore($events);
+        $sessions->start('parent', 'Delegate with non-final outcomes', AutonomyMode::Auto);
+
+        $mode = 'paused';
+        $spawner = new SubAgentSpawner(
+            $sessions,
+            'parent',
+            static function (string $brief, string $childId) use ($sessions, &$mode): array {
+                // Record a genuinely valid linked child observation so only the parent outcome gate blocks propagation.
+                $obs = $sessions->recordEffectObservation(
+                    $childId,
+                    'implement',
+                    ['m' => $mode],
+                    new EffectObservation('app-runtime/file-effects/v1', true, [hash('sha256', "outcome:{$mode}")]),
+                );
+                $sessions->recordToolCall($childId, 'implement', ['m' => $mode], '{"ok":true}', true, true, effectObservationSeq: $obs);
+
+                if ($mode === 'paused' || $mode === 'resumed_paused') {
+                    $sessions->ask($childId, new PendingQuestion('perm:promote', 'Allow promotion?', ['yes', 'no'], '{}'));
+
+                    return ['answer' => 'Allow promotion?', 'steps' => 1, 'termination' => RunEnd::ConfirmationRequired->value];
+                }
+
+                return ['answer' => AgentOrchestrator::PROGRESS_STALLED, 'steps' => 2, 'termination' => RunEnd::ProgressStalled->value];
+            },
+        );
+
+        $bridge = $this->parentBridge($events, $sessions, $router, [], $spawner);
+
+        // 1. Paused child on agent_spawn (ok: true, paused: true) -> zero parent EffectObserved events.
+        $pausedSpawn = $bridge->callTool('agent_spawn', ['brief' => 'pause on spawn']);
+        self::assertIsArray($pausedSpawn);
+        self::assertTrue($pausedSpawn['ok'] ?? false);
+        self::assertTrue($pausedSpawn['paused'] ?? false);
+        $pausedChildId = (string) $pausedSpawn['sub_session'];
+
+        // 2. Paused child on agent_resume (ok: true, paused: true) -> zero parent EffectObserved events.
+        $sessions->answer($pausedChildId, 'perm:promote', 'yes');
+        $mode = 'resumed_paused';
+        $pausedResume = $bridge->callTool('agent_resume', ['sub_session' => $pausedChildId]);
+        self::assertIsArray($pausedResume);
+        self::assertTrue($pausedResume['ok'] ?? false);
+        self::assertTrue($pausedResume['paused'] ?? false);
+
+        // 3. Failed/stalled child on agent_spawn (ok: false) -> zero parent EffectObserved events.
+        $mode = 'stalled';
+        $stalledSpawn = $bridge->callTool('agent_spawn', ['brief' => 'stall on spawn']);
+        self::assertIsArray($stalledSpawn);
+        self::assertFalse($stalledSpawn['ok'] ?? true);
+
+        // 4. Confirmation-required response on agent_spawn itself (both ToolRegistry meta and data payload) -> zero parent EffectObserved events.
+        $inner = new ToolRegistry(new NullLogger());
+        $inner->register(
+            'agent_spawn',
+            'requires confirmation via registry',
+            ['type' => 'object'],
+            static fn (): array => ['ok' => true, 'sub_session' => $pausedChildId],
+            new ToolOptions(requiresConfirmation: true),
+        );
+        $confirmRegistry = new TrialAwareRegistry($inner, $router, [], $sessions, 'parent');
+        $confirmResult = $confirmRegistry->call('agent_spawn', ['brief' => 'needs confirm'], new ToolContext(principal: 'tester', channel: 'mcp', scopes: ['*']));
+        self::assertTrue($confirmResult->success);
+        self::assertTrue($confirmResult->requiresConfirmation());
+
+        $dataConfirmInner = new ToolRegistry(new NullLogger());
+        $dataConfirmInner->register('agent_spawn', 'requires confirmation via data', ['type' => 'object'], static fn (): array => [
+            'ok' => true,
+            'requires_confirmation' => true,
+            'confirm_token' => 'tok-1',
+            'sub_session' => $pausedChildId,
+        ]);
+        $dataConfirmRegistry = new TrialAwareRegistry($dataConfirmInner, $router, [], $sessions, 'parent');
+        $dataConfirmResult = $dataConfirmRegistry->call('agent_spawn', ['brief' => 'needs confirm data']);
+        self::assertTrue($dataConfirmResult->success);
+
+        $parentEffects = array_values(array_filter(
+            $sessions->stream('parent'),
+            static fn (Event $e): bool => $e->type === SessionEvent::EffectObserved->value,
+        ));
+        self::assertSame([], $parentEffects, 'paused, failed, and confirmation-pending delegations must never emit parent artifacts');
+        self::assertSame(0, ProgressReceipt::of($sessions->stream('parent'), 0, PHP_INT_MAX)->newArtifacts);
     }
 
     /**

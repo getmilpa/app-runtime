@@ -23,9 +23,10 @@ use Milpa\ToolRuntime\ToolResult;
 /**
  * Host-side propagation of observed child artifacts and evidence onto the delegating parent call.
  *
- * Reads only host-recorded `session.effect_observed` facts from an owned direct child session
- * after the pre-call cursor — never trusting tool prose, unowned sessions, failed child calls,
- * finding-only diagnostics, or unknown observations.
+ * Mirrors {@see \Milpa\Agent\ProgressReceipt} witness validation strictly: reads only host-recorded
+ * `session.effect_observed` facts validly linked by a succeeding non-confirmation `session.tool_called`
+ * inside an owned direct child session after the pre-call cursor, and never emits effects for paused,
+ * confirmation-pending, or failed delegation outcomes.
  */
 final readonly class DelegatedEffectObserver
 {
@@ -82,8 +83,10 @@ final readonly class DelegatedEffectObserver
             $this->childBeforeSeq === null
             || !$result->success
             || $result->requiresConfirmation()
+            || ToolResult::asksForConfirmation($result->data)
             || !\is_array($result->data)
             || ($result->data['ok'] ?? null) !== true
+            || ($result->data['paused'] ?? null) === true
         ) {
             return null;
         }
@@ -103,20 +106,70 @@ final readonly class DelegatedEffectObserver
             return null;
         }
 
-        $linkedCallSucceeded = self::linkedCallOutcomes($stream, $this->childBeforeSeq);
+        [$artifacts, $evidence] = self::collectVerifiedEffects($stream, $this->childBeforeSeq);
+        if ($artifacts === [] && $evidence === []) {
+            return null;
+        }
+
+        return new EffectObservation(self::PRODUCER, true, $artifacts, $evidence);
+    }
+
+    /**
+     * Walk the complete child stream so witness usage and call ordering match {@see \Milpa\Agent\ProgressReceipt},
+     * collecting only verified post-cursor artifacts and evidence.
+     *
+     * @param list<Event> $stream
+     *
+     * @return array{0: list<string>, 1: list<string>}
+     */
+    private static function collectVerifiedEffects(array $stream, int $beforeSeq): array
+    {
+        /** @var array<int, Event> $observations */
+        $observations = [];
+        /** @var array<int, true> $usedObservations */
+        $usedObservations = [];
         /** @var array<string, true> $artifacts */
         $artifacts = [];
         /** @var array<string, true> $evidence */
         $evidence = [];
+        $lastCallSeq = 0;
 
         foreach ($stream as $event) {
-            if ($event->seq <= $this->childBeforeSeq || $event->type !== SessionEvent::EffectObserved->value) {
+            if ($event->type === SessionEvent::EffectObserved->value) {
+                $observations[$event->seq] = $event;
+
                 continue;
             }
-            if (($linkedCallSucceeded[$event->seq] ?? true) !== true) {
+            if ($event->type !== SessionEvent::ToolCalled->value) {
                 continue;
             }
-            $observation = EffectObservation::fromArray($event->payload['observation'] ?? null);
+
+            $previousCallSeq = $lastCallSeq;
+            $lastCallSeq = $event->seq;
+            if (($event->payload['awaitingConfirmation'] ?? null) === true) {
+                continue;
+            }
+
+            $seq = $event->payload['effectObservationSeq'] ?? null;
+            if (!\is_int($seq)) {
+                continue;
+            }
+
+            $witness = $observations[$seq] ?? null;
+            $valid = self::isWitnessValid($witness, $event, $previousCallSeq, $usedObservations, $seq);
+            $usedObservations[$seq] = true;
+
+            if (
+                !$valid
+                || $witness === null
+                || $event->seq <= $beforeSeq
+                || $witness->seq <= $beforeSeq
+                || !self::callSucceeded($event->payload)
+            ) {
+                continue;
+            }
+
+            $observation = EffectObservation::fromArray($witness->payload['observation'] ?? null);
             if (!$observation->known || $observation->producer === FileEffectObserver::FINDING_ONLY) {
                 continue;
             }
@@ -128,41 +181,46 @@ final readonly class DelegatedEffectObserver
             }
         }
 
-        if ($artifacts === [] && $evidence === []) {
-            return null;
-        }
-
         $artifactList = array_keys($artifacts);
         $evidenceList = array_keys($evidence);
         sort($artifactList);
         sort($evidenceList);
 
-        return new EffectObservation(self::PRODUCER, true, $artifactList, $evidenceList);
+        return [$artifactList, $evidenceList];
     }
 
     /**
-     * Map each child `effectObservationSeq` after `$beforeSeq` to whether its linked tool call succeeded.
+     * Mirror {@see \Milpa\Agent\ProgressReceipt} witness validation strictly: fail closed on missing,
+     * out-of-window, cross-stream, reused, or mismatched observations.
      *
-     * @param list<Event> $stream
-     *
-     * @return array<int, bool>
+     * @param array<int, true> $usedObservations
      */
-    private static function linkedCallOutcomes(array $stream, int $beforeSeq): array
-    {
-        $outcomes = [];
-        foreach ($stream as $event) {
-            if ($event->seq <= $beforeSeq || $event->type !== SessionEvent::ToolCalled->value) {
-                continue;
-            }
-            $obsSeq = $event->payload['effectObservationSeq'] ?? null;
-            if (!\is_int($obsSeq)) {
-                continue;
-            }
-            $outcomes[$obsSeq] = ($event->payload['awaitingConfirmation'] ?? null) !== true
-                && self::callSucceeded($event->payload);
+    private static function isWitnessValid(
+        ?Event $witness,
+        Event $call,
+        int $previousCallSeq,
+        array $usedObservations,
+        int $seq,
+    ): bool {
+        if (
+            $witness === null
+            || $witness->seq >= $call->seq
+            || $witness->seq <= $previousCallSeq
+            || $witness->streamId !== $call->streamId
+            || isset($usedObservations[$seq])
+        ) {
+            return false;
         }
 
-        return $outcomes;
+        $tool = $call->payload['tool'] ?? null;
+        $arguments = $call->payload['arguments'] ?? null;
+        if (!\is_string($tool) || $tool === '' || !\is_array($arguments)) {
+            return false;
+        }
+
+        /** @var array<string, mixed> $arguments */
+        return ($witness->payload['tool'] ?? null) === $tool
+            && ($witness->payload['argumentsDigest'] ?? null) === EffectObservation::argumentsDigest($arguments);
     }
 
     /** @param array<string, mixed> $payload */
