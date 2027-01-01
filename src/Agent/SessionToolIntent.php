@@ -54,101 +54,128 @@ final readonly class SessionToolIntent
             return null;
         }
 
+        $plural = $campo . 's';
         $valor = $arguments[$campo] ?? null;
-        if (!\is_string($valor) || trim($valor) === '') {
+        $hasSingle = \is_string($valor) && trim($valor) !== '';
+        $pluralItems = self::nonEmptyListItems($arguments[$plural] ?? null);
+
+        if (!$hasSingle && $pluralItems === []) {
             return null;
         }
 
+        $standing = $this->petition . "\n" . (string) $this->session->goal;
+        $claims = $this->confirmedClaimArguments($operacion);
+
+        if ($hasSingle && $pluralItems === []) {
+            return $this->isTargetConfirmed($operacion, $arguments, $campo, $plural, $valor, trim($valor), $deliveryTarget, $standing, $claims)
+                ? null
+                : $valor;
+        }
+
+        $unconfirmed = [];
+        if ($hasSingle && !$this->isTargetConfirmed($operacion, $arguments, $campo, $plural, $valor, trim($valor), $deliveryTarget, $standing, $claims)) {
+            $unconfirmed[] = trim($valor);
+        }
+        foreach ($pluralItems as $item) {
+            if (!$this->isTargetConfirmed($operacion, $arguments, $campo, $plural, $item, $item, $deliveryTarget, $standing, $claims)) {
+                $unconfirmed[] = $item;
+            }
+        }
+
+        $unconfirmed = array_values(array_unique($unconfirmed));
+
+        return $unconfirmed === [] ? null : implode(', ', $unconfirmed);
+    }
+
+    /**
+     * Checks whether a single target value is already named or confirmed by delivery target,
+     * operation contract, standing ask, session ownership, opened works, or a confirmed claim.
+     *
+     * @param array<string, mixed>       $arguments
+     * @param list<array<string, mixed>> $claims
+     */
+    private function isTargetConfirmed(
+        Operation $operacion,
+        array $arguments,
+        string $campo,
+        string $plural,
+        string $rawValue,
+        string $trimmedValue,
+        ?string $deliveryTarget,
+        string $standing,
+        array $claims,
+    ): bool {
         // The structured target is exact, unlike the legacy free-text petition comparison.
         // Returning here resolves only intent; the caller still applies policy and scopes.
-        if ($valor === $deliveryTarget) {
-            return null;
+        if ($deliveryTarget !== null && $rawValue === $deliveryTarget) {
+            return true;
         }
+
+        $nonGrave = IntentAdmissibility::tier($operacion->effectCeiling()) !== IntentAdmissibility::NEVER;
 
         // D-05 (greenhouse decisions/0187): the intent contract asks about the TARGET unless BOTH
         // (a) the call is non-grave AND (b) the operation CREATES its named target.
-        //
-        // Two questions were being conflated, and only one is a human's: «you did not name this» vs.
-        // «you did not authorise the necessary component». WHICH class realises the plan —
-        // `implement TareaService` materialising the component the objective implies — is the MODEL's
-        // interpretive domain (product→human, interpretation→model, mechanics→house), so a
-        // materialising op opts out. But WHICH existing plugin to disable, or note to delete, is
-        // target SELECTION, not interpretation — Q-P19-K, the measured defect that CREATED this
-        // contract («apaga el plugin viejo» → runs disabled different plugins) — so a SELECTING op
-        // still names its target even when reversible. The `createsNamedTarget` flag draws that line;
-        // it fails closed (default false → keep asking), so only an op that declares it materialises
-        // is relaxed.
-        //
         // Gravity gates it too: the admissibility table (decisions/0184) marks privileged authority,
         // egress and destructive/unknown reversibility NEVER, and those keep asking regardless of the
         // flag. Judged by the DECLARED ceiling — a descent only lowers, so this never asks LESS for a
         // grave op.
-        if (
-            IntentAdmissibility::tier($operacion->effectCeiling()) !== IntentAdmissibility::NEVER
-            && $this->createsItsNamedTarget($operacion)
-        ) {
-            return null;
+        if ($nonGrave && $this->createsItsNamedTarget($operacion)) {
+            return true;
         }
 
-        // A RESUME IS NOT A NEW PETITION (greenhouse decisions/0009). The prompt of a resumed
-        // run is literally «sigue», which names nothing by construction — and the series' three
-        // non-converters all died on «the petition does not name X» while the human's standing
-        // errand named X in lowercase. The target is compared against the STANDING ask: this
-        // run's prompt AND the session's goal. Still mechanical, still no model in the circuit;
-        // a target named in neither keeps pausing — ADR-0044 lives.
-        $standing = $this->petition . "\n" . (string) $this->session->goal;
-        if (TargetNameMatcher::matches($standing, trim($valor))) {
-            return null;
+        // A RESUME IS NOT A NEW PETITION (greenhouse decisions/0009). The target is compared
+        // against the STANDING ask: this run's prompt AND the session's goal. Still mechanical,
+        // still no model in the circuit; a target named in neither keeps pausing — ADR-0044 lives.
+        if (TargetNameMatcher::matches($standing, $trimmedValue)) {
+            return true;
         }
 
         // WHAT THE SESSION ITSELF BROUGHT INTO THE HOUSE IS NOT A TARGET SOMEONE SELECTED (greenhouse decisions/0596).
-        //
-        // D-05 drew the line by the verb: `implement` creates and is not asked, `edit` selects what exists and is.
-        // The record of the lab's houses drew it elsewhere — of 34 times a house asked a person to confirm an
-        // `edit`, 28 were about a class that same session had brought into the house a moment before, and not one
-        // about a class the record shows in the house from before the session. Each ended a leg (evidence/1137:
-        // two runs of three; evidence/1128: both long runs). Correcting what one has just materialised is still
-        // the model's interpretive domain; touching what was already there is selection, and keeps being asked.
-        //
-        // So for an operation that DECLARES it amends its named target, the target is named when THIS session's
-        // record says where it came from. Read from facts the house wrote, with no model in the circuit, and
-        // fail-closed like everything above: an operation that does not declare it, a grave one whatever it
-        // declares, or a record that does not say, falls through to the question.
-        if (
-            IntentAdmissibility::tier($operacion->effectCeiling()) !== IntentAdmissibility::NEVER
-            && $this->amendsItsNamedTarget($operacion)
-            && $this->workspace->ownsNamedSource($operacion, $arguments, trim($valor))
-        ) {
-            return null;
+        // Fail-closed: an operation that does not declare it, a grave one whatever it declares, or a
+        // record that does not say, falls through to the question.
+        if ($nonGrave && $this->amendsItsNamedTarget($operacion) && $this->workspace->ownsNamedSource($operacion, $arguments, $trimmedValue)) {
+            return true;
         }
 
-        // WHAT A PERSON OPENED KNOWINGLY, BY ITS NAME AND FOR THIS SESSION, IS NAMED FOR THIS SESSION.
-        //
-        // Decided by Rod, 2026-10-08 (greenhouse decisions/0602).
-        //
-        // Extending a capability that exists is bracketed by two acts of a person: the grant that reopens its works
-        // —informed, the plugin's name repeated (decisions/0510)— and the admission that closes them (decisions/0590,
-        // rule 10). Measured (evidence/1158): after that grant this contract asked whether to edit the class of the
-        // very call just granted, and whether to `make` on the plugin whose name the person had just typed; one
-        // extension took a grant, four answers and an admission, and the same changes sent with `implement` took one
-        // answer. So for an authoring operation the target is named when THIS session's record says a person opened
-        // the works of the plugin the call writes in, and they still stand. Fail-closed like everything above.
-        if (
-            IntentAdmissibility::tier($operacion->effectCeiling()) !== IntentAdmissibility::NEVER
-            && $this->workspace->hasOpenedWorks($operacion, $arguments)
-        ) {
-            return null;
+        // WHAT A PERSON OPENED KNOWINGLY, BY ITS NAME AND FOR THIS SESSION, IS NAMED FOR THIS SESSION
+        // (greenhouse decisions/0602). Fail-closed like everything above.
+        if ($nonGrave && $this->workspace->hasOpenedWorks($operacion, $arguments)) {
+            return true;
         }
 
-        // A confirmed claim names the target on replay. Privileged operations still need permission.
-        // For the built-in installer, ask for both decisions together and check both on resume.
-        foreach ($this->confirmedClaimArguments($operacion) as $claim) {
-            if (($claim[$campo] ?? null) === trim($valor)) {
-                return null;
+        // A confirmed claim names the target on replay (singular or plural). Privileged operations
+        // still need permission. Adding an unconfirmed item to a previously confirmed batch stays unconfirmed.
+        foreach ($claims as $claim) {
+            if (\is_string($claim[$campo] ?? null) && trim($claim[$campo]) === $trimmedValue) {
+                return true;
+            }
+            if (\in_array($trimmedValue, self::nonEmptyListItems($claim[$plural] ?? null), true)) {
+                return true;
             }
         }
 
-        return $valor;
+        return false;
+    }
+
+    /**
+     * Extracts trimmed non-empty string items from a list argument, or `[]` when absent/malformed.
+     *
+     * @return list<string>
+     */
+    private static function nonEmptyListItems(mixed $raw): array
+    {
+        if (!\is_array($raw) || !array_is_list($raw) || $raw === []) {
+            return [];
+        }
+
+        $items = [];
+        foreach ($raw as $entry) {
+            if (\is_string($entry) && trim($entry) !== '') {
+                $items[] = trim($entry);
+            }
+        }
+
+        return $items;
     }
 
     /**

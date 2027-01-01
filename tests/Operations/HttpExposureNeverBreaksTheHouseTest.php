@@ -141,6 +141,8 @@ final class HttpExposureNeverBreaksTheHouseTest extends TestCase
         yield 'mount elsewhere' => ['http:openapi', ['path' => '/docs.json'], ['would_mount' => '/docs.json']];
         yield 'unexpose' => ['http:unexpose', ['operation' => 'ledger:status'], ['would_expose' => []]];
         yield 'expose' => ['http:expose', ['operation' => 'ledger:late'], ['would_expose' => ['ledger:status', 'ledger:late']]];
+        yield 'batch expose' => ['http:expose', ['operations' => ['ledger:late']], ['operations' => ['ledger:late'], 'would_expose' => ['ledger:status', 'ledger:late']]];
+        yield 'batch unexpose' => ['http:unexpose', ['operations' => ['ledger:status']], ['operations' => ['ledger:status'], 'would_expose' => []]];
     }
 
     /**
