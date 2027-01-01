@@ -1,6 +1,18 @@
 # Changelog
 
 
+## [0.259.0](https://github.com/getmilpa/app-runtime/compare/v0.258.0...v0.259.0) (2027-01-01)
+
+
+### Features
+
+* **http:** bind the PSR-17 factories by default and say what a 405 allows ([#1063](https://github.com/getmilpa/app-runtime/issues/1063)) ([460baeb](https://github.com/getmilpa/app-runtime/commit/460baeb909bec4cb62b04695ce33cc4e0cc585a9))
+
+
+### Bug Fixes
+
+* **standing:** list a grant by the clock of the judge that honours it ([#1062](https://github.com/getmilpa/app-runtime/issues/1062)) ([6e7d702](https://github.com/getmilpa/app-runtime/commit/6e7d70265ecbde5089d485cf3965f3eb0308c712))
+
 ## [0.258.0](https://github.com/getmilpa/app-runtime/compare/v0.257.11...v0.258.0) (2026-12-31)
 
 
