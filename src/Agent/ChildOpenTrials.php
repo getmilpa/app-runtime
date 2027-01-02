@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Agent\SessionEvent;
 use Milpa\Agent\SessionStore;
+use Milpa\Command\Consent\OperationId;
 use Milpa\EventStore\Event;
 
 /**
@@ -108,18 +109,35 @@ final class ChildOpenTrials
         if (!\is_array($decoded)) {
             return;
         }
+        $tool = $payload['tool'] ?? null;
         if (($payload['ok'] ?? null) !== false
+            && self::isComposableTool($tool)
             && ($decoded['ran_in_trial'] ?? null) === true
             && ($decoded['applied'] ?? false) !== true) {
             self::mark($touched, $decoded['workspace'] ?? null);
         }
-        $tool = $payload['tool'] ?? null;
-        if (\in_array($tool, ['sandbox_promote', 'sandbox_discard'], true)
+        if (\is_string($tool) && $tool !== ''
+            && ((new OperationId($tool))->is('sandbox:promote') || (new OperationId($tool))->is('sandbox:discard'))
             && ($payload['ok'] ?? null) === true
             && ($decoded['ok'] ?? null) === true) {
             $args = \is_array($payload['arguments'] ?? null) ? $payload['arguments'] : [];
             self::mark($closed, $args['workspace'] ?? ($decoded['workspace'] ?? null));
         }
+    }
+
+    private static function isComposableTool(mixed $tool): bool
+    {
+        if (!\is_string($tool) || $tool === '') {
+            return false;
+        }
+        $id = new OperationId($tool);
+        foreach (TrialRouter::COMPOSABLE as $allowed) {
+            if ($id->is($allowed)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @param array<string, true> $set */

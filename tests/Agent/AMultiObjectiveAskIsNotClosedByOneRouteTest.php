@@ -25,7 +25,13 @@ use Milpa\AppRuntime\Agent\DeliveryScope;
 use Milpa\AppRuntime\Agent\ObservedExecutor;
 use Milpa\AppRuntime\Agent\SessionBookkeeping;
 use Milpa\AppRuntime\Agent\SessionProgressProbe;
+use Milpa\AppRuntime\Agent\SessionToolReceipts;
 use Milpa\AppRuntime\Agent\StandingAsk;
+use Milpa\AppRuntime\Tests\Fixtures\TinyHouse;
+use Milpa\Command\Operation;
+use Milpa\DevTools\Operations\TestHandler;
+use Milpa\DevTools\Support\ProcessRunner;
+use Milpa\DevTools\Support\RootResolver;
 
 /**
  * A multi-objective ask without todos is not closed by a single observed route, and a broken capability beside a
@@ -494,6 +500,11 @@ final class AMultiObjectiveAskIsNotClosedByOneRouteTest extends ClosureHistoryTe
             'double slash' => ['tests//Plugins/Academies/AcademiesTest.php', 'Academies'],
             'dot segment' => ['tests/./Plugins/Academies/AcademiesTest.php', 'Academies'],
             'absolute house path' => ['/abs/house/tests/Plugins/Academies/AcademiesTest.php', 'Academies'],
+            'absolute root with spaces' => ['/tmp/Club Deportivo/tests/Plugins/Academies/AcademiesTest.php', 'Academies'],
+            'subdir with spaces' => ['tests/Plugins/Academies/League One/Example0Test.php', 'Academies'],
+            'nested tests dir inside plugin (relative)' => ['tests/Plugins/Academies/Domain/tests/Unit/Example2Test.php', 'Academies'],
+            'nested tests dir inside plugin (absolute)' => ['/tmp/mini/tests/Plugins/Academies/Domain/tests/Unit/Example2Test.php', 'Academies'],
+            'parent-relative house alias' => ['../mini/tests/Plugins/Academies/AcademiesTest.php', 'Academies'],
             'parent traversal to sibling plugin' => ['tests/Plugins/Academies/../Athletes/AthletesTest.php', 'Athletes'],
             'phpunit prefix with dot and double slash' => ['vendor/bin/phpunit tests//./Plugins/Academies/AcademiesTest.php', 'Academies'],
             'windows separators' => ['tests\\Plugins\\Academies\\AcademiesTest.php', 'Academies'],
@@ -525,6 +536,7 @@ final class AMultiObjectiveAskIsNotClosedByOneRouteTest extends ClosureHistoryTe
         $broadCases = [
             'escape to tests root' => 'tests/Plugins/Academies/../..',
             'escape to Plugins root' => 'tests/Plugins/Academies/..',
+            'parent-relative escape to tests root' => '../mini/tests/Plugins/Academies/../..',
             'absolute escape to tests root' => '/abs/house/tests/Plugins/Academies/../..',
             'outer tests/Plugins directory running full app tests' => '/var/tmp/tests/Plugins/demo/app/tests',
         ];
@@ -547,6 +559,130 @@ final class AMultiObjectiveAskIsNotClosedByOneRouteTest extends ClosureHistoryTe
         $this->store->completeTodo('s', 't1', Evidence::testPassed('e2', 'tests/Plugins/Academies/../Athletes/AthletesTest.php'));
         self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
         self::assertTrue($this->betweenSteps()['verified'] ?? false);
+    }
+
+    public function testLiveTestHandlerParityAcrossSpacesNestedTestsParentAliasesAndBroadSuites(): void
+    {
+        $base = sys_get_temp_dir() . '/milpa-closure-paths-' . bin2hex(random_bytes(5));
+        $houseSpaces = $base . '/Club Deportivo';
+        $houseNestedOuter = $base . '/tests/Plugins/demo/app';
+        $multiGoal = "Build:\n1. Academies module.\n2. Athletes module.\n3. Training module.";
+        $runner = new class () extends ProcessRunner {
+            public function run(array $command, string $cwd, int $timeoutSeconds): array
+            {
+                return ['exit' => 0, 'output' => "OK (1 test, 1 assertion)\n"];
+            }
+        };
+        try {
+            // Prepare House A ("Club Deportivo", spaces in root + subdir + nested tests/ inside plugin).
+            foreach ([
+                $houseSpaces . '/vendor/bin',
+                $houseSpaces . '/tests/Plugins/Academies/League One',
+                $houseSpaces . '/tests/Plugins/Academies/Domain/tests/Unit',
+                $houseSpaces . '/tests/Plugins/Athletes',
+            ] as $dir) {
+                mkdir($dir, 0o777, true);
+            }
+            file_put_contents($houseSpaces . '/vendor/bin/phpunit', "#!/usr/bin/env php\n");
+            foreach ([
+                'tests/Plugins/Academies/AcademiesTest.php',
+                'tests/Plugins/Academies/League One/Example0Test.php',
+                'tests/Plugins/Academies/Domain/tests/Unit/Example2Test.php',
+                'tests/Plugins/Athletes/AthletesTest.php',
+            ] as $rel) {
+                file_put_contents($houseSpaces . '/' . $rel, "<?php\n");
+            }
+
+            // Prepare House B (outer parent path itself contains `tests/Plugins/demo`).
+            foreach ([
+                $houseNestedOuter . '/vendor/bin',
+                $houseNestedOuter . '/tests/Plugins/Academies',
+                $houseNestedOuter . '/tests/Feature',
+            ] as $dir) {
+                mkdir($dir, 0o777, true);
+            }
+            file_put_contents($houseNestedOuter . '/vendor/bin/phpunit', "#!/usr/bin/env php\n");
+            file_put_contents($houseNestedOuter . '/tests/Plugins/Academies/AcademiesTest.php', "<?php\n");
+            file_put_contents($houseNestedOuter . '/tests/Feature/AppTest.php', "<?php\n");
+
+            $realSpaces = realpath($houseSpaces);
+            $realOuter = realpath($houseNestedOuter);
+            self::assertIsString($realSpaces);
+            self::assertIsString($realOuter);
+
+            // Narrow cases: every relative, absolute, space-bearing, nested-tests, and parent-alias spelling MUST HOLD.
+            $narrowRuns = [
+                'relative plugin test' => [$realSpaces, 'tests/Plugins/Academies/AcademiesTest.php', 'Academies'],
+                'absolute root with spaces' => [$realSpaces, $realSpaces . '/tests/Plugins/Academies/AcademiesTest.php', 'Academies'],
+                'relative subdir with spaces' => [$realSpaces, 'tests/Plugins/Academies/League One/Example0Test.php', 'Academies'],
+                'absolute subdir with spaces' => [$realSpaces, $realSpaces . '/tests/Plugins/Academies/League One/Example0Test.php', 'Academies'],
+                'relative nested tests inside plugin' => [$realSpaces, 'tests/Plugins/Academies/Domain/tests/Unit/Example2Test.php', 'Academies'],
+                'absolute nested tests inside plugin' => [$realSpaces, $realSpaces . '/tests/Plugins/Academies/Domain/tests/Unit/Example2Test.php', 'Academies'],
+                'parent-relative alias into house' => [$realSpaces, '../Club Deportivo/tests/Plugins/Academies/AcademiesTest.php', 'Academies'],
+                'narrow plugin inside outer tests/Plugins house' => [$realOuter, $realOuter . '/tests/Plugins/Academies/AcademiesTest.php', 'Academies'],
+            ];
+            foreach ($narrowRuns as $label => [$houseRoot, $pathArg, $expectedPlugin]) {
+                [$verdict, $between, $step] = $this->runLiveTestAndClaim($houseRoot, $pathArg, $multiGoal, $runner);
+                self::assertFalse($verdict['verified'], "{$label} ({$pathArg}) must hold closure");
+                self::assertStringContainsString("only 1 todo (t1) covering plugin «{$expectedPlugin}» ({$pathArg})", $verdict['reasons'][0], $label);
+                self::assertFalse($between['verified'] ?? true, "{$label} must hold betweenSteps");
+                self::assertArrayNotHasKey('epilogue', $step ?? [], "{$label} must not open epilogue");
+            }
+
+            // Broad cases: full tests/, parent traversal up to tests/, and full app tests/Feature/ MUST CLOSE.
+            $broadRuns = [
+                'relative tests dir' => [$realSpaces, 'tests'],
+                'escape above plugin to tests dir' => [$realSpaces, 'tests/Plugins/Academies/../..'],
+                'outer tests/Plugins dir running full app tests' => [$realOuter, $realOuter . '/tests'],
+                'outer tests/Plugins dir running non-plugin Feature test' => [$realOuter, $realOuter . '/tests/Feature/AppTest.php'],
+            ];
+            foreach ($broadRuns as $label => [$houseRoot, $pathArg]) {
+                [$verdict, $between, $step] = $this->runLiveTestAndClaim($houseRoot, $pathArg, $multiGoal, $runner);
+                self::assertTrue($verdict['verified'], "{$label} ({$pathArg}) must close cleanly: " . implode('; ', $verdict['reasons']));
+                self::assertTrue($between['verified'] ?? false, "{$label} must verify betweenSteps");
+                self::assertSame(SessionProgressProbe::EPILOGUE_CALLS, $step['epilogue'] ?? null, "{$label} must open epilogue");
+            }
+        } finally {
+            TinyHouse::remove($base);
+        }
+    }
+
+    /**
+     * Executes real `TestHandler`, records the receipt via `SessionToolReceipts`, claims `test-passed`
+     * via `SessionBookkeeping`, and returns `[verdict, betweenSteps, progressStep]`.
+     *
+     * @return array{0: array<string, mixed>, 1: array<string, mixed>|null, 2: array<string, mixed>|null}
+     */
+    private function runLiveTestAndClaim(string $houseRoot, string $pathArg, string $goal, ProcessRunner $runner): array
+    {
+        $this->setUp();
+        $this->store->start('s', $goal, AutonomyMode::Auto);
+        $this->store->recordTurn('s', 'user', $goal);
+        $session = $this->store->load('s');
+        self::assertNotNull($session);
+
+        $handler = new TestHandler(new RootResolver($houseRoot), $runner);
+        $out = $handler->handle(['path' => $pathArg]);
+        self::assertTrue($out['ok'], (string) ($out['error'] ?? 'test handler failed'));
+
+        $receipts = new SessionToolReceipts($this->store, $session, $houseRoot);
+        $testOp = new Operation('test', 'Run tests', static fn (): array => $out, mutating: false);
+        $receipts->recorded(
+            'test',
+            ['path' => $pathArg],
+            json_encode($out, \JSON_THROW_ON_ERROR),
+            true,
+            static fn (): Operation => $testOp,
+            static fn (): ?string => null,
+        );
+
+        $this->notebookCall('todo', ['text' => 'Verify tests']);
+        $claimed = $this->notebookCall('work:claim-verified', ['todo' => 't1', 'kind' => 'test-passed', 'reference' => $pathArg]);
+        self::assertTrue($claimed['ok'] ?? false, 'work:claim-verified rejected: ' . json_encode($claimed));
+
+        $probe = new SessionProgressProbe($this->events, 's');
+
+        return [$this->verdict(), $this->betweenSteps(), $this->step($probe, 0)];
     }
 
     /**

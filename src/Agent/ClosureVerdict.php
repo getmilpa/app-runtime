@@ -261,7 +261,7 @@ final class ClosureVerdict
                 ? $notListing
                 : array_values(array_unique([$house['reason'], ...$notListing])))
             : $notListing;
-        $planGap = self::multiObjectivePlanGap($session, $ask, $observation, $hasTodos, $open, $plannedIds);
+        $planGap = self::multiObjectivePlanGap($session, $ask, $observation, $hasTodos, $open, $plannedIds, $stream);
         if ($planGap !== null) {
             $seen[] = $planGap;
         }
@@ -281,6 +281,7 @@ final class ClosureVerdict
      *
      * @param array{subject: string, seq: int, ...}|null $observation
      * @param list<string>                               $plannedIds
+     * @param list<Event>|null                           $stream
      */
     private static function multiObjectivePlanGap(
         Session $session,
@@ -289,6 +290,7 @@ final class ClosureVerdict
         bool $hasTodos,
         int $open,
         array $plannedIds,
+        ?array $stream,
     ): ?string {
         if ($ask === null || !$ask->hasMultipleObjectives()) {
             return null;
@@ -301,7 +303,7 @@ final class ClosureVerdict
                     . 'with no todos covering the remaining objectives — track open deliverables with todos or declare a delivery scope';
         }
         $evidence = $open === 0 && \count($plannedIds) === 1 ? $ask->evidenceFor($session, $plannedIds[0]) : [];
-        $covered = $evidence === [] ? null : self::narrowCoverage($evidence, $observation);
+        $covered = $evidence === [] ? null : self::narrowCoverage($evidence, $observation, $stream);
 
         return $covered === null ? null
             : "the standing ask lists {$objectives} objectives, and only 1 todo ({$plannedIds[0]}) covering {$covered} "
@@ -314,8 +316,9 @@ final class ClosureVerdict
      *
      * @param non-empty-list<\Milpa\Agent\Evidence>      $evidence
      * @param array{subject: string, seq: int, ...}|null $observation
+     * @param list<Event>|null                           $stream
      */
-    private static function narrowCoverage(array $evidence, ?array $observation): ?string
+    private static function narrowCoverage(array $evidence, ?array $observation, ?array $stream): ?string
     {
         if ($observation !== null && !isset($observation['capability'])) {
             $subjectKey = strtolower(trim($observation['subject'], '/'));
@@ -330,7 +333,7 @@ final class ClosureVerdict
             $current = match ($entry->kind) {
                 EvidenceKind::ScreenServed => $ref === '' ? null
                     : ['screen:' . strtolower(trim($ref, '/')), (str_starts_with($ref, '/') ? 'route' : 'screen') . " «{$ref}»"],
-                EvidenceKind::TestPassed => self::narrowPluginTest($ref),
+                EvidenceKind::TestPassed => self::narrowPluginTest($ref, $stream !== null ? LastTestRun::resolvedPath($stream, $ref) : null),
                 default => null,
             };
             if ($current === null || ($key !== null && $key !== $current[0])) {
@@ -343,20 +346,55 @@ final class ClosureVerdict
     }
 
     /**
-     * Canonicalizes lexical path segments before testing whether a `test-passed` reference
-     * targets only a single `tests/Plugins/<Plugin>` subtree (relative or absolute).
+     * Classifies whether a `test-passed` reference targets only a single `tests/Plugins/<Plugin>`
+     * subtree, preferring the executor-resolved house-relative path from the stream when recorded
+     * and falling back to lexical path canonicalization.
      *
      * @return array{0: string, 1: string}|null
      */
-    private static function narrowPluginTest(string $ref): ?array
+    private static function narrowPluginTest(string $ref, ?string $resolvedPath = null): ?array
     {
-        $target = preg_replace('~^(?:php\s+)?(?:\.?/?vendor/bin/)?phpunit\s+~', '', $ref) ?? $ref;
-        if ($target === '' || preg_match('/\s/', $target) === 1) {
+        if ($resolvedPath !== null) {
+            $plugin = $resolvedPath === '' ? null : self::pluginFromPath($resolvedPath, relativeOnly: true);
+
+            return $plugin === null ? null : ['plugin:' . strtolower($plugin), "plugin «{$plugin}» ({$ref})"];
+        }
+        $target = self::extractTestTarget($ref);
+        if ($target === null) {
             return null;
         }
-        $normalized = str_replace('\\', '/', $target);
-        $absolute = str_starts_with($normalized, '/') || preg_match('~^[A-Za-z]:/~', $normalized) === 1;
-        if (preg_match('~^[A-Za-z]:/~', $normalized) === 1) {
+        $plugin = self::pluginFromPath($target, relativeOnly: false);
+
+        return $plugin === null ? null : ['plugin:' . strtolower($plugin), "plugin «{$plugin}» ({$ref})"];
+    }
+
+    /** Strips an optional PHPUnit CLI prefix while preserving spaces inside plain filesystem paths. */
+    private static function extractTestTarget(string $ref): ?string
+    {
+        if (preg_match('~^(?:php\s+)?(?:\.?/?vendor/bin/)?phpunit(?:\s+(.*))?$~', $ref, $cli) === 1) {
+            $target = trim($cli[1] ?? '');
+            if ($target === '') {
+                return null;
+            }
+            if (\strlen($target) >= 2 && (($target[0] === '"' && str_ends_with($target, '"')) || ($target[0] === "'" && str_ends_with($target, "'")))) {
+                $target = substr($target, 1, -1);
+            } elseif (preg_match('/\s/', $target) === 1 || str_starts_with($target, '-')) {
+                return null;
+            }
+        } else {
+            $target = $ref;
+        }
+
+        return $target === '' || preg_match('/[\r\n\0]/', $target) === 1 ? null : $target;
+    }
+
+    /** Canonicalizes lexical path segments and returns the single plugin name under `tests/Plugins/<Plugin>`, or null. */
+    private static function pluginFromPath(string $path, bool $relativeOnly): ?string
+    {
+        $normalized = str_replace('\\', '/', $path);
+        $drive = preg_match('~^[A-Za-z]:/~', $normalized) === 1;
+        $absolute = $drive || str_starts_with($normalized, '/');
+        if ($drive) {
             $normalized = substr($normalized, 2);
         }
         $segments = [];
@@ -374,16 +412,22 @@ final class ClosureVerdict
             }
             $segments[] = $segment;
         }
-        $testsIndex = $absolute ? array_search('tests', array_reverse($segments, true), true) : (($segments[0] ?? null) === 'tests' ? 0 : false);
-        if (!\is_int($testsIndex)) {
+        if ($relativeOnly || (!$absolute && ($segments[0] ?? null) !== '..')) {
+            return ($segments[0] ?? null) === 'tests' && ($segments[1] ?? null) === 'Plugins'
+                && isset($segments[2]) && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $segments[2]) === 1
+                ? $segments[2] : null;
+        }
+        if ($segments === [] || end($segments) === 'tests' || \array_slice($segments, -2) === ['tests', 'Plugins']) {
             return null;
         }
-        $tail = \array_slice($segments, $testsIndex);
-        if (($tail[1] ?? null) !== 'Plugins' || !isset($tail[2]) || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $tail[2]) !== 1) {
-            return null;
+        for ($i = \count($segments) - 3; $i >= 0; --$i) {
+            if ($segments[$i] === 'tests' && $segments[$i + 1] === 'Plugins'
+                && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $segments[$i + 2]) === 1) {
+                return $segments[$i + 2];
+            }
         }
 
-        return ['plugin:' . strtolower($tail[2]), "plugin «{$tail[2]}» ({$ref})"];
+        return null;
     }
 
     /**

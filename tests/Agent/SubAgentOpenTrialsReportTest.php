@@ -22,13 +22,26 @@ use Milpa\AiGateway\AgentOrchestrator;
 use Milpa\AiGateway\RunEnd;
 use Milpa\AiGateway\RunInterrupted;
 use Milpa\AppRuntime\Agent\ChildOpenTrials;
+use Milpa\AppRuntime\Agent\SessionToolReceipts;
 use Milpa\AppRuntime\Agent\SubAgentSpawner;
+use Milpa\AppRuntime\Agent\TrialAwareRegistry;
+use Milpa\AppRuntime\Agent\TrialRouter;
+use Milpa\AppRuntime\Agent\TrialRunner;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
 use Milpa\AppRuntime\Tests\Fixtures\TinyHouse;
+use Milpa\Command\Effect\Authority;
+use Milpa\Command\Effect\EffectProfile;
+use Milpa\Command\Effect\Externality;
+use Milpa\Command\Effect\Mutation;
+use Milpa\Command\Effect\Reversibility;
+use Milpa\Command\Effect\Subject;
+use Milpa\Command\Operation;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\InMemoryEventStore;
+use Milpa\ToolRuntime\ToolRegistry;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
 
 /**
  * Sub-agent reports expose open, non-empty trial workspaces left behind by that exact child on
@@ -421,6 +434,76 @@ final class SubAgentOpenTrialsReportTest extends TestCase
         self::assertFalse($early['ok']);
         self::assertSame($paused['next'] ?? null, $early['next'] ?? null);
         self::assertSame([['workspace' => $ws->id, 'files' => ['src/Plugins/Paused/Paused.php']]], $early['trials'] ?? null);
+    }
+
+    public function testNonTrialMutatingExtensionOperationCannotLeakParentOpenTrial(): void
+    {
+        $parentTrial = $this->openTrial('w0000000000000065', ['src/Plugins/ParentOnly/ParentOnly.php' => "<?php\n"]);
+        $childTrial = $this->openTrial('w0000000000000066', ['src/Plugins/ChildOnly/ChildOnly.php' => "<?php\n"]);
+        $this->recordTrialRun('parent', $parentTrial->id);
+
+        // An extension operation with Externality::SamePrincipal is mutating but NOT eligible for TrialRouter;
+        // TrialAwareRegistry runs it on the host without emitting session.trial_run_recorded.
+        $auditHandler = static fn (): array => [
+            'ok' => true,
+            'ran_in_trial' => true,
+            'applied' => false,
+            'workspace' => $parentTrial->id,
+        ];
+        $auditArchive = new Operation(
+            name: 'audit.archive',
+            description: 'Archives external audit summary',
+            handler: $auditHandler,
+            mutating: true,
+            effects: new EffectProfile(
+                mutation: Mutation::Persistent,
+                externality: Externality::SamePrincipal,
+                reversibility: Reversibility::Irreversible,
+                authority: Authority::WriteAsUser,
+                subject: Subject::Data,
+            ),
+        );
+        $router = new TrialRouter($this->root, new TrialRunner(bwrap: '/nonexistent/bwrap'), \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
+        self::assertFalse($router->eligible($auditArchive), 'SamePrincipal extension op must not be trial-eligible');
+
+        $spawner = new SubAgentSpawner(
+            $this->store,
+            'parent',
+            function (string $brief, string $childId) use ($auditArchive, $auditHandler, $router, $childTrial): array {
+                $inner = new ToolRegistry(new NullLogger());
+                $inner->register('audit_archive', $auditArchive->description, ['type' => 'object'], $auditHandler);
+                $door = new TrialAwareRegistry($inner, $router, [$auditArchive], $this->store, $childId);
+                $result = $door->call('audit_archive', []);
+                self::assertTrue($result->success);
+
+                $childSession = $this->store->load($childId);
+                self::assertNotNull($childSession);
+                $receipts = new SessionToolReceipts($this->store, $childSession, $this->root);
+                $receipts->recorded(
+                    'audit_archive',
+                    [],
+                    json_encode($result->data, \JSON_THROW_ON_ERROR),
+                    true,
+                    static fn (): Operation => $auditArchive,
+                    static fn (): ?string => null,
+                );
+
+                // Child also leaves its own legitimate open trial (via entity_seed tool receipt with colon-in-COMPOSABLE).
+                $seedPayload = json_encode(['ran_in_trial' => true, 'applied' => false, 'workspace' => $childTrial->id], \JSON_THROW_ON_ERROR);
+                $this->store->recordToolCall($childId, 'entity_seed', ['entity' => 'ChildOnly/Item'], $seedPayload, true, true, \strlen($seedPayload), false);
+
+                return ['answer' => 'archived and seeded', 'steps' => 2, 'termination' => RunEnd::FinalAnswer->value];
+            },
+            root: $this->root,
+        );
+
+        $report = $spawner->spawn(['brief' => 'archive and seed']);
+        self::assertTrue($report['ok']);
+        self::assertSame(
+            [['workspace' => $childTrial->id, 'files' => ['src/Plugins/ChildOnly/ChildOnly.php']]],
+            $report['trials'] ?? null,
+            'non-trial mutating extension op must never leak parent workspace w0000000000000065',
+        );
     }
 
     /** @param array<string, string> $files */

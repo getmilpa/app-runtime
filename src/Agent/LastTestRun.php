@@ -62,6 +62,85 @@ final class LastTestRun
         return $last;
     }
 
+    /**
+     * Returns the house-relative test path executed by the last green `test` call declaring `$reference`,
+     * `''` when that run executed the full suite with no path selector, or `null` when no `TestHandler`
+     * command receipt is recorded in `$stream`.
+     *
+     * @param iterable<Event> $stream the session's own stream, in order
+     */
+    public static function resolvedPath(iterable $stream, string $reference): ?string
+    {
+        $resolved = null;
+        foreach ($stream as $event) {
+            if ($event->type !== 'session.tool_called'
+                || ($event->payload['tool'] ?? null) !== 'test'
+                || ($event->payload['ok'] ?? null) !== true) {
+                continue;
+            }
+            $arguments = \is_array($event->payload['arguments'] ?? null) ? $event->payload['arguments'] : [];
+            if (!\in_array($reference, array_intersect_key($arguments, array_flip(self::DECLARING)), true)) {
+                continue;
+            }
+            $decoded = \is_string($event->payload['result'] ?? null) ? json_decode($event->payload['result'], true) : $event->payload['result'] ?? null;
+            if (!\is_array($decoded)) {
+                continue;
+            }
+            $command = \is_string($decoded['command'] ?? null)
+                ? $decoded['command']
+                : (\is_string($decoded['output']['command'] ?? null) ? $decoded['output']['command'] : null);
+            if ($command !== null) {
+                $resolved = self::relativePathFromCommand($command, $arguments);
+            }
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * Extracts the house-relative path from a `PhpUnitRun` command line, preserving spaces in roots and subdirectories.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    private static function relativePathFromCommand(string $command, array $arguments): ?string
+    {
+        $marker = '/vendor/bin/phpunit --colors=never --do-not-cache-result --fail-on-empty-test-suite --cache-directory ';
+        $pos = strpos($command, $marker);
+        if ($pos === false) {
+            return null;
+        }
+        $before = substr($command, 0, $pos);
+        $after = substr($command, $pos + \strlen($marker));
+        if (preg_match('~milpa-phpunit-cache-[0-9a-f]{12}(.*)$~', $after, $match) !== 1) {
+            return null;
+        }
+        $rest = $match[1];
+        $filter = \is_string($arguments['filter'] ?? null) ? trim($arguments['filter']) : '';
+        if ($filter !== '' && str_starts_with($rest, ' --filter ' . $filter)) {
+            $rest = substr($rest, \strlen(' --filter ' . $filter));
+        }
+        if ($rest === '') {
+            return '';
+        }
+        if (!str_starts_with($rest, ' ')) {
+            return null;
+        }
+        $absolute = substr($rest, 1);
+        $offset = 0;
+        while (($space = strpos($before, ' ', $offset)) !== false) {
+            $root = substr($before, $space + 1);
+            if ($absolute === $root) {
+                return '';
+            }
+            if (str_starts_with($absolute, $root . '/')) {
+                return substr($absolute, \strlen($root) + 1);
+            }
+            $offset = $space + 1;
+        }
+
+        return null;
+    }
+
     /** Whether a failed test call's result says the suite RAN and found failures or errors. */
     private static function ranRed(mixed $result): bool
     {
