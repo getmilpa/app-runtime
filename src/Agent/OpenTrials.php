@@ -33,6 +33,9 @@ final class OpenTrials
     /** Strict upper bound on the rendered single-line open-trials summary. */
     public const MAX_SUMMARY_BYTES = 1024;
 
+    /** Prefix for bijective hex-encoded non-UTF-8 paths (disjoint from relative diff paths). */
+    private const RAW_HEX_PREFIX = '/raw-hex/';
+
     /** Maximum UTF-8 byte length kept for any individual file path in the rendered summary. */
     private const MAX_PATH_BYTES = 80;
 
@@ -154,6 +157,9 @@ final class OpenTrials
             return null;
         }
         if (\strlen($clean) > self::MAX_PATH_BYTES) {
+            if (str_starts_with($clean, self::RAW_HEX_PREFIX)) {
+                return substr($clean, 0, self::MAX_PATH_BYTES - 12) . '~' . substr(hash('sha256', $clean), 0, 8);
+            }
             $clean = rtrim(mb_strcut($clean, 0, self::MAX_PATH_BYTES - 3, 'UTF-8')) . '...';
         }
 
@@ -161,36 +167,12 @@ final class OpenTrials
     }
 
     /**
-     * Preserve valid UTF-8 paths intact and deterministically escape each invalid byte as `\xHH`
-     * so structured JSON results and summaries never fail encoding or drop non-UTF-8 filenames.
+     * Preserve valid UTF-8 relative paths intact and bijectively encode non-UTF-8 paths under `/raw-hex/<hex>`
+     * so structured JSON results and summaries are reversible, collision-free, and always JSON-encodable.
      */
     private static function normalizePath(string $raw): string
     {
-        if (mb_check_encoding($raw, 'UTF-8')) {
-            return $raw;
-        }
-        $out = '';
-        $len = \strlen($raw);
-        for ($i = 0; $i < $len;) {
-            $byte = \ord($raw[$i]);
-            $width = match (true) {
-                $byte < 0x80 => 1,
-                $byte >= 0xC2 && $byte <= 0xDF => 2,
-                $byte >= 0xE0 && $byte <= 0xEF => 3,
-                $byte >= 0xF0 && $byte <= 0xF4 => 4,
-                default => 0,
-            };
-            $chunk = $width > 0 && $i + $width <= $len ? substr($raw, $i, $width) : '';
-            if ($chunk !== '' && mb_check_encoding($chunk, 'UTF-8')) {
-                $out .= $chunk;
-                $i += $width;
-            } else {
-                $out .= \sprintf('\\x%02X', $byte);
-                ++$i;
-            }
-        }
-
-        return $out;
+        return mb_check_encoding($raw, 'UTF-8') ? $raw : self::RAW_HEX_PREFIX . bin2hex($raw);
     }
 
     /**

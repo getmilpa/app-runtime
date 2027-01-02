@@ -377,11 +377,25 @@ final class OpenTrialsSurfacingTest extends TestCase
         $house->sessions->start('main', 'Build Blog plugin', AutonomyMode::Auto);
         $house->sessions->start('main.sub-utf8', 'Build Blog child', AutonomyMode::Auto, parentId: 'main');
 
-        $ws = $this->openTrial($house->root, 'w6666666666666666', [
-            'src/Plugins/Blog/Énero.php' => "<?php\n",
-            "src/Plugins/Blog/En\xFFero.php" => "<?php\n",
-            "src/Plugins/Blog/En\xFEero.php" => "<?php\n",
-        ]);
+        $validUtf8 = 'src/Plugins/Blog/Énero.php';
+        $rawFf = "src/Plugins/Blog/En\xFFero.php";
+        $literalFf = 'src/Plugins/Blog/En\xFFero.php';
+        $rawFfLiteralFe = "src/Plugins/Blog/En\xFF\\xFEero.php";
+        $literalFfRawFe = "src/Plugins/Blog/En\\xFF\xFEero.php";
+        $allFive = [$validUtf8, $rawFf, $literalFf, $rawFfLiteralFe, $literalFfRawFe];
+
+        $expectedFiles = [
+            '/raw-hex/' . bin2hex($rawFf),
+            '/raw-hex/' . bin2hex($rawFfLiteralFe),
+            '/raw-hex/' . bin2hex($literalFfRawFe),
+            $literalFf,
+            $validUtf8,
+        ];
+        sort($expectedFiles, \SORT_STRING);
+        self::assertCount(5, array_unique($expectedFiles));
+
+        // 1. All 5 paths coexisting inside one trial workspace remain strictly distinct and reversible.
+        $ws = $this->openTrial($house->root, 'w6666666666666666', array_fill_keys($allFive, "<?php\n"));
         $this->recordTrialRun($house->sessions, 'main', $ws->id);
         $this->recordTrialRun($house->sessions, 'main.sub-utf8', $ws->id);
         $house->sessions->end('main.sub-utf8', 'budget exhausted');
@@ -398,15 +412,24 @@ final class OpenTrialsSurfacingTest extends TestCase
         $decoded = json_decode($rendered[0], true, 512, \JSON_THROW_ON_ERROR);
         self::assertIsArray($decoded);
         self::assertTrue($decoded['ok'] ?? false, $rendered[0]);
-        self::assertSame([[
-            'workspace' => $ws->id,
-            'files' => [
-                'src/Plugins/Blog/En\xFEero.php',
-                'src/Plugins/Blog/En\xFFero.php',
-                'src/Plugins/Blog/Énero.php',
-            ],
-        ]], $decoded['result']['open_trials'] ?? null);
+        self::assertSame([['workspace' => $ws->id, 'files' => $expectedFiles]], $decoded['result']['open_trials'] ?? null);
 
+        // Valid UTF-8 paths stay intact; non-UTF-8 paths round-trip losslessly via hex2bin().
+        $encodedFiles = $decoded['result']['open_trials'][0]['files'];
+        self::assertContains($validUtf8, $encodedFiles);
+        self::assertContains($literalFf, $encodedFiles);
+        $decodedRawBytes = [];
+        foreach ($encodedFiles as $encodedPath) {
+            if (str_starts_with($encodedPath, '/raw-hex/')) {
+                $decodedRawBytes[] = hex2bin(substr($encodedPath, 9));
+            }
+        }
+        sort($decodedRawBytes, \SORT_STRING);
+        $expectedRawBytes = [$rawFf, $rawFfLiteralFe, $literalFfRawFe];
+        sort($expectedRawBytes, \SORT_STRING);
+        self::assertSame($expectedRawBytes, $decodedRawBytes);
+
+        // SubAgentSpawner::resume() attaches the exact same collision-free UTF-8 paths and encodes cleanly.
         $spawner = new SubAgentSpawner(
             $house->sessions,
             'main',
@@ -417,14 +440,61 @@ final class OpenTrialsSurfacingTest extends TestCase
         self::assertFalse($resumed['ok']);
         $resumedDecoded = json_decode(json_encode($resumed, \JSON_THROW_ON_ERROR), true, 512, \JSON_THROW_ON_ERROR);
         self::assertIsArray($resumedDecoded);
-        self::assertSame([[
-            'workspace' => $ws->id,
-            'files' => [
-                'src/Plugins/Blog/En\xFEero.php',
-                'src/Plugins/Blog/En\xFFero.php',
-                'src/Plugins/Blog/Énero.php',
-            ],
-        ]], $resumedDecoded['trials'] ?? null);
+        self::assertSame([['workspace' => $ws->id, 'files' => $expectedFiles]], $resumedDecoded['trials'] ?? null);
+
+        // describe() and HouseGoesOn continuation notices accept the 5-file workspace with 5 distinct names.
+        /** @var list<array{workspace: string, files: list<string>}> $openTrials */
+        $openTrials = $snapshot['open_trials'];
+        $summary = OpenTrials::describe($openTrials);
+        self::assertStringContainsString('w6666666666666666 (5 files: ', $summary);
+        foreach ($expectedFiles as $name) {
+            self::assertStringContainsString($name, $summary);
+        }
+        $notice = HouseGoesOn::notice('steps_exhausted', $openTrials);
+        self::assertTrue(HouseGoesOn::isNotice($notice, 'steps_exhausted'));
+        $house->events->append(new Event(SessionStore::PREFIX . 'main', HouseGoesOn::EVENT, [
+            'by' => 'house',
+            'after' => 'steps_exhausted',
+            'notice_sha256' => hash('sha256', $notice),
+        ], $house->events->nextSeq()));
+        $house->sessions->recordTurn('main', 'user', $notice);
+        $stream = $house->sessions->stream('main');
+        self::assertTrue(HouseGoesOn::isRecordedContinuation($stream, \count($stream) - 1));
+
+        // 2. All 5 paths in separate workspaces also produce 5 pairwise-distinct structured files & summaries.
+        $separateFiles = [];
+        $separateDescriptions = [];
+        foreach ($allFive as $idx => $path) {
+            $sid = 'sep-' . $idx;
+            $wid = 'w666666666666660' . $idx;
+            $house->sessions->start($sid, 'Separate path check', AutonomyMode::Auto);
+            $this->openTrial($house->root, $wid, [$path => "<?php\n"]);
+            $this->recordTrialRun($house->sessions, $sid, $wid);
+            /** @var array<string, mixed> $sepSnap */
+            $sepSnap = $handler(['session' => $sid]);
+            /** @var list<array{workspace: string, files: list<string>}> $sepOpen */
+            $sepOpen = $sepSnap['open_trials'] ?? [];
+            self::assertCount(1, $sepOpen);
+            $separateFiles[] = $sepOpen[0]['files'][0];
+            $desc = OpenTrials::describe($sepOpen);
+            $separateDescriptions[] = substr($desc, \strlen($wid));
+            self::assertTrue(HouseGoesOn::isNotice(HouseGoesOn::notice('steps_exhausted', $sepOpen), 'steps_exhausted'));
+        }
+        self::assertCount(5, array_unique($separateFiles));
+        self::assertCount(5, array_unique($separateDescriptions));
+
+        // 3. Long non-UTF-8 paths sharing the same prefix remain distinct after hash-suffixed truncation in describe().
+        $longA = "src/Plugins/Blog/LongPrefixDirectory/En\xFF\\xFEero.php";
+        $longB = "src/Plugins/Blog/LongPrefixDirectory/En\\xFF\xFEero.php";
+        $longDescA = OpenTrials::describe([['workspace' => 'w66666666666666aa', 'files' => [$longA]]]);
+        $longDescB = OpenTrials::describe([['workspace' => 'w66666666666666aa', 'files' => [$longB]]]);
+        self::assertNotSame($longDescA, $longDescB);
+        self::assertStringContainsString('~', $longDescA);
+        self::assertStringContainsString('~', $longDescB);
+        self::assertLessThanOrEqual(OpenTrials::MAX_SUMMARY_BYTES, \strlen($longDescA));
+        self::assertTrue(HouseGoesOn::isNotice(HouseGoesOn::notice('steps_exhausted', [
+            ['workspace' => 'w66666666666666aa', 'files' => [$longA, $longB]],
+        ]), 'steps_exhausted'));
     }
 
     public function testNumericRootFilenamesControlOnlyNamesAndUnicodeLineSeparatorsArePreservedSingleLine(): void
