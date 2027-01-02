@@ -59,6 +59,10 @@ use Milpa\EventStore\EventStoreInterface;
  * that runs and does the wrong thing ran. Only who compares states sees that, and the receipt says so beside the
  * verdict — `behavior: "unjudged"`. And a house that cannot confine a process runs nothing: it says `unjudged` and why,
  * and closes as it did. It never runs a session's code unconfined to find out.
+ *
+ * @phpstan-type ThrownEntry array{operation: string, class: string, kind: 'engine'|'app'|'fatal'|'timeout', line: string, pass: int}
+ * @phpstan-type RefusalEntry array{operation: string, line: string}
+ * @phpstan-type ExerciseState array{answers: array<string, list<string>>, thrown: array<string, ThrownEntry>, refusals: array<string, RefusalEntry>, stopped: array<string, true|null>, missing: ?string, calls: int, observedId: int|string|null, observedSlug: ?string, parentId: int|string|null, parentSlug: ?string}
  */
 final class CapabilityExercise
 {
@@ -80,15 +84,18 @@ final class CapabilityExercise
     /**
      * Run a capability once, in a trial that is discarded.
      *
-     * @param list<string> $operations the operations it declares, by the name each one declares
-     * @param string       $runnerPath the script a call runs with, from the copy it is placed in (`exercise-run.php`)
-     * @param list<string> $mutating   optional subset of `$operations` that mutate state: when a multi-verb mutating
-     *                                 capability (`count >= 2`) has 100 % of its mutating operations refuse on both
-     *                                 passes on a clean store, it reports `exercised: 'refused_all'` (greenhouse evidence/1287)
+     * @param list<string>                                 $operations      the operations it declares, by the name each one declares
+     * @param string                                       $runnerPath      the script a call runs with, from the copy it is placed in (`exercise-run.php`)
+     * @param list<string>                                 $mutating        optional subset of `$operations` that mutate state: when a multi-verb mutating
+     *                                                                      capability (`count >= 2`) has 100 % of its mutating operations refuse on both
+     *                                                                      passes on a clean store, it reports `exercised: 'refused_all'` (greenhouse evidence/1287)
+     * @param list<string>|(\Closure(): list<string>)|null $siblingMutating optional mutating operations (or lazy resolver) from OTHER promoted capabilities
+     *                                                                      in the house: creator verbs are tried one per fresh disposable copy ONLY when
+     *                                                                      `$mutating` refuses 100 % on an empty store
      *
-     * @return array{exercised: 'ran'|'threw'|'unjudged'|'refused_all', why?: string, operations: int, calls: int, answered?: int, refused?: int, threw?: int, answers?: array<string, list<string>>, thrown?: list<array{operation: string, class: string, kind: 'engine'|'app'|'fatal'|'timeout', line: string, pass: int}>, refusals?: list<array{operation: string, line: string}>, seconds?: float, bounds?: array<string, string>}
+     * @return array{exercised: 'ran'|'threw'|'unjudged'|'refused_all', why?: string, operations: int, calls: int, answered?: int, refused?: int, threw?: int, answers?: array<string, list<string>>, thrown?: list<ThrownEntry>, refusals?: list<RefusalEntry>, primed_by?: list<string>, primed_incomplete?: true, seconds?: float, bounds?: array<string, string>}
      */
-    public static function of(string $root, string $capability, array $operations, TrialRunner $runner, string $runnerPath, int $ceiling = self::CEILING, array $mutating = []): array
+    public static function of(string $root, string $capability, array $operations, TrialRunner $runner, string $runnerPath, int $ceiling = self::CEILING, array $mutating = [], array|\Closure|null $siblingMutating = null): array
     {
         $operations = array_values(array_unique($operations));
         sort($operations);
@@ -107,78 +114,375 @@ final class CapabilityExercise
             return $unjudged('the house could not make the copy to run it in: ' . self::kept($e->getMessage(), $root));
         }
         $runner = $runner->within($ceiling);
-        $answers = [];
-        $thrown = [];
-        $refusals = [];
-        $stopped = [];
-        $missing = null;
-        $calls = 0;
-        $observedId = null;
+        $state = self::emptyState();
+        $mutatingInSet = array_values(array_intersect($operations, $mutating));
         try {
+            $capturedFromMutating = false;
             for ($pass = 1; $pass <= self::PASSES; ++$pass) {
-                foreach ($operations as $name) {
-                    if (isset($stopped[$name])) {
-                        continue;
-                    }
-                    ++$calls;
-                    $hint = $pass > 1 && $observedId !== null ? ['observed_id' => $observedId] : [];
-                    $run = $runner->run($copy, $name, $hint);
-                    [$answer, $what] = self::read($run, $ceiling);
-                    if ($answer === 'answered' && $observedId === null) {
-                        $observedId = self::extractId($run->output);
-                    }
-                    if ($answer === 'refused' && ! isset($refusals[$name])) {
-                        $err = \is_array($run->output) && \is_string($run->output['error'] ?? null) ? $run->output['error'] : '';
-                        $refusals[$name] = ['operation' => $name, 'line' => $err !== '' ? self::kept($err, $root, $copy->copy) : 'refused'];
-                    }
-                    if ($what !== null) {
-                        $what['line'] = self::kept($what['line'], $root, $copy->copy);
-                    }
-                    $answers[$name][] = $answer;
-                    if ($answer === 'not found') {
-                        $missing ??= $name;
-                        $stopped[$name] = true;
-                    } elseif ($what !== null) {
-                        $thrown[$name] ??= ['operation' => $name] + $what + ['pass' => $pass];
-                        // An operation the ceiling had to stop is not waited for a second time.
-                        $stopped[$name] = $what['class'] === 'timeout' ? true : null;
-                    }
+                [$passId, $passSlug, $passFromMutating] = self::runPass($copy, $root, $operations, $runner, $ceiling, $pass, $state, mutatingInSet: $mutatingInSet);
+                if (($passId !== null || $passSlug !== null) && (($passFromMutating && !$capturedFromMutating) || ($state['observedId'] === null && $state['observedSlug'] === null))) {
+                    $state['observedId'] = $passId;
+                    $state['observedSlug'] = $passSlug;
+                    $capturedFromMutating = $passFromMutating;
                 }
             }
         } catch (\Throwable $e) {
-            return $unjudged('the house could not run it: ' . self::kept($e->getMessage(), $root, $copy->copy), $calls);
+            return $unjudged('the house could not run it: ' . self::kept($e->getMessage(), $root, $copy->copy), $state['calls']);
         } finally {
             $copy->discard();
             // Nothing of it stays: the directory the copies live in goes with the last of them.
             @rmdir(rtrim($root, '/') . '/var/exercises');
         }
 
-        $worst = array_map(static fn (array $said): string => \in_array('threw', $said, true) ? 'threw' : (\in_array('refused', $said, true) ? 'refused' : $said[0]), $answers);
+        if ($state['thrown'] === [] && $state['missing'] === null && $siblingMutating !== null && self::allMutatingRefused($mutatingInSet, $state['answers'])) {
+            return self::retryWithSiblingPriming($root, $operations, $mutating, $mutatingInSet, $siblingMutating, $runner, $runnerPath, $ceiling, $state, $started);
+        }
+
+        return self::tally($operations, $mutating, $state, $started, $runner);
+    }
+
+    /** @return ExerciseState */
+    private static function emptyState(
+        int|string|null $observedId = null,
+        ?string $observedSlug = null,
+        int|string|null $parentId = null,
+        ?string $parentSlug = null,
+    ): array {
+        return [
+            'answers' => [], 'thrown' => [], 'refusals' => [], 'stopped' => [],
+            'missing' => null, 'calls' => 0,
+            'observedId' => $observedId, 'observedSlug' => $observedSlug,
+            'parentId' => $parentId, 'parentSlug' => $parentSlug,
+        ];
+    }
+
+    /**
+     * Tries each eligible sibling creator in its own fresh disposable copy and, whenever a creator
+     * answers, verifies the FULL target capability (all reads and mutators across all passes) in
+     * that copy. Stops immediately on `'threw'` or `'ran'`; never downgrades missing to `'unjudged'`.
+     *
+     * @param list<string>                            $operations
+     * @param list<string>                            $mutating
+     * @param list<string>                            $mutatingInSet
+     * @param list<string>|(\Closure(): list<string>) $siblingMutating
+     * @param ExerciseState                           $baselineState
+     *
+     * @return array{exercised: 'ran'|'threw'|'unjudged'|'refused_all', why?: string, operations: int, calls: int, answered?: int, refused?: int, threw?: int, answers?: array<string, list<string>>, thrown?: list<ThrownEntry>, refusals?: list<RefusalEntry>, primed_by?: list<string>, primed_incomplete?: true, seconds?: float, bounds?: array<string, string>}
+     */
+    private static function retryWithSiblingPriming(
+        string $root,
+        array $operations,
+        array $mutating,
+        array $mutatingInSet,
+        array|\Closure $siblingMutating,
+        TrialRunner $runner,
+        string $runnerPath,
+        int $ceiling,
+        array $baselineState,
+        float $started,
+    ): array {
+        $primers = SiblingPriming::select($operations, self::resolveSiblings($siblingMutating));
+        $primedBy = [];
+        $primedIncomplete = false;
+        foreach ($primers as $primer) {
+            $attempt = self::tryPrimedCandidate($root, $primer, $operations, $mutatingInSet, $runner, $runnerPath, $ceiling);
+            if ($attempt === null) {
+                continue;
+            }
+            $primedBy[] = $primer;
+            if ($attempt['outcome'] === 'threw' || $attempt['outcome'] === 'ran') {
+                return self::tally($operations, $mutating, $attempt['state'], $started, $runner, $primedBy);
+            }
+            if ($attempt['outcome'] === 'incomplete') {
+                $primedIncomplete = true;
+            }
+        }
+
+        return self::tally($operations, $mutating, $baselineState, $started, $runner, $primedBy, $primedIncomplete);
+    }
+
+    /**
+     * Materializes an isolated disposable copy, runs one sibling creator primer, and—ONLY if the
+     * creator answered—executes a full 2-pass verification of every target operation, keeping
+     * parent references (`parent_id`/`parent_slug`) separate from pass-1 target-created keys.
+     *
+     * When passes 1–2 leave unanswered operations after a target entity key was produced (for
+     * example a verb whose input is `athlete_id` or `taskId` rather than `id`), runs one extra
+     * fallback pass over only those unanswered operations with parent references cleared so they
+     * receive the target's own created entity key. Known limits: a verb requiring both its own
+     * suffixed key and a parent suffixed key (e.g. both `task_id` and `project_id`) receives the
+     * same target id on that fallback pass, when a read sorts alphabetically before a partial
+     * single-key creator its missing half is not backfilled across passes, and three-level parent
+     * chains stay `refused_all`.
+     *
+     * @param list<string> $operations
+     * @param list<string> $mutatingInSet
+     *
+     * @return array{outcome: 'ran'|'threw'|'refused_all'|'incomplete', state: ExerciseState}|null null when the primer itself did not answer
+     */
+    private static function tryPrimedCandidate(
+        string $root,
+        string $primer,
+        array $operations,
+        array $mutatingInSet,
+        TrialRunner $runner,
+        string $runnerPath,
+        int $ceiling,
+    ): ?array {
+        try {
+            $copy = TrialWorkspace::forExercise($root, bin2hex(random_bytes(8)), $runnerPath);
+        } catch (\Throwable) {
+            return null;
+        }
+        try {
+            $primerRun = $runner->run($copy, $primer, SiblingPriming::hint(null, null, primer: true));
+            [$primerAnswer] = self::read($primerRun, $ceiling);
+            if ($primerAnswer !== 'answered') {
+                return null;
+            }
+            $primerId = ExerciseInput::extractId($primerRun->output);
+            $primerSlug = ExerciseInput::extractSlug($primerRun->output);
+            $primedState = self::emptyState($primerId, $primerSlug, $primerId, $primerSlug);
+            [$targetId, $targetSlug, $targetFromMutating] = self::runPass($copy, $root, $operations, $runner, $ceiling, 1, $primedState, passHintOnFirst: true, mutatingInSet: $mutatingInSet);
+            $primedState['observedId'] = $targetId ?? $primerId;
+            $primedState['observedSlug'] = $targetSlug ?? $primerSlug;
+            for ($pass = 2; $pass <= self::PASSES; ++$pass) {
+                [$passId, $passSlug, $passFromMutating] = self::runPass($copy, $root, $operations, $runner, $ceiling, $pass, $primedState, passHintOnFirst: true, mutatingInSet: $mutatingInSet);
+                if (($passId !== null || $passSlug !== null) && (($passFromMutating && !$targetFromMutating) || ($targetId === null && $targetSlug === null))) {
+                    $targetId = $passId;
+                    $targetSlug = $passSlug;
+                    $targetFromMutating = $passFromMutating;
+                    $primedState['observedId'] = $targetId ?? $primerId;
+                    $primedState['observedSlug'] = $targetSlug ?? $primerSlug;
+                }
+            }
+            if ($primedState['thrown'] === [] && $primedState['missing'] === null && ($targetId !== null || $targetSlug !== null)) {
+                $unanswered = array_values(array_filter(
+                    $operations,
+                    static fn (string $op): bool => !\in_array('answered', $primedState['answers'][$op] ?? [], true),
+                ));
+                if ($unanswered !== []) {
+                    $primedState['parentId'] = null;
+                    $primedState['parentSlug'] = null;
+                    self::runPass($copy, $root, $unanswered, $runner, $ceiling, self::PASSES + 1, $primedState, passHintOnFirst: true, mutatingInSet: $mutatingInSet);
+                }
+            }
+        } catch (\Throwable) {
+            return null;
+        } finally {
+            $copy->discard();
+            @rmdir(rtrim($root, '/') . '/var/exercises');
+        }
+
+        if ($primedState['thrown'] !== []) {
+            return ['outcome' => 'threw', 'state' => $primedState];
+        }
+        if ($primedState['missing'] !== null) {
+            return ['outcome' => 'incomplete', 'state' => $primedState];
+        }
+        if (self::allMutatingRefused($mutatingInSet, $primedState['answers'])) {
+            return ['outcome' => 'refused_all', 'state' => $primedState];
+        }
+
+        return ['outcome' => 'ran', 'state' => $primedState];
+    }
+
+    /**
+     * @param list<string>|(\Closure(): list<string>) $siblingMutating
+     *
+     * @return list<string>
+     */
+    private static function resolveSiblings(array|\Closure $siblingMutating): array
+    {
+        if (\is_array($siblingMutating)) {
+            return $siblingMutating;
+        }
+        try {
+            return $siblingMutating();
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Execute one pass of `$targets` inside `$copy`, recording outcomes, refusals, throws and observed identifiers.
+     * Returns `[producedId, producedSlug, fromMutating]`, preferring the first answering mutating target operation
+     * over read-only operations and completing any missing half via same-row pairing first, then non-parent unpaired
+     * fallback ({@see completeObservedPair()}).
+     *
+     * @param list<string>  $targets
+     * @param ExerciseState $state
+     * @param list<string>  $mutatingInSet
+     *
+     * @return array{0: int|string|null, 1: ?string, 2: bool}
+     */
+    private static function runPass(TrialWorkspace $copy, string $root, array $targets, TrialRunner $runner, int $ceiling, int $pass, array &$state, bool $passHintOnFirst = false, array $mutatingInSet = []): array
+    {
+        $mutatingSet = array_flip($mutatingInSet);
+        $producedId = null;
+        $producedSlug = null;
+        $producedFromMutating = false;
+        /** @var list<array{0: int|string|null, 1: ?string}> $observedPairs */
+        $observedPairs = [];
+        foreach ($targets as $name) {
+            if (isset($state['stopped'][$name])) {
+                continue;
+            }
+            ++$state['calls'];
+            $hint = ($pass > 1 || $passHintOnFirst)
+                ? SiblingPriming::hint($state['observedId'], $state['observedSlug'], false, $state['parentId'], $state['parentSlug'])
+                : [];
+            $run = $runner->run($copy, $name, $hint);
+            [$answer, $what] = self::read($run, $ceiling);
+            if ($answer === 'answered') {
+                $extractedId = ExerciseInput::extractId($run->output);
+                $extractedSlug = ExerciseInput::extractSlug($run->output);
+                if ($extractedId !== null || $extractedSlug !== null) {
+                    $observedPairs[] = [$extractedId, $extractedSlug];
+                    $isMutating = isset($mutatingSet[$name]);
+                    if (($isMutating && !$producedFromMutating) || ($producedId === null && $producedSlug === null)) {
+                        $producedId = $extractedId;
+                        $producedSlug = $extractedSlug;
+                        $producedFromMutating = $isMutating;
+                    }
+                    if (!$passHintOnFirst && $pass > 1 && $state['observedId'] === null && $state['observedSlug'] === null) {
+                        $state['observedId'] = $extractedId;
+                        $state['observedSlug'] = $extractedSlug;
+                    }
+                }
+            }
+            if ($answer === 'refused' && ! isset($state['refusals'][$name])) {
+                $err = \is_array($run->output) && \is_string($run->output['error'] ?? null) ? $run->output['error'] : '';
+                $state['refusals'][$name] = ['operation' => $name, 'line' => $err !== '' ? self::kept($err, $root, $copy->copy) : 'refused'];
+            }
+            if ($what !== null) {
+                $what['line'] = self::kept($what['line'], $root, $copy->copy);
+            }
+            $state['answers'][$name][] = $answer;
+            if ($answer === 'not found') {
+                $state['missing'] ??= $name;
+                $state['stopped'][$name] = true;
+            } elseif ($what !== null) {
+                $state['thrown'][$name] ??= ['operation' => $name] + $what + ['pass' => $pass];
+                // An operation the ceiling had to stop is not waited for a second time.
+                $state['stopped'][$name] = $what['class'] === 'timeout' ? true : null;
+            }
+        }
+
+        [$completedId, $completedSlug] = self::completeObservedPair($producedId, $producedSlug, $observedPairs, $state['parentId'], $state['parentSlug']);
+
+        return [$completedId, $completedSlug, $producedFromMutating];
+    }
+
+    /**
+     * Completes a partial `(id, slug)` pair from the same pass:
+     * 1. First prefers a matching full `(id, slug)` pair distinct from the primer's `(parentId, parentSlug)`.
+     * 2. Otherwise falls back to the first observed non-parent complementary key (unpaired or pre-seeded row).
+     * 3. Only if no non-parent match exists, accepts a matching full parent pair.
+     *
+     * @param list<array{0: int|string|null, 1: ?string}> $pairs
+     *
+     * @return array{0: int|string|null, 1: ?string}
+     */
+    private static function completeObservedPair(int|string|null $id, ?string $slug, array $pairs, int|string|null $parentId, ?string $parentSlug): array
+    {
+        $isParentPair = static fn (int|string $pid, string $pslug): bool => $parentId !== null
+            && $parentSlug !== null
+            && (string) $pid === (string) $parentId
+            && $pslug === $parentSlug;
+
+        if ($id !== null && $slug === null) {
+            $nonParentSlug = null;
+            $parentMatchSlug = null;
+            foreach ($pairs as [$pid, $pslug]) {
+                if ($pid !== null && $pslug !== null && (string) $pid === (string) $id) {
+                    if (!$isParentPair($pid, $pslug)) {
+                        return [$id, $pslug];
+                    }
+                    $parentMatchSlug ??= $pslug;
+                }
+                if ($pslug !== null && $pslug !== $parentSlug) {
+                    $nonParentSlug ??= $pslug;
+                }
+            }
+
+            return [$id, $nonParentSlug ?? $parentMatchSlug];
+        }
+        if ($slug !== null && $id === null) {
+            $nonParentId = null;
+            $parentMatchId = null;
+            foreach ($pairs as [$pid, $pslug]) {
+                if ($pid !== null && $pslug !== null && $pslug === $slug) {
+                    if (!$isParentPair($pid, $pslug)) {
+                        return [$pid, $slug];
+                    }
+                    $parentMatchId ??= $pid;
+                }
+                if ($pid !== null && ($parentId === null || (string) $pid !== (string) $parentId)) {
+                    $nonParentId ??= $pid;
+                }
+            }
+
+            return [$nonParentId ?? $parentMatchId, $slug];
+        }
+
+        return [$id, $slug];
+    }
+
+    /**
+     * Whether a multi-verb mutating capability had 100% of its mutating operations refuse on every pass.
+     *
+     * @param list<string>                $mutatingInSet
+     * @param array<string, list<string>> $answers
+     */
+    private static function allMutatingRefused(array $mutatingInSet, array $answers): bool
+    {
+        if (\count($mutatingInSet) < 2) {
+            return false;
+        }
+        foreach ($mutatingInSet as $op) {
+            $passes = $answers[$op] ?? [];
+            if ($passes === [] || \in_array('answered', $passes, true) || \in_array('threw', $passes, true) || \in_array('not found', $passes, true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Fold recorded pass outcomes into the final exercise receipt.
+     *
+     * @param list<string>  $operations
+     * @param list<string>  $mutating
+     * @param ExerciseState $state
+     * @param list<string>  $primedBy
+     *
+     * @return array{exercised: 'ran'|'threw'|'unjudged'|'refused_all', why?: string, operations: int, calls: int, answered?: int, refused?: int, threw?: int, answers?: array<string, list<string>>, thrown?: list<ThrownEntry>, refusals?: list<RefusalEntry>, primed_by?: list<string>, primed_incomplete?: true, seconds?: float, bounds?: array<string, string>}
+     */
+    private static function tally(array $operations, array $mutating, array $state, float $started, TrialRunner $runner, array $primedBy = [], bool $primedIncomplete = false): array
+    {
+        $worst = array_map(static fn (array $said): string => \in_array('threw', $said, true) ? 'threw' : (\in_array('refused', $said, true) ? 'refused' : $said[0]), $state['answers']);
         $counts = array_count_values($worst) + ['answered' => 0, 'refused' => 0, 'threw' => 0];
         $mutatingInSet = array_values(array_intersect($operations, $mutating));
         // Only flag dead-on-arrival when NO mutating operation answered on ANY pass (a healthy state
         // machine creates on pass 1 and refuses duplicate creation on pass 2, while transitions refuse
         // on pass 1 and answer on pass 2 — so every op has a refusal in one pass even when healthy).
-        $allMutatingRefused = \count($mutatingInSet) >= 2;
-        foreach ($mutatingInSet as $op) {
-            $passes = $answers[$op] ?? [];
-            if ($passes === [] || \in_array('answered', $passes, true) || \in_array('threw', $passes, true) || \in_array('not found', $passes, true)) {
-                $allMutatingRefused = false;
-                break;
-            }
-        }
+        $allMutatingRefused = self::allMutatingRefused($mutatingInSet, $state['answers']);
         $exercised = match (true) {
-            $thrown !== [] => 'threw',
-            $missing !== null => 'unjudged',
+            $state['thrown'] !== [] => 'threw',
+            $state['missing'] !== null => 'unjudged',
             $allMutatingRefused => 'refused_all',
             default => 'ran',
         };
 
         return ['exercised' => $exercised]
-            + ($exercised === 'unjudged' ? ['why' => "the trial runner found no operation «{$missing}»"] : [])
-            + ($exercised === 'refused_all' ? ['refusals' => array_values(array_intersect_key($refusals, array_flip($mutatingInSet)))] : [])
-            + ['operations' => \count($operations), 'calls' => $calls, 'answered' => $counts['answered'], 'refused' => $counts['refused'], 'threw' => $counts['threw'],
-                'answers' => $answers, 'thrown' => array_values($thrown), 'seconds' => round(microtime(true) - $started, 1), 'bounds' => $runner->bounds()];
+            + ($exercised === 'unjudged' ? ['why' => "the trial runner found no operation «{$state['missing']}»"] : [])
+            + ($exercised === 'refused_all' ? ['refusals' => array_values(array_intersect_key($state['refusals'], array_flip($mutatingInSet)))] : [])
+            + ($primedBy !== [] ? ['primed_by' => array_values(array_unique($primedBy))] : [])
+            + ($exercised === 'refused_all' && $primedIncomplete ? ['primed_incomplete' => true] : [])
+            + ['operations' => \count($operations), 'calls' => $state['calls'], 'answered' => $counts['answered'], 'refused' => $counts['refused'], 'threw' => $counts['threw'],
+                'answers' => $state['answers'], 'thrown' => array_values($state['thrown']), 'seconds' => round(microtime(true) - $started, 1), 'bounds' => $runner->bounds()];
     }
 
     /**
@@ -228,66 +532,45 @@ final class CapabilityExercise
      */
     public static function extractId(mixed $output): int|string|null
     {
-        if (! \is_array($output)) {
-            return null;
-        }
-        if (isset($output['id']) && (\is_int($output['id']) || (\is_string($output['id']) && $output['id'] !== ''))) {
-            return $output['id'];
-        }
-        foreach ($output as $value) {
-            if (! \is_array($value)) {
-                continue;
-            }
-            if (isset($value['id']) && (\is_int($value['id']) || (\is_string($value['id']) && $value['id'] !== ''))) {
-                return $value['id'];
-            }
-            $first = $value[0] ?? null;
-            if (\is_array($first) && isset($first['id']) && (\is_int($first['id']) || (\is_string($first['id']) && $first['id'] !== ''))) {
-                return $first['id'];
-            }
-        }
-        foreach ($output as $key => $value) {
-            if (\is_string($key) && (str_ends_with($key, '_id') || str_ends_with($key, 'Id'))
-                && (\is_int($value) || (\is_string($value) && $value !== ''))) {
-                return $value;
-            }
-        }
-
-        return null;
+        return ExerciseInput::extractId($output);
     }
 
     /**
-     * The input the house calls an operation with: one value of its declared type per REQUIRED input — the first of
-     * its `enum` when it has one — and nothing else. When pass 1 produced an entity identifier (`$observedId`), pass 2
-     * substitutes it into required identifier fields (`id`, `*_id`, `*Id`) matching the declared scalar type so mutating
-     * operations exercise a live stored row instead of stopping at "not found". Read where the call is made, from the
+     * Extract a non-empty string slug produced by an answering operation so sibling priming and pass 2 can forward
+     * real slugs (such as `org_slug`) alongside entity identifiers.
+     */
+    public static function extractSlug(mixed $output): ?string
+    {
+        return ExerciseInput::extractSlug($output);
+    }
+
+    /**
+     * The input the house calls an operation with: one value of its declared type per REQUIRED input — honoring
+     * `enum`, `format`, length and numeric bounds — and nothing else. When pass 1 or sibling priming produced an
+     * entity identifier (`$observedId`) or reference values (`$observedValues`, such as `['slug' => 'acme-1']`),
+     * subsequent passes substitute them into matching required fields. Read where the call is made, from the
      * declaration as it is there (`resources/exercise-run.php`): an object is the array a handler is handed for one.
+     *
+     * @param array<string, mixed> $observedValues
      *
      * @return array<string, mixed>
      */
-    public static function inputFor(Operation $operation, int|string|null $observedId = null): array
+    public static function inputFor(Operation $operation, int|string|null $observedId = null, array $observedValues = []): array
     {
-        $schema = $operation->inputSchema ?? [];
-        $properties = \is_array($schema['properties'] ?? null) ? $schema['properties'] : [];
-        $input = [];
-        foreach (\is_array($schema['required'] ?? null) ? $schema['required'] : [] as $name) {
-            if (! \is_string($name)) {
-                continue;
-            }
-            $declared = \is_array($properties[$name] ?? null) ? $properties[$name] : [];
-            $type = $declared['type'] ?? null;
-            $type = \is_array($type) ? (array_values(array_diff($type, ['null']))[0] ?? null) : $type;
-            $isIdField = $observedId !== null && ($name === 'id' || str_ends_with($name, '_id') || str_ends_with($name, 'Id'));
-            $input[$name] = match (true) {
-                \is_array($declared['enum'] ?? null) && $declared['enum'] !== [] => array_values($declared['enum'])[0],
-                $type === 'boolean' => true,
-                $type === 'integer', $type === 'number' => $isIdField && (\is_int($observedId) || ctype_digit((string) $observedId)) ? (int) $observedId : 7,
-                $type === 'array', $type === 'object' => [],
-                default => $isIdField ? (string) $observedId : '7',
-            };
-        }
+        return ExerciseInput::forOperation($operation, $observedId, $observedValues);
+    }
 
-        return $input;
+    /**
+     * Mutating operations declared by OTHER capabilities in genuine house promotion receipts of `$stream`,
+     * keeping the latest promotion per sibling capability.
+     *
+     * @param list<Event> $stream
+     *
+     * @return list<string>
+     */
+    public static function siblingMutatingIn(array $stream, string $capability): array
+    {
+        return SiblingPriming::fromStream($stream, $capability);
     }
 
     /**
@@ -360,13 +643,37 @@ final class CapabilityExercise
     }
 
     /**
-     * Why a capability whose mutating operations all refused on a clean store is not whole (greenhouse evidence/1287).
+     * Why a capability whose mutating operations all refused is not whole (greenhouse evidence/1287).
      *
      * @param array<string, mixed> $receipt the payload of a receipt that says `refused_all`
      */
     public static function whyAllMutatingRefused(array $receipt): string
     {
         $refusals = self::rows($receipt, 'refusals');
+        $primed = \is_array($receipt['primed_by'] ?? null)
+            ? array_values(array_filter($receipt['primed_by'], static fn (mixed $p): bool => \is_string($p) && $p !== ''))
+            : [];
+        if ($primed !== []) {
+            if (($receipt['primed_incomplete'] ?? null) === true) {
+                return sprintf(
+                    'the house ran «%s» on an empty store (seq %d) where all %d mutating operations refused (%s), and primed verification after sibling creator(s) (%s) did not complete cleanly (a declared operation was missing in the primed copy) — fix the capability declarations and mutating operations with implement',
+                    self::label($receipt['subject'] ?? null),
+                    \is_int($receipt['observation'] ?? null) ? $receipt['observation'] : 0,
+                    \count($refusals),
+                    self::describe($refusals, false),
+                    implode(', ', $primed),
+                );
+            }
+
+            return sprintf(
+                'the house ran «%s» on an empty store and after priming sibling creator(s) (%s) before closing on it (seq %d) and all %d mutating operations still refused (%s) — fix the mutating operations with implement',
+                self::label($receipt['subject'] ?? null),
+                implode(', ', $primed),
+                \is_int($receipt['observation'] ?? null) ? $receipt['observation'] : 0,
+                \count($refusals),
+                self::describe($refusals, false),
+            );
+        }
 
         return sprintf(
             'the house ran «%s» on an empty store before closing on it (seq %d) and all %d mutating operations refused on both passes (%s) — at least one mutating operation must create a record on an empty store instead of requiring pre-seeded rows: fix it with implement',

@@ -64,7 +64,6 @@ final class HouseContextReadTest extends TestCase
         'routes',
         'surfaces',
         'events',
-        'capabilities',
         'operations',
         'sessionTools',
         'skills',
@@ -74,6 +73,7 @@ final class HouseContextReadTest extends TestCase
         'tooling',
         'proposals',
         'conventions',
+        'capabilities',
     ];
 
     private string $root;
@@ -190,6 +190,12 @@ final class HouseContextReadTest extends TestCase
         // sessionTools — the notebook's names: this fixture stores sessions, so the three exist.
         self::assertSame(['plan', 'todo', 'work:claim-verified', 'HouseDebt', 'HouseDebtRead'], $answer['sessionTools']);
 
+        // http — fails closed when config/http.php is absent.
+        self::assertSame(
+            ['configPresent' => false, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            $answer['http'],
+        );
+
         // conventions — the layout the generators actually write to, verbatim.
         self::assertSame(
             [
@@ -200,6 +206,148 @@ final class HouseContextReadTest extends TestCase
             ],
             $answer['conventions'],
         );
+    }
+
+    public function testHttpSummaryReportsExposedCountAndOpenApiAndFailsClosedOnInvalidConfig(): void
+    {
+        $ops = $this->booted();
+
+        // Missing config/http.php -> 0 / false.
+        self::assertSame(
+            ['configPresent' => false, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            $ops->houseContext()['http'],
+        );
+
+        // Non-array config/http.php -> fails closed to 0 / false while still reporting configPresent: true.
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn 'not-an-array';\n");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            $ops->houseContext()['http'],
+        );
+
+        // Explicit arrays with openapi disabled.
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['middleware' => ['A', 'B'], 'expose' => ['demo:list', 'demo:create', 'demo:show'], 'openapi' => false];\n");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 2, 'exposedCount' => 3, 'exposedAll' => false, 'openapi' => false],
+            $ops->houseContext()['http'],
+        );
+
+        // Path-mounted openapi => '/openapi.json' (as written by http:openapi).
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => ['demo:list'], 'openapi' => '/openapi.json'];\n");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 1, 'exposedAll' => false, 'openapi' => true],
+            $ops->houseContext()['http'],
+        );
+
+        // Wildcard exposure requires literal '*' (never padded ' * ').
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => ['*'], 'openapi' => '/openapi.json'];\n");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => true, 'openapi' => true],
+            $ops->houseContext()['http'],
+        );
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => [' * '], 'openapi' => '/openapi.json'];\n");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            $ops->houseContext()['http'],
+        );
+
+        // Invalid openapi values (matching HttpExposureOperations::normalizeOpenApiPath()) ALL return false.
+        foreach ([true, '', '/', '//', '///', '/a?x=2', '/a/{name}', '/open api.json', '/a#frag'] as $badOpenApi) {
+            file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => [], 'openapi' => " . var_export($badOpenApi, true) . "];\n");
+            self::assertFalse(
+                $ops->houseContext()['http']['openapi'],
+                'Invalid openapi value ' . var_export($badOpenApi, true) . ' must report false',
+            );
+        }
+
+        // Any invalid entry in `expose` fails closed across exposedCount, exposedAll, and openapi.
+        foreach ([
+            [['oops'], null, '', '   ', 42],
+            ['*', null],
+            ['demo:list', ['oops']],
+        ] as $invalidExpose) {
+            file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => " . var_export($invalidExpose, true) . ", 'openapi' => '/api.json'];\n");
+            self::assertSame(
+                ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+                $ops->houseContext()['http'],
+            );
+        }
+
+        // Duplicate valid operation names deduplicate cleanly.
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => ['demo:list', 'demo:list', 'demo:create'], 'openapi' => false];\n");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 2, 'exposedAll' => false, 'openapi' => false],
+            $ops->houseContext()['http'],
+        );
+
+        // Noisy config/http.php echoing stdout is isolated and never leaks output.
+        file_put_contents($this->root . '/config/http.php', "<?php\necho 'SHOULD_NOT_LEAK';\nreturn ['expose' => ['demo:list'], 'openapi' => '/openapi.json'];\n");
+        $levelBefore = ob_get_level();
+        ob_start();
+        $noisy = $ops->houseContext()['http'];
+        $leaked = ob_get_clean();
+        self::assertSame($levelBefore, ob_get_level());
+        self::assertSame('', $leaked);
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 1, 'exposedAll' => false, 'openapi' => true],
+            $noisy,
+        );
+
+        // Broken config/http.php that opens a nested output buffer and throws restores exact caller ob_get_level().
+        file_put_contents($this->root . '/config/http.php', "<?php\nob_start();\necho 'NESTED_LEAK';\nthrow new \\RuntimeException('broken');\n");
+        ob_start();
+        echo 'caller-sentinel';
+        $callerLevel = ob_get_level();
+        $broken = $ops->houseContext()['http'];
+        self::assertSame($callerLevel, ob_get_level());
+        $callerOut = ob_get_clean();
+        self::assertSame('caller-sentinel', $callerOut);
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            $broken,
+        );
+    }
+
+    public function testHttpReportHandlesNonRemovableOutputBufferWithoutLooping(): void
+    {
+        $autoload = \dirname(__DIR__, 2) . '/vendor/autoload.php';
+        file_put_contents(
+            $this->root . '/config/http.php',
+            "<?php\nob_start(null, 0, \\PHP_OUTPUT_HANDLER_CLEANABLE | \\PHP_OUTPUT_HANDLER_FLUSHABLE);\nthrow new \\RuntimeException('locked');\n",
+        );
+
+        $code = 'require ' . var_export($autoload, true) . ';'
+            . '$m = new ReflectionMethod(Milpa\\AppRuntime\\Operations\\Agent\\HouseReport::class, "http");'
+            . '$res = $m->invoke(null, ' . var_export($this->root, true) . ');'
+            . 'fwrite(STDERR, json_encode($res, JSON_THROW_ON_ERROR));';
+
+        $proc = proc_open([\PHP_BINARY, '-r', $code], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        self::assertIsResource($proc);
+        $stdout = (string) stream_get_contents($pipes[1]);
+        $stderr = (string) stream_get_contents($pipes[2]);
+        $exit = proc_close($proc);
+
+        self::assertSame(0, $exit, "subprocess failed: stdout={$stdout} stderr={$stderr}");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            json_decode($stderr, true, 512, \JSON_THROW_ON_ERROR),
+        );
+    }
+
+    public function testBoundedWindowPlacesCompactSectionsAheadOfCapabilitiesInsideFirst8000Bytes(): void
+    {
+        $answer = $this->booted()->houseContext();
+        $json = json_encode($answer, \JSON_THROW_ON_ERROR);
+
+        $capPos = strpos($json, '"capabilities":');
+        self::assertIsInt($capPos);
+        foreach (['"surfaces":', '"skills":', '"components":', '"http":', '"conventions":'] as $section) {
+            $pos = strpos($json, $section);
+            self::assertIsInt($pos, "Missing {$section}");
+            self::assertLessThan($capPos, $pos, "{$section} must appear ahead of capabilities");
+            self::assertLessThan(8000, $pos, "{$section} must fit inside the first 8,000 bytes");
+        }
+        self::assertLessThan(8000, $capPos, 'capabilities opening (hint + available) should begin within the first 8,000 bytes');
     }
 
     /** H-GATE-1: an app with no kernel says so instead of assembling a plausible house. */

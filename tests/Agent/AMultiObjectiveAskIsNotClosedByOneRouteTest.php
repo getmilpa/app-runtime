@@ -266,20 +266,32 @@ final class AMultiObjectiveAskIsNotClosedByOneRouteTest extends ClosureHistoryTe
         $this->store->setTodo('s', new Todo('t2', 'Build Training sessions CRUD plugin', TodoStatus::InProgress));
         self::assertSame(['1 todo open'], $this->verdict()['reasons']);
 
-        // Completing the second todo closes cleanly and opens the epilogue.
+        // Completing a second narrow plugin todo on a 4-objective ask with route observation STILL holds closure (2 < 4).
         $this->store->completeTodo('s', 't2', Evidence::testPassed('e2', 'tests/Plugins/Training'));
+        $twoOfFour = $this->verdict();
+        self::assertFalse($twoOfFour['verified']);
+        self::assertStringContainsString('lists 4 objectives', $twoOfFour['reasons'][0]);
+        self::assertStringContainsString('only 2 todos (t1, t2) covering', $twoOfFour['reasons'][0]);
+        self::assertFalse($this->betweenSteps()['verified'] ?? true);
+        self::assertArrayNotHasKey('epilogue', $this->step($probe, 1) ?? []);
+
+        // Completing the remaining 2 todos (4/4) closes cleanly and opens the epilogue.
+        $this->store->setTodo('s', new Todo('t3', 'Build Academies CRUD plugin', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't3', Evidence::testPassed('e3', 'tests/Plugins/Academies'));
+        $this->store->setTodo('s', new Todo('t4', 'Build Athletes CRUD plugin', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't4', Evidence::testPassed('e4', 'tests/Plugins/Athletes'));
         $closed = $this->verdict();
         self::assertTrue($closed['verified'], implode('; ', $closed['reasons']));
-        self::assertSame(SessionProgressProbe::EPILOGUE_CALLS, $this->step($probe, 1)['epilogue'] ?? null);
+        self::assertSame(SessionProgressProbe::EPILOGUE_CALLS, $this->step($probe, 2)['epilogue'] ?? null);
     }
 
     public function testSingleTodoWithBroaderEvidenceOrSingleObjectiveGoalStillClosesCleanly(): void
     {
-        // Control 1: multi-objective ask with 1 todo backed by test evidence (not just screen-served /ping) closes.
+        // Control 1: multi-objective ask with 1 todo backed by broad test suite evidence (not just a narrow plugin or route) closes.
         $this->store->start('s', self::MULTI_GOAL, AutonomyMode::Auto);
         $this->promotePingAndRentals($this->wholeOperations());
         $this->store->setTodo('s', new Todo('t1', 'Verify full rentals suite', TodoStatus::Pending));
-        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Rentals'));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests'));
         self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
 
         // Control 2: single-objective goal with 1 todo backed by screen-served /ping closes and opens epilogue.
@@ -332,13 +344,13 @@ final class AMultiObjectiveAskIsNotClosedByOneRouteTest extends ClosureHistoryTe
         self::assertFalse($this->betweenSteps()['verified'] ?? true);
         self::assertArrayNotHasKey('epilogue', $this->step($probeA, 0) ?? []);
 
-        // Positive control on Variant A: reopening t1 and closing with a fresh post-cutoff test-passed receipt closes cleanly.
+        // Positive control on Variant A: reopening t1 and closing with a fresh post-cutoff broad test-passed receipt closes cleanly.
         $this->notebookCall('todo', ['id' => 't1', 'status' => 'in_progress']);
-        $this->store->recordToolCall('s', 'test', ['path' => 'tests/Plugins/Panel'], (string) json_encode([
+        $this->store->recordToolCall('s', 'test', ['path' => 'tests'], (string) json_encode([
             'ran_in_trial' => true, 'applied' => false, 'workspace' => 'wt', 'changed' => [],
             'output' => ['ok' => true, 'ran' => true, 'tests' => 2, 'assertions' => 4, 'failures' => 0, 'errors' => 0],
         ]), mutating: true);
-        $claimedTest = $this->notebookCall('work:claim-verified', ['todo' => 't1', 'kind' => 'test-passed', 'reference' => 'tests/Plugins/Panel']);
+        $claimedTest = $this->notebookCall('work:claim-verified', ['todo' => 't1', 'kind' => 'test-passed', 'reference' => 'tests']);
         self::assertTrue($claimedTest['ok'] ?? false);
         self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
         self::assertTrue($this->betweenSteps()['verified'] ?? false);
@@ -417,13 +429,157 @@ final class AMultiObjectiveAskIsNotClosedByOneRouteTest extends ClosureHistoryTe
         self::assertFalse($this->verdict()['verified']);
         self::assertFalse($this->betweenSteps()['verified'] ?? true);
 
-        // Positive control 1: completing a second todo closes cleanly and opens the epilogue.
-        $this->store->setTodo('s', new Todo('t2', 'Implement Athletes and Training modules', TodoStatus::Pending));
+        // Completing a second narrow plugin todo on a 3-objective ask STILL holds closure (only 2 < 3 distinct targets).
+        $this->store->setTodo('s', new Todo('t2', 'Implement Athletes module', TodoStatus::Pending));
         $this->store->completeTodo('s', 't2', Evidence::testPassed('e3', 'tests/Plugins/Athletes/AthletesTest.php'));
+        $twoOfThree = $this->verdict();
+        self::assertFalse($twoOfThree['verified']);
+        self::assertStringContainsString('lists 3 objectives', $twoOfThree['reasons'][0]);
+        self::assertStringContainsString('only 2 todos (t1, t2) covering', $twoOfThree['reasons'][0]);
+        self::assertFalse($this->betweenSteps()['verified'] ?? true);
+        self::assertArrayNotHasKey('epilogue', $this->step($probe, 1) ?? []);
+
+        // Positive control: completing a third distinct plugin todo covers all 3 objectives and opens the epilogue.
+        $this->store->setTodo('s', new Todo('t3', 'Implement Training module', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't3', Evidence::testPassed('e4', 'tests/Plugins/Training/TrainingTest.php'));
         $closed = $this->verdict();
         self::assertTrue($closed['verified'], implode('; ', $closed['reasons']));
         self::assertTrue($this->betweenSteps()['verified'] ?? false);
-        self::assertSame(SessionProgressProbe::EPILOGUE_CALLS, $this->step($probe, 1)['epilogue'] ?? null);
+        self::assertSame(SessionProgressProbe::EPILOGUE_CALLS, $this->step($probe, 2)['epilogue'] ?? null);
+    }
+
+    public function testMultiObjectiveGuardHoldsFewerDistinctNarrowTargetsThanObjectivesAndAdmitsBroadOrFullCoverage(): void
+    {
+        $threeObjectives = "Build the academy platform:\n"
+            . "1. Academias CRUD plugin.\n"
+            . "2. Atletas CRUD plugin.\n"
+            . '3. Entrenamientos CRUD plugin.';
+
+        // 1) 3 objectives, 2 narrow plugin todos -> HELD (with exact multi-todo wording).
+        $this->store->start('s', $threeObjectives, AutonomyMode::Auto);
+        $probe = new SessionProgressProbe($this->events, 's');
+        $this->store->setTodo('s', new Todo('t1', 'Implement Academias', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Academias/AcademiasTest.php'));
+        $this->store->setTodo('s', new Todo('t2', 'Implement Atletas', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't2', Evidence::testPassed('e2', 'tests/Plugins/Atletas/AtletasTest.php'));
+
+        $held = $this->verdict();
+        self::assertFalse($held['verified']);
+        self::assertSame(
+            'the standing ask lists 3 objectives, and only 2 todos (t1, t2) covering '
+            . 'plugin «Academias» (tests/Plugins/Academias/AcademiasTest.php), '
+            . 'plugin «Atletas» (tests/Plugins/Atletas/AtletasTest.php) '
+            . 'were closed — track remaining deliverables with todos or declare a delivery scope',
+            $held['reasons'][0],
+        );
+        self::assertFalse($this->betweenSteps()['verified'] ?? true);
+        self::assertArrayNotHasKey('epilogue', $this->step($probe, 0) ?? []);
+
+        // 2) Single-fault control: 3 objectives, 2 todos where 1 is broad suite (`tests`) -> ADMITTED.
+        $this->setUp();
+        $this->store->start('s', $threeObjectives, AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('t1', 'Implement Academias', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Academias/AcademiasTest.php'));
+        $this->store->setTodo('s', new Todo('t2', 'Verify full suite', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't2', Evidence::testPassed('e2', 'tests'));
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+        self::assertTrue($this->betweenSteps()['verified'] ?? false);
+
+        // 3) Single-fault control: 3 objectives, 3 distinct narrow plugin todos -> ADMITTED.
+        $this->setUp();
+        $this->store->start('s', $threeObjectives, AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('t1', 'Academias', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Academias/AcademiasTest.php'));
+        $this->store->setTodo('s', new Todo('t2', 'Atletas', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't2', Evidence::testPassed('e2', 'tests/Plugins/Atletas/AtletasTest.php'));
+        $this->store->setTodo('s', new Todo('t3', 'Entrenamientos', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't3', Evidence::testPassed('e3', 'tests/Plugins/Entrenamientos/EntrenamientosTest.php'));
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+        self::assertTrue($this->betweenSteps()['verified'] ?? false);
+
+        // 4) Complete plan control (k >= N): 4 objectives with 4 closed todos all on 1 plugin MUST remain VERIFIED.
+        $fourObjectives = "Build:\n1. Domain entity.\n2. Validation rules.\n3. Operations.\n4. HTTP tests.";
+        $this->setUp();
+        $this->store->start('s', $fourObjectives, AutonomyMode::Auto);
+        for ($i = 1; $i <= 4; ++$i) {
+            $this->store->setTodo('s', new Todo("t{$i}", "Step {$i}", TodoStatus::Pending));
+            $this->store->completeTodo('s', "t{$i}", Evidence::testPassed("e{$i}", "tests/Plugins/Academias/Step{$i}Test.php"));
+        }
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+        self::assertTrue($this->betweenSteps()['verified'] ?? false);
+
+        // 5) Complete plan control (k >= N): 3 objectives with 3 closed todos all on /blog MUST remain VERIFIED.
+        $this->setUp();
+        $this->store->start('s', $threeObjectives, AutonomyMode::Auto);
+        for ($i = 1; $i <= 3; ++$i) {
+            $this->store->setTodo('s', new Todo("t{$i}", "Blog slice {$i}", TodoStatus::Pending));
+            $this->store->completeTodo('s', "t{$i}", new Evidence("e{$i}", EvidenceKind::ScreenServed, '/blog'));
+        }
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+
+        // 6) Complete plan control (k >= N): 2 objectives with 2 closed todos both on 1 plugin MUST remain VERIFIED.
+        $twoObjectives = "Deliver:\n1. Academias CRUD.\n2. Academias validation.";
+        $this->setUp();
+        $this->store->start('s', $twoObjectives, AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('t1', 'Academias CRUD', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Academias/AcademiasTest.php'));
+        $this->store->setTodo('s', new Todo('t2', 'Academias validation', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't2', Evidence::testPassed('e2', 'tests/Plugins/Academias/ValidationTest.php'));
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+
+        // 7) Route observation present + 2 narrow todos (route + plugin) on 4-objective ask -> HELD in derive() & betweenSteps().
+        $fourWithPanel = "Build:\n1. Academias.\n2. Atletas.\n3. Entrenamientos.\n4. Dashboard GET /panel.";
+        $this->setUp();
+        $this->store->start('s', $fourWithPanel, AutonomyMode::Auto);
+        $probeObserved = new SessionProgressProbe($this->events, 's');
+        $panelSeq = $this->promote(['src/Plugins/Panel/Panel.php'], $this->wholeOperations(), [$this->served('/panel')]);
+        $this->store->setTodo('s', new Todo('t1', 'Panel route', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::ScreenServed, '/panel'));
+        $this->store->setTodo('s', new Todo('t2', 'Atletas', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't2', Evidence::testPassed('e2', 'tests/Plugins/Atletas/AtletasTest.php'));
+        $observedHeld = $this->verdict();
+        self::assertFalse($observedHeld['verified']);
+        self::assertStringContainsString("only 2 todos (t1, t2) covering the observed route «/panel» (seq {$panelSeq}), plugin «Atletas»", $observedHeld['reasons'][0]);
+        self::assertFalse($this->betweenSteps()['verified'] ?? true);
+        self::assertArrayNotHasKey('epilogue', $this->step($probeObserved, 0) ?? []);
+
+        // 8) Route observation present + 2 distinct narrow plugin todos on 4-objective ask -> HELD.
+        $this->setUp();
+        $this->store->start('s', $fourWithPanel, AutonomyMode::Auto);
+        $this->promote(['src/Plugins/Panel/Panel.php'], $this->wholeOperations(), [$this->served('/panel')]);
+        $this->store->setTodo('s', new Todo('t1', 'Academias', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Academias/AcademiasTest.php'));
+        $this->store->setTodo('s', new Todo('t2', 'Atletas', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't2', Evidence::testPassed('e2', 'tests/Plugins/Atletas/AtletasTest.php'));
+        self::assertFalse($this->verdict()['verified']);
+        self::assertFalse($this->betweenSteps()['verified'] ?? true);
+
+        // 9) Route observation present + 2 distinct narrow route todos on 4-objective ask -> HELD.
+        $this->setUp();
+        $this->store->start('s', $fourWithPanel, AutonomyMode::Auto);
+        $this->promote(['src/Plugins/Panel/Panel.php'], $this->wholeOperations(), [$this->served('/panel')]);
+        $this->store->setTodo('s', new Todo('t1', 'Route A', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::ScreenServed, '/panel'));
+        $this->store->setTodo('s', new Todo('t2', 'Route B', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't2', new Evidence('e2', EvidenceKind::ScreenServed, '/other'));
+        self::assertFalse($this->verdict()['verified']);
+        self::assertFalse($this->betweenSteps()['verified'] ?? true);
+
+        // 10) Mixed narrow targets (1 plugin + 1 route on 3 objectives) -> HELD; adding 3rd distinct target -> ADMITTED.
+        $this->setUp();
+        $this->store->start('s', $threeObjectives, AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('t1', 'Academias', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Academias/AcademiasTest.php'));
+        $this->store->setTodo('s', new Todo('t2', 'Panel route', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't2', new Evidence('e2', EvidenceKind::ScreenServed, '/panel'));
+        self::assertFalse($this->verdict()['verified']);
+        $this->store->setTodo('s', new Todo('t3', 'Atletas', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't3', Evidence::testPassed('e3', 'tests/Plugins/Atletas/AtletasTest.php'));
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+
+        // 11) DeliveryScope bypass still governs betweenSteps().
+        DeliveryScope::record($this->events, 's', DeliveryScopeTest::scope(), ObservedExecutor::unknown());
+        self::assertNull($this->betweenSteps());
     }
 
     public function testSingleNarrowTodoWithoutObservationPreservesBroaderSingleObjectiveAndDeliveryScopeControls(): void

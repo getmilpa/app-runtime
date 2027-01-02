@@ -277,7 +277,8 @@ final class ClosureVerdict
 
     /**
      * Holds closure when a multi-objective ask has no todo plan (with a single house observation)
-     * or only 1 closed todo backed solely by one narrow plugin test or route/screen.
+     * or every closed todo covers only narrow plugin tests / routes totalling fewer distinct
+     * targets than the standing ask's objectives.
      *
      * @param array{subject: string, seq: int, ...}|null $observation
      * @param list<string>                               $plannedIds
@@ -302,132 +303,27 @@ final class ClosureVerdict
                     . (isset($observation['capability']) ? 'declared' : 'served') . " (seq {$observation['seq']}) "
                     . 'with no todos covering the remaining objectives — track open deliverables with todos or declare a delivery scope';
         }
-        $evidence = $open === 0 && \count($plannedIds) === 1 ? $ask->evidenceFor($session, $plannedIds[0]) : [];
-        $covered = $evidence === [] ? null : self::narrowCoverage($evidence, $observation, $stream);
-
-        return $covered === null ? null
-            : "the standing ask lists {$objectives} objectives, and only 1 todo ({$plannedIds[0]}) covering {$covered} "
-                . 'was closed — track remaining deliverables with todos or declare a delivery scope';
-    }
-
-    /**
-     * Returns a label when every receipt on a lone todo covers only one observed route/screen
-     * or one narrow plugin test / route; otherwise null.
-     *
-     * @param non-empty-list<\Milpa\Agent\Evidence>      $evidence
-     * @param array{subject: string, seq: int, ...}|null $observation
-     * @param list<Event>|null                           $stream
-     */
-    private static function narrowCoverage(array $evidence, ?array $observation, ?array $stream): ?string
-    {
-        if ($observation !== null && !isset($observation['capability'])) {
-            $subjectKey = strtolower(trim($observation['subject'], '/'));
-
-            return array_filter($evidence, static fn ($e): bool => $e->kind !== EvidenceKind::ScreenServed || strtolower(trim($e->reference, '/')) !== $subjectKey) !== []
-                ? null
-                : 'the observed ' . (str_starts_with($observation['subject'], '/') ? 'route' : 'screen') . " «{$observation['subject']}» (seq {$observation['seq']})";
-        }
-        $key = $label = null;
-        foreach ($evidence as $entry) {
-            $ref = trim($entry->reference);
-            $current = match ($entry->kind) {
-                EvidenceKind::ScreenServed => $ref === '' ? null
-                    : ['screen:' . strtolower(trim($ref, '/')), (str_starts_with($ref, '/') ? 'route' : 'screen') . " «{$ref}»"],
-                EvidenceKind::TestPassed => self::narrowPluginTest($ref, $stream !== null ? LastTestRun::resolvedPath($stream, $ref) : null),
-                default => null,
-            };
-            if ($current === null || ($key !== null && $key !== $current[0])) {
-                return null;
-            }
-            [$key, $label] = $current;
-        }
-
-        return $label;
-    }
-
-    /**
-     * Classifies whether a `test-passed` reference targets only a single `tests/Plugins/<Plugin>`
-     * subtree, preferring the executor-resolved house-relative path from the stream when recorded
-     * and falling back to lexical path canonicalization.
-     *
-     * @return array{0: string, 1: string}|null
-     */
-    private static function narrowPluginTest(string $ref, ?string $resolvedPath = null): ?array
-    {
-        if ($resolvedPath !== null) {
-            $plugin = $resolvedPath === '' ? null : self::pluginFromPath($resolvedPath, relativeOnly: true);
-
-            return $plugin === null ? null : ['plugin:' . strtolower($plugin), "plugin «{$plugin}» ({$ref})"];
-        }
-        $target = self::extractTestTarget($ref);
-        if ($target === null) {
+        if ($open !== 0 || $plannedIds === [] || \count($plannedIds) >= $objectives) {
             return null;
         }
-        $plugin = self::pluginFromPath($target, relativeOnly: false);
-
-        return $plugin === null ? null : ['plugin:' . strtolower($plugin), "plugin «{$plugin}» ({$ref})"];
-    }
-
-    /** Strips an optional PHPUnit CLI prefix while preserving spaces inside plain filesystem paths. */
-    private static function extractTestTarget(string $ref): ?string
-    {
-        if (preg_match('~^(?:php\s+)?(?:\.?/?vendor/bin/)?phpunit(?:\s+(.*))?\z~', $ref, $cli) === 1) {
-            $target = trim($cli[1] ?? '');
-            if ($target === '') {
+        $coveredByKey = [];
+        foreach ($plannedIds as $todoId) {
+            $evidence = $ask->evidenceFor($session, $todoId);
+            $covered = $evidence === [] ? null : NarrowCoverage::of($evidence, $observation, $stream);
+            if ($covered === null) {
                 return null;
             }
-            if (\strlen($target) >= 2 && (($target[0] === '"' && str_ends_with($target, '"')) || ($target[0] === "'" && str_ends_with($target, "'")))) {
-                $target = substr($target, 1, -1);
-            } elseif (preg_match('/\s/', $target) === 1 || str_starts_with($target, '-')) {
-                return null;
-            }
-        } else {
-            $target = $ref;
+            $coveredByKey[$covered[0]] ??= $covered[1];
         }
+        $labels = array_values($coveredByKey);
+        $count = \count($plannedIds);
 
-        return $target === '' || preg_match('/[\r\n\0]/', $target) === 1 ? null : $target;
-    }
-
-    /** Canonicalizes lexical path segments and returns the single plugin name under `tests/Plugins/<Plugin>`, or null. */
-    private static function pluginFromPath(string $path, bool $relativeOnly): ?string
-    {
-        $normalized = str_replace('\\', '/', $path);
-        $drive = preg_match('~^[A-Za-z]:/~', $normalized) === 1;
-        $absolute = $drive || str_starts_with($normalized, '/');
-        if ($drive) {
-            $normalized = substr($normalized, 2);
-        }
-        $segments = [];
-        foreach (explode('/', $normalized) as $segment) {
-            if ($segment === '' || $segment === '.') {
-                continue;
-            }
-            if ($segment === '..') {
-                if ($segments !== [] && end($segments) !== '..') {
-                    array_pop($segments);
-                } elseif (!$absolute) {
-                    $segments[] = '..';
-                }
-                continue;
-            }
-            $segments[] = $segment;
-        }
-        if ($relativeOnly || (!$absolute && ($segments[0] ?? null) !== '..')) {
-            return ($segments[0] ?? null) === 'tests' && ($segments[1] ?? null) === 'Plugins'
-                && isset($segments[2]) && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $segments[2]) === 1
-                ? $segments[2] : null;
-        }
-        if ($segments === [] || end($segments) === 'tests' || \array_slice($segments, -2) === ['tests', 'Plugins']) {
-            return null;
-        }
-        for ($i = \count($segments) - 3; $i >= 0; --$i) {
-            if ($segments[$i] === 'tests' && $segments[$i + 1] === 'Plugins'
-                && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $segments[$i + 2]) === 1) {
-                return $segments[$i + 2];
-            }
-        }
-
-        return null;
+        return $count === 1
+            ? "the standing ask lists {$objectives} objectives, and only 1 todo ({$plannedIds[0]}) covering {$labels[0]} "
+                . 'was closed — track remaining deliverables with todos or declare a delivery scope'
+            : "the standing ask lists {$objectives} objectives, and only {$count} todos (" . implode(', ', $plannedIds) . ') covering '
+                . implode(', ', $labels)
+                . ' were closed — track remaining deliverables with todos or declare a delivery scope';
     }
 
     /**
@@ -487,7 +383,7 @@ final class ClosureVerdict
      * @param list<string>              $verified
      * @param list<string>              $reasons
      *
-     * @return array{subject: string, seq: int, content?: array<string, mixed>|string, surface?: array<string, mixed>, capability?: array{operations: int, exercised: string, calls?: int, answered?: int, refused?: int, behavior?: 'unjudged', why?: string}}|null
+     * @return array{subject: string, seq: int, content?: array<string, mixed>|string, surface?: array<string, mixed>, capability?: array{operations: int, exercised: string, calls?: int, answered?: int, refused?: int, behavior?: 'unjudged', why?: string, primed_by?: list<string>}}|null
      */
     private static function resolveHouseObservation(
         ?array $house,

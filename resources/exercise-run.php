@@ -54,9 +54,26 @@ try {
     }
     $kernel = (new ReflectionMethod($app, 'kernel'))->invoke($app);
     $hint = isset($argv[2]) && \is_string($argv[2]) ? json_decode($argv[2], true) : null;
+    if (\is_array($hint) && ($hint['primer'] ?? null) === true) {
+        if (!$operation->mutating || $operation->requiresConfirmation || $operation->effectCeiling()->externality !== Milpa\Command\Effect\Externality::None) {
+            $say(['ok' => false, 'error' => "operation «{$op}» is not eligible as a sibling primer", 'ineligible' => true], 1);
+        }
+    }
     $observedId = \is_array($hint) && (\is_int($hint['observed_id'] ?? null) || (\is_string($hint['observed_id'] ?? null) && $hint['observed_id'] !== ''))
         ? $hint['observed_id'] : null;
-    $answer = (new Milpa\Console\OperationRunner($kernel->container()))->run($operation, Milpa\AppRuntime\Agent\CapabilityExercise::inputFor($operation, $observedId), 'trial');
+    $observedValues = [];
+    if (\is_array($hint)) {
+        if (\is_string($hint['observed_slug'] ?? null) && trim($hint['observed_slug']) !== '') {
+            $observedValues['slug'] = $hint['observed_slug'];
+        }
+        if (\is_int($hint['parent_id'] ?? null) || (\is_string($hint['parent_id'] ?? null) && $hint['parent_id'] !== '')) {
+            $observedValues['parent_id'] = $hint['parent_id'];
+        }
+        if (\is_string($hint['parent_slug'] ?? null) && trim($hint['parent_slug']) !== '') {
+            $observedValues['parent_slug'] = $hint['parent_slug'];
+        }
+    }
+    $answer = (new Milpa\Console\OperationRunner($kernel->container()))->run($operation, Milpa\AppRuntime\Agent\CapabilityExercise::inputFor($operation, $observedId, $observedValues), 'trial');
 } catch (Throwable $e) {
     $say(['ok' => false, 'error' => \get_class($e) . ': ' . $e->getMessage(), 'thrown' => ['class' => \get_class($e), 'engine' => $e instanceof Error]], 1);
 }

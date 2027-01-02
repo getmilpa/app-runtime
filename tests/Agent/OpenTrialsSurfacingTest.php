@@ -93,7 +93,7 @@ final class OpenTrialsSurfacingTest extends TestCase
             ],
         ]], $snapshot['open_trials'] ?? null);
 
-        // `open_trials` sits right next to `closure` at the top, ahead of list fields.
+        // `open_trials` sits near the top (within the first 4 keys), ahead of list fields and bulky `closure`.
         $keys = array_keys($snapshot);
         $closureIdx = array_search('closure', $keys, true);
         $openIdx = array_search('open_trials', $keys, true);
@@ -101,8 +101,10 @@ final class OpenTrialsSurfacingTest extends TestCase
         self::assertIsInt($closureIdx);
         self::assertIsInt($openIdx);
         self::assertIsInt($materializedIdx);
-        self::assertSame($closureIdx + 1, $openIdx);
+        self::assertLessThan(4, $openIdx);
         self::assertLessThan($materializedIdx, $openIdx);
+        self::assertLessThan($closureIdx, $openIdx);
+        self::assertSame(\count($keys) - 1, $closureIdx);
 
         // Sibling session only sees its own trial, never main's.
         $siblingSnapshot = $facts->workSnapshot(['session' => 'sibling']);
@@ -110,6 +112,61 @@ final class OpenTrialsSurfacingTest extends TestCase
             'workspace' => $siblingTrial->id,
             'files' => ['src/Plugins/Shop/Shop.php'],
         ]], $siblingSnapshot['open_trials'] ?? null);
+    }
+
+    public function testWorkSnapshotKeepsCompactFieldsAndClosureHeadInsideBoundedWindowWhenClosureIsLarge(): void
+    {
+        $house = $this->houses[] = new AgentHouse();
+        $house->sessions->start('big', 'Deliver multi-module system', AutonomyMode::Auto);
+        $house->sessions->setPlan('big', 'Deliver multi-module system');
+        $live = $this->openTrial($house->root, 'w1234567890abcdef', ['src/Plugins/Blog/Blog.php' => "<?php\n"]);
+        $this->recordTrialRun($house->sessions, 'big', $live->id);
+
+        // Generate >10 KB of closure.objectives via many unverified artifacts plus an unclosable done todo.
+        for ($i = 1; $i <= 45; ++$i) {
+            $class = "Module{$i}LongService";
+            $house->sessions->recordToolCall(
+                'big',
+                'implement',
+                ['plugin' => 'Blog', 'class' => $class],
+                (string) json_encode([
+                    'ran_in_trial' => true,
+                    'applied' => false,
+                    'workspace' => $live->id,
+                    'changed' => ["src/Plugins/Blog/{$class}.php" => 'added'],
+                    'output' => ['ok' => true, 'verified' => 'syntax, strict_types, class, namespace and static conformance'],
+                ]),
+                ok: true,
+                mutating: true,
+            );
+        }
+        // Record an unverified make for Module1LongService so a done todo referencing it surfaces in `unclosable`.
+        $house->sessions->recordToolCall(
+            'big',
+            'make',
+            ['plugin' => 'Blog', 'class' => 'Module1LongService'],
+            '{"ok":true,"file":"src/Plugins/Blog/Module1LongService.php"}',
+            ok: true,
+            mutating: true,
+        );
+        $house->sessions->setTodo('big', new Todo('t1', 'Ship Module1LongService', TodoStatus::Pending));
+        $house->sessions->completeTodo('big', 't1', Evidence::operationOk('e1', 'make'));
+        $house->sessions->setTodo('big', new Todo('t2', 'Finish remaining verification', TodoStatus::Pending));
+
+        $snapshot = $house->parts()->facts()->workSnapshot(['session' => 'big']);
+        self::assertNotEmpty($snapshot['unclosable'], 'test control: unclosable must be non-empty');
+        self::assertNotEmpty($snapshot['nextExecutableActions'], 'test control: nextExecutableActions must be non-empty');
+        $closureJson = json_encode($snapshot['closure'] ?? [], \JSON_THROW_ON_ERROR);
+        self::assertGreaterThan(10000, \strlen($closureJson), 'test control: closure payload must exceed 10 KB');
+
+        $json = json_encode($snapshot, \JSON_THROW_ON_ERROR);
+        $window = substr($json, 0, 8000);
+        foreach (['"open_trials":', '"unclosable":', '"nextExecutableActions":', '"closure":{"verified":false,"reasons":['] as $needle) {
+            self::assertStringContainsString($needle, $window, "Expected {$needle} inside first 8,000 bytes");
+        }
+        self::assertLessThan(strpos($json, '"closure":'), strpos($json, '"open_trials":'));
+        self::assertLessThan(strpos($json, '"closure":'), strpos($json, '"unclosable":'));
+        self::assertLessThan(strpos($json, '"closure":'), strpos($json, '"nextExecutableActions":'));
     }
 
     public function testOpenTrialsDegradesCleanlyWhenRootMissingOrStreamUnreadable(): void

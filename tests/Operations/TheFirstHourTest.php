@@ -170,11 +170,11 @@ final class TheFirstHourTest extends TestCase
 
         $json = json_decode((new JsonCliRenderer())->present($answer)[0], true, flags: \JSON_THROW_ON_ERROR);
         self::assertSame([
-            ['capability' => 'core', 'package' => 'milpa/core', 'wired' => true],
             ['capability' => 'sql', 'package' => 'milpa/sql', 'wired' => false],
+            ['capability' => 'core', 'package' => 'milpa/core', 'wired' => true],
         ], $json['result']['capabilities']['installed']);
         $text = implode("\n", (new PlainTextCliRenderer())->present($answer));
-        self::assertMatchesRegularExpression('/installed:\n +capability +package +wired\n +core +milpa\/core +yes\n +sql +milpa\/sql +no\n +available:/', $text);
+        self::assertMatchesRegularExpression('/installed:\n +capability +package +wired\n +sql +milpa\/sql +no\n +core +milpa\/core +yes\n +available:/', $text);
         self::assertStringContainsString($command, $text);
 
         $schemas = array_column($operations->operations(), 'outputSchema', 'name');

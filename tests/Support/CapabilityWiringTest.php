@@ -63,7 +63,7 @@ final class CapabilityWiringTest extends TestCase
 
         $answer = Capabilities::answer($this->vendor);
         self::assertSame(Capabilities::state($this->vendor)['installed'], $answer['installed']);
-        [$pure, $sql] = $answer['installed'];
+        [$sql, $pure] = $answer['installed'];
         self::assertWired($pure);
         self::assertFalse($sql['wired']);
         self::assertSame([self::DB], $sql['unwired']);
@@ -397,6 +397,45 @@ final class CapabilityWiringTest extends TestCase
         self::assertSame("includes:\n  - '{$path}'\n  - other.neon # {$path}\n", file_get_contents($file));
         self::assertSame([], Capabilities::registerPhpstanExtensions($this->root, [$path]));
         self::assertSame([], Capabilities::unwired($this->root, ['phpstan_extensions' => [$path]], 'example/rules'));
+    }
+
+    public function testCapabilitiesAnswerOrdersCompactDiscoveryAndUnwiredEntriesWithinBoundedWindow(): void
+    {
+        $longBriefing = str_repeat('Detailed operational guidance for a wired capability. ', 60);
+        $this->install([
+            'alpha/wired' => ['id' => 'alpha', 'title' => 'Alpha wired', 'briefing' => $longBriefing],
+            'beta/unwired' => ['id' => 'beta', 'title' => 'Beta unwired', 'operations' => [self::DB]],
+            'gamma/wired' => ['id' => 'gamma', 'title' => 'Gamma wired', 'briefing' => $longBriefing],
+            'delta/wired' => ['id' => 'delta', 'title' => 'Delta wired', 'briefing' => $longBriefing],
+            'zeta/unwired' => ['id' => 'zeta', 'title' => 'Zeta unwired', 'operations' => [self::DB]],
+        ]);
+
+        $answer = Capabilities::answer($this->vendor);
+        $keys = array_keys($answer);
+
+        // Compact discovery and metadata come first; verbose `installed` comes last.
+        self::assertSame('ok', $keys[0]);
+        self::assertSame('hint', $keys[1]);
+        self::assertSame('available', $keys[2]);
+        self::assertSame('ports', $keys[3]);
+        self::assertSame('source', $keys[4]);
+        self::assertSame('complete', $keys[5]);
+        self::assertSame('installed', $keys[array_key_last($keys)]);
+
+        // Inside `installed`, unwired packages come first (alphabetical), followed by wired (alphabetical).
+        self::assertSame(
+            ['beta/unwired', 'zeta/unwired', 'alpha/wired', 'delta/wired', 'gamma/wired'],
+            array_column($answer['installed'], 'package'),
+        );
+        self::assertSame([false, false, true, true, true], array_column($answer['installed'], 'wired'));
+
+        // All high-signal sections and unwired packages appear within an 8,000-byte projection window even with >12 KB total JSON.
+        $json = json_encode($answer, \JSON_THROW_ON_ERROR);
+        self::assertGreaterThan(12000, \strlen($json));
+        $window = substr($json, 0, 8000);
+        foreach (['"hint":', '"available":', '"ports":', '"source":', '"verified":', '"beta\/unwired"', '"zeta\/unwired"'] as $needle) {
+            self::assertStringContainsString($needle, $window, "Expected {$needle} inside first 8,000 bytes");
+        }
     }
 
     /** @param array<string, array<string, mixed>> $contracts */
