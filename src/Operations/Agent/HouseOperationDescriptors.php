@@ -308,13 +308,23 @@ final readonly class HouseOperationDescriptors
                         'readings' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Names of registered HouseReadings, empty when none'],
                         'http' => [
                             'type' => 'object',
-                            'description' => 'Whether config/http.php exists, counts of global middleware and explicitly exposed operations, whether wildcard exposure is declared, and whether a valid OpenAPI path is mounted',
+                            'description' => 'Whether config/http.php exists, counts and security/observability flags for global middleware, exposed operation counts, wildcard exposure, OpenAPI mount status, and concrete middleware wiring warnings',
                             'properties' => [
                                 'configPresent' => ['type' => 'boolean'],
                                 'middlewareCount' => ['type' => 'integer'],
+                                'middleware' => [
+                                    'type' => 'object',
+                                    'properties' => [
+                                        'hasCsrf' => ['type' => 'boolean'],
+                                        'hasRequestScope' => ['type' => 'boolean'],
+                                        'hasTelemetry' => ['type' => 'boolean'],
+                                        'hasRateLimit' => ['type' => 'boolean'],
+                                    ],
+                                ],
                                 'exposedCount' => ['type' => 'integer'],
                                 'exposedAll' => ['type' => 'boolean'],
                                 'openapi' => ['type' => 'boolean'],
+                                'warnings' => ['type' => 'array', 'items' => ['type' => 'string']],
                             ],
                         ],
                         'tooling' => ['type' => 'object', 'description' => 'Presence of phpstan.neon and phpunit.xml configuration files'],

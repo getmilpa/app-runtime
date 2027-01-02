@@ -16,9 +16,12 @@ namespace Milpa\AppRuntime\Tests\Operations;
 
 use Milpa\AppRuntime\Operations\AgentOperations;
 use Milpa\AppRuntime\Support\Capabilities;
+use Milpa\AppRuntime\Support\EffectiveStorage;
 use Milpa\AppRuntime\Support\Events;
 use Milpa\AppRuntime\Support\Foundation;
+use Milpa\AppRuntime\Support\HttpConfigReader;
 use Milpa\AppRuntime\Support\Operations;
+use Milpa\AppRuntime\Web\PasskeyPlugin;
 use Milpa\Attributes\PluginMetadata;
 use Milpa\Command\Operation;
 use Milpa\Container\DIContainer;
@@ -27,7 +30,6 @@ use Milpa\EventStore\FileEventStore;
 use Milpa\Http\HttpMethod;
 use Milpa\Http\Routing\HandlerReference;
 use Milpa\Http\Routing\Route;
-use Milpa\AppRuntime\Support\EffectiveStorage;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Interfaces\Plugin\PluginInterface;
 use Milpa\Runtime\Http\RouteProviderInterface;
@@ -97,8 +99,13 @@ final class HouseContextReadTest extends TestCase
         exec('rm -rf ' . escapeshellarg($this->root));
     }
 
-    /** Boots a real kernel over the fixture root and returns the operations facade plus the kernel. */
-    private function booted(bool $declaresStorage = true): AgentOperations
+    /**
+     * Boots a real kernel over the fixture root and returns the operations facade.
+     *
+     * @param list<class-string>   $plugins
+     * @param array<string, mixed> $extraConfig
+     */
+    private function booted(bool $declaresStorage = true, array $plugins = [HouseContextRoutedPlugin::class], array $extraConfig = []): AgentOperations
     {
         $container = new DIContainer();
         // A real event store, so the session notebook exists deterministically in this fixture.
@@ -107,10 +114,11 @@ final class HouseContextReadTest extends TestCase
             'root' => $this->root,
             'container' => $container,
             'toolRegistry' => new ToolRegistry(new NullLogger()),
-            'plugins' => [HouseContextRoutedPlugin::class],
+            'plugins' => $plugins,
             'config' => [
                 'app' => ['name' => 'context-house'],
                 ...($declaresStorage ? ['storage' => ['driver' => 'file', 'path' => 'var/data/app.json']] : []),
+                ...$extraConfig,
             ],
         ]);
         $container->registerService(Kernel::class, $kernel);
@@ -192,7 +200,15 @@ final class HouseContextReadTest extends TestCase
 
         // http — fails closed when config/http.php is absent.
         self::assertSame(
-            ['configPresent' => false, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            [
+                'configPresent' => false,
+                'middlewareCount' => 0,
+                'middleware' => ['hasCsrf' => false, 'hasRequestScope' => false, 'hasTelemetry' => false, 'hasRateLimit' => false],
+                'exposedCount' => 0,
+                'exposedAll' => false,
+                'openapi' => false,
+                'warnings' => [],
+            ],
             $answer['http'],
         );
 
@@ -211,43 +227,44 @@ final class HouseContextReadTest extends TestCase
     public function testHttpSummaryReportsExposedCountAndOpenApiAndFailsClosedOnInvalidConfig(): void
     {
         $ops = $this->booted();
+        $noMiddleware = ['hasCsrf' => false, 'hasRequestScope' => false, 'hasTelemetry' => false, 'hasRateLimit' => false];
 
         // Missing config/http.php -> 0 / false.
         self::assertSame(
-            ['configPresent' => false, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            ['configPresent' => false, 'middlewareCount' => 0, 'middleware' => $noMiddleware, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false, 'warnings' => []],
             $ops->houseContext()['http'],
         );
 
         // Non-array config/http.php -> fails closed to 0 / false while still reporting configPresent: true.
         file_put_contents($this->root . '/config/http.php', "<?php\nreturn 'not-an-array';\n");
         self::assertSame(
-            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            ['configPresent' => true, 'middlewareCount' => 0, 'middleware' => $noMiddleware, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false, 'warnings' => []],
             $ops->houseContext()['http'],
         );
 
         // Explicit arrays with openapi disabled.
         file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['middleware' => ['A', 'B'], 'expose' => ['demo:list', 'demo:create', 'demo:show'], 'openapi' => false];\n");
         self::assertSame(
-            ['configPresent' => true, 'middlewareCount' => 2, 'exposedCount' => 3, 'exposedAll' => false, 'openapi' => false],
+            ['configPresent' => true, 'middlewareCount' => 2, 'middleware' => $noMiddleware, 'exposedCount' => 3, 'exposedAll' => false, 'openapi' => false, 'warnings' => []],
             $ops->houseContext()['http'],
         );
 
         // Path-mounted openapi => '/openapi.json' (as written by http:openapi).
         file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => ['demo:list'], 'openapi' => '/openapi.json'];\n");
         self::assertSame(
-            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 1, 'exposedAll' => false, 'openapi' => true],
+            ['configPresent' => true, 'middlewareCount' => 0, 'middleware' => $noMiddleware, 'exposedCount' => 1, 'exposedAll' => false, 'openapi' => true, 'warnings' => []],
             $ops->houseContext()['http'],
         );
 
         // Wildcard exposure requires literal '*' (never padded ' * ').
         file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => ['*'], 'openapi' => '/openapi.json'];\n");
         self::assertSame(
-            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => true, 'openapi' => true],
+            ['configPresent' => true, 'middlewareCount' => 0, 'middleware' => $noMiddleware, 'exposedCount' => 0, 'exposedAll' => true, 'openapi' => true, 'warnings' => []],
             $ops->houseContext()['http'],
         );
         file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => [' * '], 'openapi' => '/openapi.json'];\n");
         self::assertSame(
-            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            ['configPresent' => true, 'middlewareCount' => 0, 'middleware' => $noMiddleware, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false, 'warnings' => []],
             $ops->houseContext()['http'],
         );
 
@@ -268,7 +285,7 @@ final class HouseContextReadTest extends TestCase
         ] as $invalidExpose) {
             file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => " . var_export($invalidExpose, true) . ", 'openapi' => '/api.json'];\n");
             self::assertSame(
-                ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+                ['configPresent' => true, 'middlewareCount' => 0, 'middleware' => $noMiddleware, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false, 'warnings' => []],
                 $ops->houseContext()['http'],
             );
         }
@@ -276,7 +293,7 @@ final class HouseContextReadTest extends TestCase
         // Duplicate valid operation names deduplicate cleanly.
         file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => ['demo:list', 'demo:list', 'demo:create'], 'openapi' => false];\n");
         self::assertSame(
-            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 2, 'exposedAll' => false, 'openapi' => false],
+            ['configPresent' => true, 'middlewareCount' => 0, 'middleware' => $noMiddleware, 'exposedCount' => 2, 'exposedAll' => false, 'openapi' => false, 'warnings' => []],
             $ops->houseContext()['http'],
         );
 
@@ -289,7 +306,7 @@ final class HouseContextReadTest extends TestCase
         self::assertSame($levelBefore, ob_get_level());
         self::assertSame('', $leaked);
         self::assertSame(
-            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 1, 'exposedAll' => false, 'openapi' => true],
+            ['configPresent' => true, 'middlewareCount' => 0, 'middleware' => $noMiddleware, 'exposedCount' => 1, 'exposedAll' => false, 'openapi' => true, 'warnings' => []],
             $noisy,
         );
 
@@ -303,9 +320,112 @@ final class HouseContextReadTest extends TestCase
         $callerOut = ob_get_clean();
         self::assertSame('caller-sentinel', $callerOut);
         self::assertSame(
-            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            ['configPresent' => true, 'middlewareCount' => 0, 'middleware' => $noMiddleware, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false, 'warnings' => []],
             $broken,
         );
+    }
+
+    public function testHttpSummaryDetectsMiddlewareFlagsSecurityWarningsAndTriggersZeroAutoloads(): void
+    {
+        mkdir($this->root . '/vendor/composer', 0o700, true);
+        file_put_contents(
+            $this->root . '/config/plugins.php',
+            "<?php\nreturn [\\" . PasskeyPlugin::class . "::class];\n",
+        );
+        file_put_contents(
+            $this->root . '/vendor/composer/installed.json',
+            json_encode(['packages' => [
+                ['name' => 'milpa/request-scope'],
+                ['name' => 'milpa/telemetry'],
+            ]], \JSON_THROW_ON_ERROR),
+        );
+
+        // Regression control: when the booted kernel does NOT include PasskeyPlugin, disk config/plugins.php
+        // MUST NOT cause a false "PasskeyPlugin mounts cookie sessions" warning!
+        $withoutPasskey = $this->booted(plugins: [HouseContextRoutedPlugin::class]);
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => [], 'middleware' => []];\n");
+        self::assertSame([], $withoutPasskey->houseContext()['http']['warnings']);
+
+        // Booted kernel WITH PasskeyPlugin active:
+        $ops = $this->booted(
+            plugins: [HouseContextRoutedPlugin::class, PasskeyPlugin::class],
+            extraConfig: ['passkey' => ['rpId' => 'localhost']],
+        );
+
+        // With 0 exposed ops: PasskeyPlugin warning fires, but request-scope/telemetry do NOT (nothing exposed yet).
+        $unexposed = $ops->houseContext()['http'];
+        self::assertSame(
+            ["PasskeyPlugin mounts cookie sessions without CsrfMiddleware in config/http.php 'middleware'."],
+            $unexposed['warnings'],
+        );
+
+        // With exposed op and empty middleware: all 3 warnings fire.
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => ['demo:list'], 'middleware' => []];\n");
+        $exposed = $ops->houseContext()['http'];
+        self::assertSame([
+            "PasskeyPlugin mounts cookie sessions without CsrfMiddleware in config/http.php 'middleware'.",
+            "milpa/request-scope is installed without RequestScopeMiddleware in config/http.php 'middleware'.",
+            "milpa/telemetry is installed without TelemetryMiddleware in config/http.php 'middleware'.",
+        ], $exposed['warnings']);
+
+        // Wiring CsrfMiddleware, RequestScopeMiddleware, TelemetryMiddleware, RateLimitMiddleware clears all warnings!
+        file_put_contents($this->root . '/config/http.php', <<<'PHP'
+<?php
+return [
+    'expose' => ['demo:list'],
+    'middleware' => [
+        'Milpa\\WebSecurity\\CsrfMiddleware',
+        'Milpa\\RequestScope\\RequestScopeMiddleware',
+        'Milpa\\Telemetry\\TelemetryMiddleware',
+        'Milpa\\WebSecurity\\RateLimitMiddleware',
+    ],
+];
+PHP);
+        $wired = $ops->houseContext()['http'];
+        self::assertSame(
+            ['hasCsrf' => true, 'hasRequestScope' => true, 'hasTelemetry' => true, 'hasRateLimit' => true],
+            $wired['middleware'],
+        );
+        self::assertSame([], $wired['warnings']);
+
+        // Milpa\Auth\Http\CsrfGuard (with or without leading \) also satisfies hasCsrf.
+        foreach (['Milpa\\Auth\\Http\\CsrfGuard', '\\Milpa\\Auth\\Http\\CsrfGuard'] as $csrfClass) {
+            file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => [], 'middleware' => [" . var_export($csrfClass, true) . "]];\n");
+            $checked = $ops->houseContext()['http'];
+            self::assertTrue($checked['middleware']['hasCsrf'], $csrfClass);
+            self::assertSame([], $checked['warnings']);
+        }
+
+        // Precision negative controls: unknown *\\CsrfMiddleware and whitespace-padded names MUST return hasCsrf: false!
+        foreach ([
+            'Example\\CsrfMiddleware',
+            'App\\Http\\CsrfMiddleware',
+            ' Milpa\\WebSecurity\\CsrfMiddleware ',
+            'Milpa\\WebSecurity\\CsrfMiddleware ',
+        ] as $untrustedOrPadded) {
+            $summary = HttpConfigReader::middlewareSummary([$untrustedOrPadded]);
+            self::assertFalse($summary['hasCsrf'], 'Must reject untrusted or padded CSRF class: ' . var_export($untrustedOrPadded, true));
+        }
+
+        // Zero-autoload proof in a clean subprocess: inspecting config/http.php with PasskeyPlugin class-string never autoloads PasskeyPlugin.
+        $autoload = \dirname(__DIR__, 2) . '/vendor/autoload.php';
+        $script = <<<'PHP'
+require $argv[1];
+$summary = \Milpa\AppRuntime\Support\HttpConfigReader::summary($argv[2], [\Milpa\AppRuntime\Web\PasskeyPlugin::class]);
+echo json_encode([
+    'passkey_loaded' => class_exists(\Milpa\AppRuntime\Web\PasskeyPlugin::class, false),
+    'warnings' => $summary['warnings'],
+], JSON_THROW_ON_ERROR);
+PHP;
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => ['demo:list'], 'middleware' => []];\n");
+        $proc = proc_open([\PHP_BINARY, '-r', $script, $autoload, $this->root], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        self::assertIsResource($proc);
+        $stdout = (string) stream_get_contents($pipes[1]);
+        $stderr = (string) stream_get_contents($pipes[2]);
+        self::assertSame(0, proc_close($proc), $stderr);
+        $probe = json_decode($stdout, true, 512, \JSON_THROW_ON_ERROR);
+        self::assertFalse($probe['passkey_loaded']);
+        self::assertCount(3, $probe['warnings']);
     }
 
     public function testHttpReportHandlesNonRemovableOutputBufferWithoutLooping(): void
@@ -329,7 +449,15 @@ final class HouseContextReadTest extends TestCase
 
         self::assertSame(0, $exit, "subprocess failed: stdout={$stdout} stderr={$stderr}");
         self::assertSame(
-            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            [
+                'configPresent' => true,
+                'middlewareCount' => 0,
+                'middleware' => ['hasCsrf' => false, 'hasRequestScope' => false, 'hasTelemetry' => false, 'hasRateLimit' => false],
+                'exposedCount' => 0,
+                'exposedAll' => false,
+                'openapi' => false,
+                'warnings' => [],
+            ],
             json_decode($stderr, true, 512, \JSON_THROW_ON_ERROR),
         );
     }
@@ -347,6 +475,9 @@ final class HouseContextReadTest extends TestCase
             self::assertLessThan($capPos, $pos, "{$section} must appear ahead of capabilities");
             self::assertLessThan(8000, $pos, "{$section} must fit inside the first 8,000 bytes");
         }
+        $conventionsPos = strpos($json, '"conventions":');
+        self::assertIsInt($conventionsPos);
+        self::assertLessThan(5000, $conventionsPos, 'conventions must remain well under 5,000 bytes');
         self::assertLessThan(8000, $capPos, 'capabilities opening (hint + available) should begin within the first 8,000 bytes');
     }
 

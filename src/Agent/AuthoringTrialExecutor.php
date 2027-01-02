@@ -86,10 +86,76 @@ final class AuthoringTrialExecutor
         $data = ['workspace' => $plan->workspace->id, 'output' => $run->output,
             ...($prepared === null ? [] : ['repair' => $prepared['provenance']])];
 
-        return $run->ok()
-            ? $data + ['ok' => true, 'ran_in_trial' => true, 'applied' => false,
-                'changed' => TrialCallOutcome::stepDelta([], $run->report)] + $state->project(TrialRouter::composes($operation, $input))
-            : $data + ['ok' => false, 'error' => $run->output['error'] ?? ($run->stderr !== '' ? $run->stderr : 'the trial did not succeed')]
-                + $state->feedback();
+        if ($run->ok()) {
+            return $data + ['ok' => true, 'ran_in_trial' => true, 'applied' => false,
+                'changed' => TrialCallOutcome::stepDelta([], $run->report)] + $state->project(TrialRouter::composes($operation, $input));
+        }
+
+        $resolvedFile = self::resolvedTargetFile($operation->name, $executionInput, $plan->workspace->copy, $run->output);
+        $discarded = !TrialRouter::hasExplicitWorkspace($operation, $input)
+            && $state->name === 'clean_ready'
+            && $run->report === []
+            && self::discardIfUnchanged($plan->workspace, $this->root);
+
+        return $data
+            + ($resolvedFile !== null ? ['file' => $resolvedFile] : [])
+            + ['ok' => false, 'error' => $run->output['error'] ?? ($run->stderr !== '' ? $run->stderr : 'the trial did not succeed')]
+            + ($discarded
+                ? ['workspace_discarded' => true, 'staging_state' => $state->name, 'allowed_next' => []]
+                : ['ran_in_trial' => true] + $state->feedback());
+    }
+
+    /**
+     * Resolves the single relative file path targeted by a failed `edit`/`implement` call when the
+     * handler output did not already record one and `(plugin, class)` unambiguously names one scaffold.
+     * Returns `null` on ambiguous or missing scaffolds so no unverified path is ever emitted.
+     *
+     * @param array<string, mixed>      $executionInput
+     * @param array<string, mixed>|null $output
+     */
+    private static function resolvedTargetFile(string $operationName, array $executionInput, string $copyRoot, ?array $output): ?string
+    {
+        if (!\in_array($operationName, ['edit', 'implement'], true) || !\is_array($output)) {
+            return null;
+        }
+        if (
+            (\is_string($output['file'] ?? null) && trim($output['file']) !== '')
+            || (\is_array($output['diagnostic'] ?? null) && \is_string($output['diagnostic']['subject'] ?? null) && trim($output['diagnostic']['subject']) !== '')
+        ) {
+            return null;
+        }
+
+        $plugin = $executionInput['plugin'] ?? null;
+        $class = $executionInput['class'] ?? null;
+
+        return \is_string($plugin) && \is_string($class)
+            ? RecoverySourcePageTargets::resolveUniqueScaffold($copyRoot, $plugin, $class)
+            : null;
+    }
+
+    /**
+     * Discards a newly created failed trial only when its working copy is verified unchanged,
+     * swallowing cleanup warnings/errors so the original authoring error is never masked, and
+     * confirming the directory actually disappeared on disk before reporting it discarded.
+     */
+    private static function discardIfUnchanged(TrialWorkspace $workspace, string $root): bool
+    {
+        $base = $workspace->baseDirectory();
+        set_error_handler(static fn (): bool => true);
+        try {
+            if ($workspace->diff() !== []) {
+                return false;
+            }
+            $workspace->discard();
+            @rmdir(rtrim($root, '/\\') . '/var/trials');
+        } catch (\Throwable) {
+            return false;
+        } finally {
+            restore_error_handler();
+        }
+
+        clearstatcache(true, $base);
+
+        return !file_exists($base) && !is_link($base);
     }
 }

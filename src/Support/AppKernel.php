@@ -105,8 +105,74 @@ final class AppKernel
         // `config:set` and `provider:declare` (including `live.secret`) reach web requests just
         // as they reach terminal commands (greenhouse decisions/0267, 0650).
         $config = MachineOverlay::sobre($config, $root);
+        $config = SecretOverlay::sobre($config, $root);
 
-        return SecretOverlay::sobre($config, $root);
+        return self::anchorStoragePath($config, $root);
+    }
+
+    /**
+     * Anchors relative `sqlite`/`file` `storage.path` values to `$root` so CLI, web front controllers
+     * (whose CWD is `public/`), and background workers resolve the same storage file regardless of CWD.
+     * Absolute paths, `:memory:`, stream/URI schemes, null bytes, and `..` traversal stay untouched.
+     *
+     * @param array<string, mixed> $config
+     *
+     * @return array<string, mixed>
+     */
+    private static function anchorStoragePath(array $config, string $root): array
+    {
+        if ($root === '' || !\is_array($config['storage'] ?? null)) {
+            return $config;
+        }
+
+        $driver = $config['storage']['driver'] ?? null;
+        $path = $config['storage']['path'] ?? null;
+        if (
+            !\is_string($driver)
+            || !\in_array(strtolower(trim($driver)), ['sqlite', 'file'], true)
+            || !\is_string($path)
+            || $path === ''
+        ) {
+            return $config;
+        }
+
+        $anchored = self::anchorRelativePath($path, $root);
+        if ($anchored !== null) {
+            $config['storage']['path'] = $anchored;
+        }
+
+        return $config;
+    }
+
+    private static function anchorRelativePath(string $path, string $root): ?string
+    {
+        if (
+            trim($path) === ''
+            || strtolower($path) === ':memory:'
+            || str_contains($path, "\0")
+            || str_starts_with($path, '/')
+            || str_starts_with($path, '\\')
+            || preg_match('/\A[A-Za-z]:/', $path) === 1
+            || str_contains($path, '://')
+            || stripos($path, 'file:') === 0
+        ) {
+            return null;
+        }
+
+        $normalized = str_replace('\\', '/', $path);
+        if (\in_array('..', explode('/', $normalized), true)) {
+            return null;
+        }
+
+        while (str_starts_with($normalized, './')) {
+            $normalized = substr($normalized, 2);
+        }
+        $relative = ltrim($normalized, '/');
+        if ($relative === '' || $relative === '.') {
+            return null;
+        }
+
+        return rtrim($root, '/\\') . '/' . $relative;
     }
 
     /** @return array{container: DIContainerInterface, plugins: list<class-string>} */

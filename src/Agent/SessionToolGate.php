@@ -196,7 +196,7 @@ final class SessionToolGate implements ToolCallGate, ToolCallRecorder, Execution
             $this->intent,
             $this->debtSignals,
         );
-        $this->recovery = new SessionProgressRecovery($this->sessions, $this->session);
+        $this->recovery = new SessionProgressRecovery($this->sessions, $this->session, $this->houseRoot);
     }
 
     /**

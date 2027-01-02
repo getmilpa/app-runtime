@@ -148,7 +148,9 @@ final class HtmlObservation
         $elems = $isScript ? ($html['blocked_inline_script_elements'] ?? 0) : ($html['blocked_inline_style_elements'] ?? 0);
         $attrs = $isScript ? ($html['blocked_inline_script_attrs'] ?? 0) : ($html['blocked_inline_style_attrs'] ?? 0);
         $noun = $isScript ? 'script' : 'style';
-        $externalTarget = $isScript ? 'an external script' : 'an external stylesheet';
+        $externalTarget = $isScript
+            ? 'an external script'
+            : 'an external stylesheet via DesignTokens::urls() / PublicPage';
 
         if ($attrs > 0 && $elems === 0) {
             $attrLabel = $isScript

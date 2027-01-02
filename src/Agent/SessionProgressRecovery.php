@@ -24,6 +24,7 @@ use Milpa\Command\Effect\Mutation;
 use Milpa\Command\Effect\ProfileComposition;
 use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
+use Milpa\EventStore\Event;
 
 /**
  * Uses the live progress receipt to identify blocked reads and the session history that can still be recovered.
@@ -35,6 +36,7 @@ final readonly class SessionProgressRecovery
     public function __construct(
         private SessionStore $sessions,
         private Session $session,
+        private ?string $houseRoot = null,
     ) {
     }
 
@@ -51,11 +53,17 @@ final readonly class SessionProgressRecovery
             ? $composicion->effective->mutation === Mutation::None
             : ! $this->launchesExecutableWork($operacion, $arguments);
 
+        if (!$lacksEffectiveMutation) {
+            return null;
+        }
+
+        $recovery = $this->activeRecoveryStream();
         if (
-            $lacksEffectiveMutation
-            && $this->recoveryState() === true
+            $recovery !== null
             && ! $this->readsOwnRecordedCall($operacion, $arguments)
             && ! self::isRouteObservation($operacion)
+            && ! self::isSandboxList($operacion)
+            && ! RecoverySourcePageTargets::isAllowedContinuation($operacion, $arguments, $recovery['stream'], $recovery['turnStartSeq'], $this->houseRoot)
         ) {
             return 'Progress recovery: the last window produced no evidence, no artifact and closed no todo, so more '
                 . 'reading is not on the table: read-only calls and probes stay refused until new progress is recorded. '
@@ -105,11 +113,14 @@ final readonly class SessionProgressRecovery
      */
     public function hiddenTools(array $tools, callable $operationFor, callable $isOwnLog): array
     {
-        if ($this->recoveryState() !== true) {
+        $recovery = $this->activeRecoveryStream();
+        if ($recovery === null) {
             return [];
         }
 
-        return array_values(array_filter($tools, function (string $tool) use ($operationFor, $isOwnLog): bool {
+        $hasInPlaySourcePage = RecoverySourcePageTargets::inPlay($recovery['stream'], $recovery['turnStartSeq'], $this->houseRoot) !== [];
+
+        return array_values(array_filter($tools, function (string $tool) use ($operationFor, $isOwnLog, $hasInPlaySourcePage): bool {
             $operation = $operationFor($tool);
 
             return $operation !== null
@@ -117,7 +128,9 @@ final readonly class SessionProgressRecovery
                 && ! $this->launchesExecutableWork($operation)
                 && ! $isOwnLog($operation)
                 && ! $this->isRecordedReader($operation)
-                && ! self::isRouteObservation($operation);
+                && ! self::isRouteObservation($operation)
+                && ! self::isSandboxList($operation)
+                && ! ($operation->name === 'source:page' && $hasInPlaySourcePage);
         }));
     }
 
@@ -135,6 +148,28 @@ final readonly class SessionProgressRecovery
      * cannot prove is one it does not impose.
      */
     private function recoveryState(): ?bool
+    {
+        $inspected = $this->inspectRecovery();
+
+        return $inspected === null ? null : $inspected['active'];
+    }
+
+    /**
+     * @return array{stream: list<Event>, turnStartSeq: int}|null
+     */
+    private function activeRecoveryStream(): ?array
+    {
+        $inspected = $this->inspectRecovery();
+
+        return $inspected !== null && $inspected['active']
+            ? ['stream' => $inspected['stream'], 'turnStartSeq' => $inspected['turnStartSeq']]
+            : null;
+    }
+
+    /**
+     * @return array{active: bool, stream: list<Event>, turnStartSeq: int}|null
+     */
+    private function inspectRecovery(): ?array
     {
         try {
             $stream = $this->sessions->stream($this->session->id);
@@ -154,8 +189,12 @@ final readonly class SessionProgressRecovery
             }
         }
 
-        return $stalled > $ended
-            && ProgressReceipt::of($stream, $stalled, $last)->progress !== ProgressReceipt::ADVANCING;
+        return [
+            'active' => $stalled > $ended
+                && ProgressReceipt::of($stream, $stalled, $last)->progress !== ProgressReceipt::ADVANCING,
+            'stream' => $stream,
+            'turnStartSeq' => $ended,
+        ];
     }
 
     /**
@@ -231,5 +270,11 @@ final readonly class SessionProgressRecovery
     private static function isRouteObservation(Operation $operation): bool
     {
         return $operation->name === 'route:observe';
+    }
+
+    /** Open-trial inventory is required to inspect, promote, or discard pending workspaces. */
+    private static function isSandboxList(Operation $operation): bool
+    {
+        return $operation->name === 'sandbox:list';
     }
 }

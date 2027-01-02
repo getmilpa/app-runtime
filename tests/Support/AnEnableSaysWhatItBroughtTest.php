@@ -14,8 +14,13 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Tests\Support;
 
+use Milpa\AppRuntime\Agent\Skill\SkillRegistry;
+use Milpa\AppRuntime\Operations\Agent\HouseAccess;
+use Milpa\AppRuntime\Operations\Agent\SkillShelf;
 use Milpa\AppRuntime\Support\Capabilities;
 use Milpa\Console\Rendering\PlainTextCliRenderer;
+use Milpa\Container\DIContainer;
+use Milpa\Runtime\Kernel;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -53,26 +58,51 @@ final class AnEnableSaysWhatItBroughtTest extends TestCase
         exec('rm -rf ' . escapeshellarg($this->root));
     }
 
-    /** @param array<string, array<string, mixed>> $contracts */
-    private function delivers(array $contracts): void
+    /**
+     * @param array<string, array<string, mixed>> $contracts
+     * @param array<string, ?string>              $types     optional Composer package `type` override per package (defaults to `milpa-capability`)
+     */
+    private function delivers(array $contracts, array $types = []): void
     {
-        $packages = array_map(static fn (string $name, array $contract): array => ['name' => $name, 'extra' => ['milpa' => ['capability' => $contract]]], array_keys($contracts), $contracts);
+        $packages = [];
+        foreach ($contracts as $name => $contract) {
+            $entry = ['name' => $name, 'extra' => ['milpa' => ['capability' => $contract]]];
+            $type = \array_key_exists($name, $types) ? $types[$name] : 'milpa-capability';
+            if ($type !== null) {
+                $entry['type'] = $type;
+            }
+            $packages[] = $entry;
+        }
         file_put_contents($this->root . '/vendor/composer/installed.json', json_encode(['packages' => $packages], \JSON_THROW_ON_ERROR));
     }
 
     /**
      * @param array<string, array<string, mixed>> $contracts what composer leaves in the vendor
      * @param array<string, mixed>|null           $index
+     * @param array<string, ?string>              $types
      *
      * @return array<string, mixed>
      */
-    private function enable(string $package, array $contracts, ?array $index = null): array
+    private function enable(string $package, array $contracts, ?array $index = null, array $types = []): array
     {
-        return Capabilities::install($package, $this->root . '/vendor', function () use ($contracts): array {
-            $this->delivers($contracts);
+        return Capabilities::install($package, $this->root . '/vendor', function () use ($contracts, $types): array {
+            $this->delivers($contracts, $types);
 
             return [0, []];
         }, index: $index, root: $this->root);
+    }
+
+    private function skillShelf(): SkillShelf
+    {
+        $container = new DIContainer();
+        $kernel = Kernel::boot(['container' => $container, 'root' => $this->root]);
+        $container->registerService(Kernel::class, $kernel);
+        $container->registerService(
+            SkillRegistry::class,
+            fn (string $root): SkillRegistry => SkillRegistry::forVendor($root, $root . '/vendor'),
+        );
+
+        return new SkillShelf(new HouseAccess($container));
     }
 
     public function testTheCatalogueSpeaksOfItselfUnderItsOwnName(): void
@@ -148,5 +178,165 @@ final class AnEnableSaysWhatItBroughtTest extends TestCase
         putenv(Capabilities::CLI_PREFIX_ENV . '=docker compose exec app');
 
         self::assertSame('run `docker compose exec app php bin/coa mcp` to use it', $this->enable('milpa/mcp-server', ['milpa/mcp-server' => ['id' => 'mcp', 'unlocks' => [self::MCP]]])['hint']);
+    }
+
+    public function testLibraryCapabilityEnableHintPointsToSkillAndClassesInsteadOfCoaList(): void
+    {
+        // Case 1: valid frontmatter with explicit `name:` + `description:` + body recommends `skill:load`.
+        mkdir($this->root . '/vendor/milpa/state-machine/skills/sm-dir', 0o700, true);
+        file_put_contents(
+            $this->root . '/vendor/milpa/state-machine/skills/sm-dir/SKILL.md',
+            "---\nname: state-machine\ndescription: State machine patterns.\n---\nBody\n",
+        );
+        $sm = $this->enable('milpa/state-machine', [
+            'milpa/state-machine' => [
+                'id' => 'state-machine',
+                'unlocks' => ['Milpa\\StateMachine\\StateMachine', 'Milpa\\StateMachine\\Transition'],
+                'briefing' => 'Declarative state machines over milpa/data.',
+            ],
+        ]);
+        self::assertTrue($sm['ok']);
+        self::assertSame([], $sm['registered']);
+        self::assertSame([], $sm['plugins_declared']);
+        self::assertStringContainsString('skill:load', (string) $sm['hint']);
+        self::assertStringContainsString('state-machine', (string) $sm['hint']);
+        self::assertStringContainsString('Milpa\\StateMachine\\StateMachine', (string) $sm['hint']);
+        self::assertStringNotContainsString('php bin/coa list', (string) $sm['hint']);
+        self::assertTrue($this->skillShelf()->load('state-machine')['ok'], 'recommended skill must actually load through SkillShelf');
+
+        // Case 2: valid frontmatter omitting `name:` (with `description:` + body) falls back to directory basename.
+        mkdir($this->root . '/vendor/milpa/telemetry/skills/telemetry', 0o700, true);
+        file_put_contents(
+            $this->root . '/vendor/milpa/telemetry/skills/telemetry/SKILL.md',
+            "---\ndescription: Structured telemetry spans and OTLP export.\n---\nBody\n",
+        );
+        $telemetry = $this->enable('milpa/telemetry', [
+            'milpa/telemetry' => [
+                'id' => 'telemetry',
+                'unlocks' => ['Milpa\\Telemetry\\TelemetryMiddleware'],
+                'briefing' => 'Structured spans and OTLP export.',
+            ],
+        ]);
+        self::assertTrue($telemetry['ok']);
+        self::assertStringContainsString('skill:load', (string) $telemetry['hint']);
+        self::assertStringContainsString('telemetry', (string) $telemetry['hint']);
+        self::assertStringNotContainsString('php bin/coa list', (string) $telemetry['hint']);
+        self::assertTrue($this->skillShelf()->load('telemetry')['ok']);
+
+        // Case 2b: Composer `type: library` (or omitted `type`) is excluded by SkillRegistry -> SkillShelf returns unknown skill
+        // and enable hint MUST NOT recommend `skill:load`, falling back to classes/briefing instead.
+        foreach (['type library' => 'library', 'omitted type' => null] as $label => $type) {
+            $this->delivers([]);
+            $excluded = $this->enable(
+                'milpa/telemetry',
+                [
+                    'milpa/telemetry' => [
+                        'id' => 'telemetry',
+                        'unlocks' => ['Milpa\\Telemetry\\TelemetryMiddleware'],
+                        'briefing' => 'Structured spans and OTLP export.',
+                    ],
+                ],
+                types: ['milpa/telemetry' => $type],
+            );
+            self::assertTrue($excluded['ok'], $label);
+            self::assertFalse($this->skillShelf()->load('telemetry')['ok'], $label);
+            self::assertStringNotContainsString('skill:load', (string) $excluded['hint'], "Must not emit skill:load for {$label}");
+            self::assertStringContainsString('Milpa\\Telemetry\\TelemetryMiddleware', (string) $excluded['hint'], $label);
+            self::assertStringContainsString('briefing', (string) $excluded['hint'], $label);
+            self::assertStringNotContainsString('php bin/coa list', (string) $excluded['hint'], $label);
+        }
+
+        // Case 2c: house homonymous override (`skills/local/SKILL.md` with `name: telemetry`) takes precedence over vendor:
+        // whether marked `disable-model-invocation: true` or replaced with a house-owned skill, fail closed and fall back.
+        mkdir($this->root . '/skills/local', 0o700, true);
+        file_put_contents(
+            $this->root . '/skills/local/SKILL.md',
+            "---\nname: telemetry\ndescription: Local user-only telemetry workflow.\ndisable-model-invocation: true\n---\nLocal instructions.\n",
+        );
+        $this->delivers([]);
+        $shadowedDisabled = $this->enable('milpa/telemetry', [
+            'milpa/telemetry' => [
+                'id' => 'telemetry',
+                'unlocks' => ['Milpa\\Telemetry\\TelemetryMiddleware'],
+                'briefing' => 'Structured spans and OTLP export.',
+            ],
+        ]);
+        self::assertTrue($shadowedDisabled['ok']);
+        $shelfResult = $this->skillShelf()->load('telemetry');
+        self::assertFalse($shelfResult['ok']);
+        self::assertStringContainsString('user-invocable only', (string) ($shelfResult['error'] ?? ''));
+        self::assertStringNotContainsString('skill:load', (string) $shadowedDisabled['hint']);
+        self::assertStringContainsString('Milpa\\Telemetry\\TelemetryMiddleware', (string) $shadowedDisabled['hint']);
+        self::assertStringContainsString('briefing', (string) $shadowedDisabled['hint']);
+
+        file_put_contents(
+            $this->root . '/skills/local/SKILL.md',
+            "---\nname: telemetry\ndescription: Local custom telemetry override.\n---\nDifferent house instructions.\n",
+        );
+        $this->delivers([]);
+        $shadowedHouse = $this->enable('milpa/telemetry', [
+            'milpa/telemetry' => [
+                'id' => 'telemetry',
+                'unlocks' => ['Milpa\\Telemetry\\TelemetryMiddleware'],
+                'briefing' => 'Structured spans and OTLP export.',
+            ],
+        ]);
+        self::assertTrue($shadowedHouse['ok']);
+        self::assertSame(SkillRegistry::HOUSE, SkillRegistry::forVendor($this->root, $this->root . '/vendor')->get('telemetry')?->origin);
+        self::assertStringNotContainsString('skill:load', (string) $shadowedHouse['hint']);
+        self::assertStringContainsString('Milpa\\Telemetry\\TelemetryMiddleware', (string) $shadowedHouse['hint']);
+        @unlink($this->root . '/skills/local/SKILL.md');
+        @rmdir($this->root . '/skills/local');
+        @rmdir($this->root . '/skills');
+
+        // Case 3: unloadable or non-model-invocable SKILL.md files MUST NOT recommend `skill:load` and instead fall back to classes/briefing.
+        $unloadableCases = [
+            'no frontmatter' => "# Telemetry skill without frontmatter\n",
+            'missing description' => "---\nname: web-security\n---\nBody\n",
+            'disable-model-invocation' => "---\nname: web-security\ndescription: User-only skill.\ndisable-model-invocation: true\n---\nBody\n",
+            'quoted name' => "---\nname: \"web-security\"\ndescription: Quoted name rejected by SkillShelf lookup.\n---\nBody\n",
+        ];
+        mkdir($this->root . '/vendor/milpa/web-security/skills/web-security', 0o700, true);
+        foreach ($unloadableCases as $label => $skillBody) {
+            file_put_contents($this->root . '/vendor/milpa/web-security/skills/web-security/SKILL.md', $skillBody);
+            $this->delivers([]);
+            $res = $this->enable('milpa/web-security', [
+                'milpa/web-security' => [
+                    'id' => 'web-security',
+                    'unlocks' => ['Milpa\\WebSecurity\\CsrfMiddleware'],
+                    'briefing' => 'PSR-15 CSRF and rate limiting.',
+                ],
+            ]);
+            self::assertTrue($res['ok'], $label);
+            self::assertStringNotContainsString('skill:load', (string) $res['hint'], "Must not emit skill:load for {$label}");
+            self::assertStringContainsString('Milpa\\WebSecurity\\CsrfMiddleware', (string) $res['hint'], $label);
+            self::assertStringContainsString('briefing', (string) $res['hint'], $label);
+            self::assertStringNotContainsString('php bin/coa list', (string) $res['hint'], $label);
+        }
+
+        // Case 4: library capability with no SKILL.md still points to unlocked classes/briefing, not coa list.
+        $scope = $this->enable('milpa/request-scope', [
+            'milpa/request-scope' => [
+                'id' => 'request-scope',
+                'unlocks' => ['Milpa\\RequestScope\\RequestScopeMiddleware'],
+                'briefing' => 'Per-request and per-job multi-tenant isolation.',
+            ],
+        ]);
+        self::assertTrue($scope['ok']);
+        self::assertStringContainsString('Milpa\\RequestScope\\RequestScopeMiddleware', (string) $scope['hint']);
+        self::assertStringContainsString('briefing', (string) $scope['hint']);
+        self::assertStringNotContainsString('php bin/coa list', (string) $scope['hint']);
+
+        // Negative control: capability that DOES register operations preserves the `php bin/coa list` hint!
+        $withOps = $this->enable('milpa/sql', [
+            'milpa/sql' => [
+                'id' => 'sql',
+                'operations' => ['Example\\Sql\\DbOperations'],
+                'unlocks' => ['Milpa\\Sql\\PdoConnection'],
+                'briefing' => 'SQL migrations.',
+            ],
+        ]);
+        self::assertTrue($withOps['ok']);
+        self::assertSame(self::LISTS, $withOps['hint']);
     }
 }

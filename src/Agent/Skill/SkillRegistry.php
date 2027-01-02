@@ -67,16 +67,57 @@ final class SkillRegistry
                 }
             }
         }
+        $this->loadPackages($root, $packages, $installed);
+    }
+
+    /**
+     * Discovers effective skills for a house root using `$vendorDir` (and its `composer/installed.json`)
+     * under the exact same package-type filter and house-last precedence rules as {@see self::__construct()}.
+     *
+     * @internal
+     */
+    public static function forVendor(string $root, string $vendorDir): self
+    {
+        $vendor = rtrim($vendorDir, '/\\');
+        $packages = self::PACKAGES;
+        foreach (self::installedCapabilitiesFromJson($vendor . '/composer/installed.json') as $package) {
+            if (!\in_array($package, $packages, true)) {
+                $packages[] = $package;
+            }
+        }
+        $paths = self::vendorPackagePaths($root, $vendor);
+        $lookup = static function (string $package) use ($vendor, $paths): ?string {
+            if (isset($paths[$package])) {
+                return $paths[$package];
+            }
+            $default = $vendor . '/' . $package;
+
+            return $vendor !== '' && is_dir($default) ? $default : null;
+        };
+
+        $registry = (new \ReflectionClass(self::class))->newInstanceWithoutConstructor();
+        $registry->loadPackages($root, $packages, $lookup);
+
+        return $registry;
+    }
+
+    /**
+     * @param list<string>              $packages
+     * @param \Closure(string): ?string $installed
+     */
+    private function loadPackages(string $root, array $packages, \Closure $installed): void
+    {
+        $this->skills = [];
         foreach ($packages as $package) {
             $path = $installed($package);
             if (\is_string($path) && $path !== '') {
-                $base = rtrim($path, '/');
+                $base = rtrim($path, '/\\');
                 $this->read($base . '/resources/skills', $package);
                 $this->read($base . '/skills', $package);
             }
         }
         // The house last: a name it repeats replaces the package's, whole.
-        $this->read(rtrim($root, '/') . '/skills', self::HOUSE);
+        $this->read(rtrim($root, '/\\') . '/skills', self::HOUSE);
         ksort($this->skills);
     }
 
@@ -213,22 +254,10 @@ final class SkillRegistry
      */
     private static function installedMilpaCapabilities(string $root): array
     {
-        $found = [];
-        $file = rtrim($root, '/') . '/vendor/composer/installed.json';
-        if (is_file($file)) {
-            $json = json_decode((string) @file_get_contents($file), true);
-            $packages = \is_array($json) ? (\is_array($json['packages'] ?? null) ? $json['packages'] : $json) : [];
-            foreach ($packages as $entry) {
-                if (!\is_array($entry)) {
-                    continue;
-                }
-                $name = $entry['name'] ?? null;
-                $type = $entry['type'] ?? null;
-                if (\is_string($name) && str_starts_with($name, 'milpa/') && $type === 'milpa-capability') {
-                    $found[$name] = true;
-                }
-            }
-        }
+        $found = array_fill_keys(
+            self::installedCapabilitiesFromJson(rtrim($root, '/\\') . '/vendor/composer/installed.json'),
+            true,
+        );
 
         try {
             if (class_exists(\Composer\InstalledVersions::class)) {
@@ -246,6 +275,77 @@ final class SkillRegistry
         sort($names);
 
         return $names;
+    }
+
+    /**
+     * Reads first-party `milpa/*` packages declaring `type: milpa-capability` from a Composer `installed.json`.
+     *
+     * @return list<string>
+     */
+    private static function installedCapabilitiesFromJson(string $file): array
+    {
+        if (!is_file($file)) {
+            return [];
+        }
+        $json = json_decode((string) @file_get_contents($file), true);
+        $packages = \is_array($json) ? (\is_array($json['packages'] ?? null) ? $json['packages'] : $json) : [];
+        $found = [];
+        foreach ($packages as $entry) {
+            if (!\is_array($entry)) {
+                continue;
+            }
+            $name = $entry['name'] ?? null;
+            $type = $entry['type'] ?? null;
+            if (\is_string($name) && str_starts_with($name, 'milpa/') && $type === 'milpa-capability') {
+                $found[$name] = true;
+            }
+        }
+
+        $names = array_keys($found);
+        sort($names);
+
+        return $names;
+    }
+
+    /**
+     * Reads Composer `install-path` overrides from `$vendor/composer/installed.json`, keeping
+     * only real directories inside the house root or vendor directory.
+     *
+     * @return array<string, string>
+     */
+    private static function vendorPackagePaths(string $root, string $vendor): array
+    {
+        $file = $vendor . '/composer/installed.json';
+        if ($vendor === '' || !is_file($file)) {
+            return [];
+        }
+        $json = json_decode((string) @file_get_contents($file), true);
+        $entries = \is_array($json) ? (\is_array($json['packages'] ?? null) ? $json['packages'] : $json) : [];
+        $composerDir = $vendor . '/composer';
+        $realVendor = realpath($vendor);
+        $realRoot = $root !== '' ? realpath($root) : false;
+        $paths = [];
+        foreach ($entries as $entry) {
+            if (!\is_array($entry)) {
+                continue;
+            }
+            $name = $entry['name'] ?? null;
+            $installPath = $entry['install-path'] ?? null;
+            if (!\is_string($name) || !\is_string($installPath) || $installPath === '' || str_contains($installPath, "\0")) {
+                continue;
+            }
+            $resolved = realpath($composerDir . '/' . $installPath);
+            if ($resolved === false || !is_dir($resolved)) {
+                continue;
+            }
+            $inVendor = $realVendor !== false && ($resolved === $realVendor || str_starts_with($resolved, $realVendor . '/'));
+            $inRoot = $realRoot !== false && ($resolved === $realRoot || str_starts_with($resolved, $realRoot . '/'));
+            if ($inVendor || $inRoot) {
+                $paths[$name] = $resolved;
+            }
+        }
+
+        return $paths;
     }
 
     /**

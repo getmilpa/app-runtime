@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Operations;
 
 use Milpa\AppRuntime\Support\AppRoot;
 use Milpa\AppRuntime\Support\HouseBootWitness;
+use Milpa\AppRuntime\Support\HttpConfigReader;
 use Milpa\AppRuntime\Support\Operations;
 use Milpa\Command\CommandProvider;
 use Milpa\Command\Effect\Authority;
@@ -303,29 +304,29 @@ final readonly class HttpExposureOperations implements CommandProvider
             return ['ok' => false, 'error' => $loaded['error']];
         }
 
-        $validationError = $this->validateExposableTargets($root, $targets);
+        [$validationError, $declaredPlugins] = $this->validateExposableTargets($root, $targets);
         if ($validationError !== null) {
             return $validationError;
         }
+
+        // Compute warnings before persistence from booted kernel plugins or the already-loaded plugin list,
+        // avoiding a duplicate `require config/plugins.php` and preventing any post-write crash.
+        $warnings = $preview
+            ? []
+            : HttpConfigReader::exposeWarnings($root, $loaded['middleware'], $this->container, $declaredPlugins);
 
         $current = $loaded['expose'];
         $added = array_values(array_filter(
             $targets,
             static fn (string $name): bool => !\in_array($name, $current, true),
         ));
-        if ($added === []) {
-            return [
-                'ok' => true,
-                ...($batch ? ['operations' => $targets] : ['operation' => $targets[0]]),
-                'declared_in' => 'config/http.php',
-                'already_exposed' => true,
-                'exposed' => $current,
-            ];
-        }
+        $result = $added === []
+            ? self::unchanged($batch, $targets, $current, 'already_exposed')
+            : $this->persist($root, $loaded['file'], $loaded['source'], [...$current, ...$added], $targets, $added, $batch, exposed: true, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
 
-        $updated = [...$current, ...$added];
-
-        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $targets, $added, $batch, exposed: true, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
+        return !$preview && ($result['ok'] ?? false) === true
+            ? HttpConfigReader::appendWarnings($result, $warnings)
+            : $result;
     }
 
     /**
@@ -333,11 +334,11 @@ final readonly class HttpExposureOperations implements CommandProvider
      *
      * @param non-empty-list<string> $targets
      *
-     * @return array<string, mixed>|null
+     * @return array{0: array<string, mixed>|null, 1: list<string>}
      */
-    private function validateExposableTargets(string $root, array $targets): ?array
+    private function validateExposableTargets(string $root, array $targets): array
     {
-        $declared = $this->declaredOperations($root);
+        [$declared, $declaredPlugins] = $this->declaredOperations($root);
         foreach ($targets as $name) {
             $operation = $declared[$name] ?? null;
             if (!$operation instanceof Operation) {
@@ -347,27 +348,27 @@ final readonly class HttpExposureOperations implements CommandProvider
                 ));
                 sort($httpCandidates);
 
-                return [
+                return [[
                     'ok' => false,
                     'error' => "Operation «{$name}» is not declared by this house's plugins or operations.",
                     'available_http_operations' => $httpCandidates,
-                ];
+                ], $declaredPlugins];
             }
 
             if (!$operation->supportsSurface('http')) {
-                return [
+                return [[
                     'ok' => false,
                     'error' => "Operation «{$name}» does not declare the 'http' surface and cannot be exposed in config/http.php.",
-                ];
+                ], $declaredPlugins];
             }
 
             $guardError = $this->guardRefusal($operation);
             if ($guardError !== null) {
-                return ['ok' => false, 'error' => $guardError];
+                return [['ok' => false, 'error' => $guardError], $declaredPlugins];
             }
         }
 
-        return null;
+        return [null, $declaredPlugins];
     }
 
     /**
@@ -396,13 +397,7 @@ final readonly class HttpExposureOperations implements CommandProvider
             static fn (string $name): bool => \in_array($name, $current, true),
         ));
         if ($removed === []) {
-            return [
-                'ok' => true,
-                ...($batch ? ['operations' => $targets] : ['operation' => $targets[0]]),
-                'declared_in' => 'config/http.php',
-                'already_absent' => true,
-                'exposed' => $current,
-            ];
+            return self::unchanged($batch, $targets, $current, 'already_absent');
         }
 
         $updated = array_values(array_filter(
@@ -411,6 +406,23 @@ final readonly class HttpExposureOperations implements CommandProvider
         ));
 
         return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $targets, $removed, $batch, exposed: false, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
+    }
+
+    /**
+     * @param non-empty-list<string> $targets
+     * @param list<string>           $current
+     *
+     * @return array<string, mixed>
+     */
+    private static function unchanged(bool $batch, array $targets, array $current, string $flag): array
+    {
+        return [
+            'ok' => true,
+            ...($batch ? ['operations' => $targets] : ['operation' => $targets[0]]),
+            'declared_in' => self::CONFIG_PATH,
+            $flag => true,
+            'exposed' => $current,
+        ];
     }
 
     /**
@@ -501,23 +513,7 @@ final readonly class HttpExposureOperations implements CommandProvider
      */
     public static function normalizeOpenApiPath(string $path): ?string
     {
-        $trimmed = trim($path);
-        if (
-            $trimmed === ''
-            || !str_starts_with($trimmed, '/')
-            || str_contains($trimmed, '?')
-            || str_contains($trimmed, '#')
-            || str_contains($trimmed, '{')
-            || str_contains($trimmed, '}')
-            || str_contains($trimmed, '//')
-            || preg_match('~\A/[A-Za-z0-9._/-]*\z~', $trimmed) !== 1
-        ) {
-            return null;
-        }
-
-        $normalized = rtrim($trimmed, '/');
-
-        return $normalized === '' ? null : $normalized;
+        return HttpConfigReader::normalizeOpenApiPath($path);
     }
 
     private function resolveRoot(): string
@@ -526,28 +522,28 @@ final readonly class HttpExposureOperations implements CommandProvider
     }
 
     /**
-     * @return array{file: string, source: string, expose: list<string>, openapi: string|false, error: ?string}
+     * @return array{file: string, source: string, expose: list<string>, middleware: mixed, openapi: string|false, error: ?string}
      */
     private function loadHttpConfig(string $root): array
     {
         $file = $root . '/config/http.php';
         if (!is_file($file)) {
-            return ['file' => $file, 'source' => '', 'expose' => [], 'openapi' => false, 'error' => 'config/http.php does not exist in this house.'];
+            return ['file' => $file, 'source' => '', 'expose' => [], 'middleware' => [], 'openapi' => false, 'error' => 'config/http.php does not exist in this house.'];
         }
 
         $source = file_get_contents($file);
         if ($source === false || trim($source) === '') {
-            return ['file' => $file, 'source' => '', 'expose' => [], 'openapi' => false, 'error' => 'Could not read config/http.php.'];
+            return ['file' => $file, 'source' => '', 'expose' => [], 'middleware' => [], 'openapi' => false, 'error' => 'Could not read config/http.php.'];
         }
 
         $config = require $file;
         if (!\is_array($config)) {
-            return ['file' => $file, 'source' => $source, 'expose' => [], 'openapi' => false, 'error' => 'config/http.php must return an array.'];
+            return ['file' => $file, 'source' => $source, 'expose' => [], 'middleware' => [], 'openapi' => false, 'error' => 'config/http.php must return an array.'];
         }
 
         $expose = $config['expose'] ?? [];
         if (!\is_array($expose) || !array_is_list($expose) || array_filter($expose, 'is_string') !== $expose) {
-            return ['file' => $file, 'source' => $source, 'expose' => [], 'openapi' => false, 'error' => "config/http.php 'expose' must be a list of operation names."];
+            return ['file' => $file, 'source' => $source, 'expose' => [], 'middleware' => [], 'openapi' => false, 'error' => "config/http.php 'expose' must be a list of operation names."];
         }
 
         $rawOpenApi = $config['openapi'] ?? false;
@@ -556,17 +552,17 @@ final readonly class HttpExposureOperations implements CommandProvider
         } elseif (\is_string($rawOpenApi) && trim($rawOpenApi) !== '') {
             $openapi = self::normalizeOpenApiPath($rawOpenApi) ?? false;
         } else {
-            return ['file' => $file, 'source' => $source, 'expose' => $expose, 'openapi' => false, 'error' => "config/http.php 'openapi' must be false or a literal GET path string."];
+            return ['file' => $file, 'source' => $source, 'expose' => $expose, 'middleware' => [], 'openapi' => false, 'error' => "config/http.php 'openapi' must be false or a literal GET path string."];
         }
 
-        return ['file' => $file, 'source' => $source, 'expose' => $expose, 'openapi' => $openapi, 'error' => null];
+        return ['file' => $file, 'source' => $source, 'expose' => $expose, 'middleware' => $config['middleware'] ?? [], 'openapi' => $openapi, 'error' => null];
     }
 
     /**
      * Mirrors `OperationsHttpPlugin::exposed()`: inspects operations declared by `config/plugins.php`
      * and `config/operations.php` so every admitted name resolves identically at boot.
      *
-     * @return array<string, Operation>
+     * @return array{0: array<string, Operation>, 1: list<string>}
      */
     private function declaredOperations(string $root): array
     {
@@ -584,7 +580,7 @@ final readonly class HttpExposureOperations implements CommandProvider
             $byName[$operation->name] = $operation;
         }
 
-        return $byName;
+        return [$byName, $classes];
     }
 
     /**
