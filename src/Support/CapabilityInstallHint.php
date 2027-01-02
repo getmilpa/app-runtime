@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Support;
 
+use Milpa\AppRuntime\Agent\Skill\SkillRegistry;
+
 /**
  * Formats the next-step hint returned after {@see CapabilityInstaller} wires a capability.
  *
@@ -109,7 +111,12 @@ final class CapabilityInstallHint
 
     private static function detectSkillName(string $package, ?string $vendorDir): ?string
     {
-        if ($vendorDir === null || $vendorDir === '' || !CapabilityIndex::packageName($package)) {
+        if (
+            $vendorDir === null
+            || $vendorDir === ''
+            || !CapabilityIndex::packageName($package)
+            || !str_starts_with($package, 'milpa/')
+        ) {
             return null;
         }
 
@@ -121,7 +128,7 @@ final class CapabilityInstallHint
         sort($files, \SORT_STRING);
 
         foreach ($files as $file) {
-            $name = self::readSkillName($file);
+            $name = self::readSkillName($file, $package);
             if ($name !== null) {
                 return $name;
             }
@@ -130,23 +137,24 @@ final class CapabilityInstallHint
         return null;
     }
 
-    private static function readSkillName(string $file): ?string
+    /**
+     * Parses a candidate `SKILL.md` with {@see SkillRegistry::parse()} so `skill:load` is recommended
+     * only when `SkillShelf::load()` will actually resolve and admit the skill for the model.
+     */
+    private static function readSkillName(string $file, string $package): ?string
     {
         $content = @file_get_contents($file);
-        if (\is_string($content) && preg_match('/\A---\R(.*?)\R---(?:\R|\z)/s', trim($content), $front) === 1) {
-            foreach (preg_split('/\R/', $front[1]) ?: [] as $line) {
-                if (preg_match('/\A\s*name\s*:\s*(.+?)\s*\z/i', $line, $match) === 1) {
-                    $candidate = trim($match[1], " \t\"'");
-                    if (preg_match(self::SKILL_NAME_PATTERN, $candidate) === 1) {
-                        return $candidate;
-                    }
-                }
-            }
+        if (!\is_string($content)) {
+            return null;
         }
 
-        $dirName = basename(\dirname($file));
+        $dir = \dirname($file);
+        $skill = SkillRegistry::parse($content, basename($dir), $dir, $package);
+        if ($skill === null || !$skill->modelInvocable || $skill->body === '') {
+            return null;
+        }
 
-        return preg_match(self::SKILL_NAME_PATTERN, $dirName) === 1 ? $dirName : null;
+        return preg_match(self::SKILL_NAME_PATTERN, $skill->name) === 1 ? $skill->name : null;
     }
 
     /**

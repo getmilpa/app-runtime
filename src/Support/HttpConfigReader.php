@@ -47,8 +47,9 @@ final class HttpConfigReader
     private const string RATE_LIMIT_MIDDLEWARE = 'Milpa\\WebSecurity\\RateLimitMiddleware';
 
     /**
-     * Reads a PHP configuration file in an isolated output buffer so noisy or throwing files never leak stdout
-     * or corrupt the caller's output-buffering stack.
+     * Reads a PHP configuration file inside a removable output buffer and discards output still retained
+     * in removable buffers opened during the include (cannot suppress output already flushed via explicit
+     * `ob_flush()`/`ob_end_flush()`), restoring the caller's output-buffering level on normal return or throw.
      *
      * @return array{present: bool, config: ?array<mixed>}
      */
@@ -85,7 +86,7 @@ final class HttpConfigReader
     /**
      * Summarizes `config/http.php`, middleware flags, and concrete security gaps fail-closed for `house:context`.
      *
-     * @param list<string>|null $bootedPluginClasses booted plugin class names when a kernel is available
+     * @param list<string>|null $bootedPluginClasses booted plugin class names from the active kernel, or null when unbooted
      *
      * @return HttpSummary
      */
@@ -102,7 +103,7 @@ final class HttpConfigReader
                 'exposedCount' => 0,
                 'exposedAll' => false,
                 'openapi' => false,
-                'warnings' => self::securityWarnings($root, $middleware, hasExposed: false, bootedPluginClasses: $bootedPluginClasses),
+                'warnings' => self::securityWarnings($root, $middleware, hasExposed: false, activePluginClasses: $bootedPluginClasses),
             ];
         }
 
@@ -118,7 +119,7 @@ final class HttpConfigReader
                 'exposedCount' => 0,
                 'exposedAll' => false,
                 'openapi' => false,
-                'warnings' => self::securityWarnings($root, $middleware, hasExposed: false, bootedPluginClasses: $bootedPluginClasses),
+                'warnings' => self::securityWarnings($root, $middleware, hasExposed: false, activePluginClasses: $bootedPluginClasses),
             ];
         }
         [$exposedCount, $exposedAll] = $parsedExpose;
@@ -130,13 +131,13 @@ final class HttpConfigReader
             'exposedCount' => $exposedCount,
             'exposedAll' => $exposedAll,
             'openapi' => self::normalizeOpenApiPath($config['openapi'] ?? null) !== null,
-            'warnings' => self::securityWarnings($root, $middleware, hasExposed: $exposedCount > 0 || $exposedAll, bootedPluginClasses: $bootedPluginClasses),
+            'warnings' => self::securityWarnings($root, $middleware, hasExposed: $exposedCount > 0 || $exposedAll, activePluginClasses: $bootedPluginClasses),
         ];
     }
 
     /**
-     * Detects security and observability middleware presence strictly from class-strings or object class names,
-     * triggering zero autoloading.
+     * Detects trusted security and observability middleware strictly from exact normalized class-strings
+     * or object class names, rejecting whitespace-padded or unknown names and triggering zero autoloading.
      *
      * @return MiddlewareSummary
      */
@@ -157,7 +158,7 @@ final class HttpConfigReader
             if ($class === null) {
                 continue;
             }
-            if ($class === self::CSRF_MIDDLEWARE || $class === self::CSRF_GUARD || str_ends_with($class, '\\CsrfMiddleware')) {
+            if ($class === self::CSRF_MIDDLEWARE || $class === self::CSRF_GUARD) {
                 $summary['hasCsrf'] = true;
             }
             if ($class === self::REQUEST_SCOPE_MIDDLEWARE) {
@@ -176,17 +177,17 @@ final class HttpConfigReader
 
     /**
      * Emits concrete security/observability wiring warnings when active plugins or installed packages lack
-     * their corresponding middleware in `config/http.php`.
+     * their corresponding middleware in `config/http.php`. Never re-includes `config/plugins.php`.
      *
      * @param MiddlewareSummary $middleware
-     * @param list<string>|null $bootedPluginClasses
+     * @param list<string>|null $activePluginClasses
      *
      * @return list<string>
      */
-    public static function securityWarnings(string $root, array $middleware, bool $hasExposed, ?array $bootedPluginClasses = null): array
+    public static function securityWarnings(string $root, array $middleware, bool $hasExposed, ?array $activePluginClasses = null): array
     {
         $warnings = [];
-        if (!$middleware['hasCsrf'] && self::isPasskeyPluginActive($root, $bootedPluginClasses)) {
+        if (!$middleware['hasCsrf'] && self::hasPlugin($activePluginClasses, self::PASSKEY_PLUGIN)) {
             $warnings[] = "PasskeyPlugin mounts cookie sessions without CsrfMiddleware in config/http.php 'middleware'.";
         }
 
@@ -204,20 +205,36 @@ final class HttpConfigReader
     }
 
     /**
-     * Appends concrete middleware security/observability warnings to a successful non-preview `http:expose` receipt.
+     * Computes `http:expose` security warnings before persistence using booted kernel plugins when present,
+     * otherwise the already-read declared plugin list (never re-requiring `config/plugins.php`).
+     *
+     * @param list<string> $declaredPlugins
+     *
+     * @return list<string>
+     */
+    public static function exposeWarnings(string $root, mixed $middleware, DIContainerInterface $container, array $declaredPlugins): array
+    {
+        $activePlugins = $declaredPlugins;
+        if ($container->has(Kernel::class)) {
+            $kernel = $container->get(Kernel::class);
+            if ($kernel instanceof Kernel) {
+                $activePlugins = array_column(BootedPlugins::catalogue($kernel), 'class');
+            }
+        }
+
+        return self::securityWarnings($root, self::middlewareSummary($middleware), hasExposed: true, activePluginClasses: $activePlugins);
+    }
+
+    /**
+     * Appends pre-computed security warnings to a successful non-preview `http:expose` receipt.
      *
      * @param array<string, mixed> $result
+     * @param list<string>         $warnings
      *
      * @return array<string, mixed>
      */
-    public static function attachExposeWarnings(string $root, mixed $middleware, array $result, DIContainerInterface $container): array
+    public static function appendWarnings(array $result, array $warnings): array
     {
-        $booted = null;
-        if ($container->has(Kernel::class)) {
-            $kernel = $container->get(Kernel::class);
-            $booted = $kernel instanceof Kernel ? array_column(BootedPlugins::catalogue($kernel), 'class') : null;
-        }
-        $warnings = self::securityWarnings($root, self::middlewareSummary($middleware), hasExposed: true, bootedPluginClasses: $booted);
         if ($warnings === []) {
             return $result;
         }
@@ -284,27 +301,18 @@ final class HttpConfigReader
     }
 
     /**
-     * Checks whether `PasskeyPlugin` is active without triggering any autoload.
+     * Checks whether `$target` appears in `$plugins` without triggering any autoload.
      *
-     * @param list<string>|null $bootedPluginClasses
+     * @param list<string>|null $plugins
      */
-    private static function isPasskeyPluginActive(string $root, ?array $bootedPluginClasses): bool
+    private static function hasPlugin(?array $plugins, string $target): bool
     {
-        if ($bootedPluginClasses !== null) {
-            foreach ($bootedPluginClasses as $class) {
-                if (ltrim(trim($class), '\\') === self::PASSKEY_PLUGIN) {
-                    return true;
-                }
-            }
-        }
-
-        $declared = self::readIsolated(rtrim($root, '/\\') . '/config/plugins.php')['config'];
-        if ($declared === null) {
+        if ($plugins === null) {
             return false;
         }
 
-        foreach ($declared as $entry) {
-            if (self::classNameOf($entry) === self::PASSKEY_PLUGIN) {
+        foreach ($plugins as $entry) {
+            if (self::classNameOf($entry) === $target) {
                 return true;
             }
         }
@@ -317,8 +325,8 @@ final class HttpConfigReader
         if (\is_object($entry)) {
             return ltrim($entry::class, '\\');
         }
-        if (\is_string($entry)) {
-            $normalized = ltrim(trim($entry), '\\');
+        if (\is_string($entry) && $entry !== '' && $entry === trim($entry)) {
+            $normalized = ltrim($entry, '\\');
 
             return $normalized !== '' ? $normalized : null;
         }

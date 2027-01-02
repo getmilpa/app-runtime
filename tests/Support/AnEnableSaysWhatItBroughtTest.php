@@ -152,7 +152,7 @@ final class AnEnableSaysWhatItBroughtTest extends TestCase
 
     public function testLibraryCapabilityEnableHintPointsToSkillAndClassesInsteadOfCoaList(): void
     {
-        // Case 1: library capability with skill frontmatter name + unlocked classes + briefing.
+        // Case 1: valid frontmatter with explicit `name:` + `description:` + body recommends `skill:load`.
         mkdir($this->root . '/vendor/milpa/state-machine/skills/sm-dir', 0o700, true);
         file_put_contents(
             $this->root . '/vendor/milpa/state-machine/skills/sm-dir/SKILL.md',
@@ -173,11 +173,11 @@ final class AnEnableSaysWhatItBroughtTest extends TestCase
         self::assertStringContainsString('Milpa\\StateMachine\\StateMachine', (string) $sm['hint']);
         self::assertStringNotContainsString('php bin/coa list', (string) $sm['hint']);
 
-        // Case 2: library capability with SKILL.md lacking frontmatter name falls back to directory basename.
+        // Case 2: valid frontmatter omitting `name:` (with `description:` + body) falls back to directory basename.
         mkdir($this->root . '/vendor/milpa/telemetry/skills/telemetry', 0o700, true);
         file_put_contents(
             $this->root . '/vendor/milpa/telemetry/skills/telemetry/SKILL.md',
-            "# Telemetry skill without frontmatter\n",
+            "---\ndescription: Structured telemetry spans and OTLP export.\n---\nBody\n",
         );
         $telemetry = $this->enable('milpa/telemetry', [
             'milpa/telemetry' => [
@@ -191,7 +191,32 @@ final class AnEnableSaysWhatItBroughtTest extends TestCase
         self::assertStringContainsString('telemetry', (string) $telemetry['hint']);
         self::assertStringNotContainsString('php bin/coa list', (string) $telemetry['hint']);
 
-        // Case 3: library capability with no SKILL.md still points to unlocked classes/briefing, not coa list.
+        // Case 3: unloadable or non-model-invocable SKILL.md files MUST NOT recommend `skill:load` and instead fall back to classes/briefing.
+        $unloadableCases = [
+            'no frontmatter' => "# Telemetry skill without frontmatter\n",
+            'missing description' => "---\nname: web-security\n---\nBody\n",
+            'disable-model-invocation' => "---\nname: web-security\ndescription: User-only skill.\ndisable-model-invocation: true\n---\nBody\n",
+            'quoted name' => "---\nname: \"web-security\"\ndescription: Quoted name rejected by SkillShelf lookup.\n---\nBody\n",
+        ];
+        mkdir($this->root . '/vendor/milpa/web-security/skills/web-security', 0o700, true);
+        foreach ($unloadableCases as $label => $skillBody) {
+            file_put_contents($this->root . '/vendor/milpa/web-security/skills/web-security/SKILL.md', $skillBody);
+            $this->delivers([]);
+            $res = $this->enable('milpa/web-security', [
+                'milpa/web-security' => [
+                    'id' => 'web-security',
+                    'unlocks' => ['Milpa\\WebSecurity\\CsrfMiddleware'],
+                    'briefing' => 'PSR-15 CSRF and rate limiting.',
+                ],
+            ]);
+            self::assertTrue($res['ok'], $label);
+            self::assertStringNotContainsString('skill:load', (string) $res['hint'], "Must not emit skill:load for {$label}");
+            self::assertStringContainsString('Milpa\\WebSecurity\\CsrfMiddleware', (string) $res['hint'], $label);
+            self::assertStringContainsString('briefing', (string) $res['hint'], $label);
+            self::assertStringNotContainsString('php bin/coa list', (string) $res['hint'], $label);
+        }
+
+        // Case 4: library capability with no SKILL.md still points to unlocked classes/briefing, not coa list.
         $scope = $this->enable('milpa/request-scope', [
             'milpa/request-scope' => [
                 'id' => 'request-scope',

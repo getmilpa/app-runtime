@@ -16,9 +16,12 @@ namespace Milpa\AppRuntime\Tests\Operations;
 
 use Milpa\AppRuntime\Operations\AgentOperations;
 use Milpa\AppRuntime\Support\Capabilities;
+use Milpa\AppRuntime\Support\EffectiveStorage;
 use Milpa\AppRuntime\Support\Events;
 use Milpa\AppRuntime\Support\Foundation;
+use Milpa\AppRuntime\Support\HttpConfigReader;
 use Milpa\AppRuntime\Support\Operations;
+use Milpa\AppRuntime\Web\PasskeyPlugin;
 use Milpa\Attributes\PluginMetadata;
 use Milpa\Command\Operation;
 use Milpa\Container\DIContainer;
@@ -27,7 +30,6 @@ use Milpa\EventStore\FileEventStore;
 use Milpa\Http\HttpMethod;
 use Milpa\Http\Routing\HandlerReference;
 use Milpa\Http\Routing\Route;
-use Milpa\AppRuntime\Support\EffectiveStorage;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Interfaces\Plugin\PluginInterface;
 use Milpa\Runtime\Http\RouteProviderInterface;
@@ -97,8 +99,13 @@ final class HouseContextReadTest extends TestCase
         exec('rm -rf ' . escapeshellarg($this->root));
     }
 
-    /** Boots a real kernel over the fixture root and returns the operations facade plus the kernel. */
-    private function booted(bool $declaresStorage = true): AgentOperations
+    /**
+     * Boots a real kernel over the fixture root and returns the operations facade.
+     *
+     * @param list<class-string>   $plugins
+     * @param array<string, mixed> $extraConfig
+     */
+    private function booted(bool $declaresStorage = true, array $plugins = [HouseContextRoutedPlugin::class], array $extraConfig = []): AgentOperations
     {
         $container = new DIContainer();
         // A real event store, so the session notebook exists deterministically in this fixture.
@@ -107,10 +114,11 @@ final class HouseContextReadTest extends TestCase
             'root' => $this->root,
             'container' => $container,
             'toolRegistry' => new ToolRegistry(new NullLogger()),
-            'plugins' => [HouseContextRoutedPlugin::class],
+            'plugins' => $plugins,
             'config' => [
                 'app' => ['name' => 'context-house'],
                 ...($declaresStorage ? ['storage' => ['driver' => 'file', 'path' => 'var/data/app.json']] : []),
+                ...$extraConfig,
             ],
         ]);
         $container->registerService(Kernel::class, $kernel);
@@ -319,11 +327,10 @@ final class HouseContextReadTest extends TestCase
 
     public function testHttpSummaryDetectsMiddlewareFlagsSecurityWarningsAndTriggersZeroAutoloads(): void
     {
-        $ops = $this->booted();
         mkdir($this->root . '/vendor/composer', 0o700, true);
         file_put_contents(
             $this->root . '/config/plugins.php',
-            "<?php\nreturn [\\Milpa\\AppRuntime\\Web\\PasskeyPlugin::class];\n",
+            "<?php\nreturn [\\" . PasskeyPlugin::class . "::class];\n",
         );
         file_put_contents(
             $this->root . '/vendor/composer/installed.json',
@@ -333,8 +340,19 @@ final class HouseContextReadTest extends TestCase
             ]], \JSON_THROW_ON_ERROR),
         );
 
-        // With 0 exposed ops: PasskeyPlugin warning fires, but request-scope/telemetry do NOT (nothing exposed yet).
+        // Regression control: when the booted kernel does NOT include PasskeyPlugin, disk config/plugins.php
+        // MUST NOT cause a false "PasskeyPlugin mounts cookie sessions" warning!
+        $withoutPasskey = $this->booted(plugins: [HouseContextRoutedPlugin::class]);
         file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => [], 'middleware' => []];\n");
+        self::assertSame([], $withoutPasskey->houseContext()['http']['warnings']);
+
+        // Booted kernel WITH PasskeyPlugin active:
+        $ops = $this->booted(
+            plugins: [HouseContextRoutedPlugin::class, PasskeyPlugin::class],
+            extraConfig: ['passkey' => ['rpId' => 'localhost']],
+        );
+
+        // With 0 exposed ops: PasskeyPlugin warning fires, but request-scope/telemetry do NOT (nothing exposed yet).
         $unexposed = $ops->houseContext()['http'];
         self::assertSame(
             ["PasskeyPlugin mounts cookie sessions without CsrfMiddleware in config/http.php 'middleware'."],
@@ -370,19 +388,30 @@ PHP);
         );
         self::assertSame([], $wired['warnings']);
 
-        // Milpa\Auth\Http\CsrfGuard and custom *\CsrfMiddleware also satisfy hasCsrf.
-        foreach (['Milpa\\Auth\\Http\\CsrfGuard', '\\App\\Http\\CsrfMiddleware'] as $csrfClass) {
+        // Milpa\Auth\Http\CsrfGuard (with or without leading \) also satisfies hasCsrf.
+        foreach (['Milpa\\Auth\\Http\\CsrfGuard', '\\Milpa\\Auth\\Http\\CsrfGuard'] as $csrfClass) {
             file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => [], 'middleware' => [" . var_export($csrfClass, true) . "]];\n");
             $checked = $ops->houseContext()['http'];
             self::assertTrue($checked['middleware']['hasCsrf'], $csrfClass);
             self::assertSame([], $checked['warnings']);
         }
 
-        // Zero-autoload proof in a clean subprocess: inspecting config/http.php + config/plugins.php never autoloads PasskeyPlugin.
+        // Precision negative controls: unknown *\\CsrfMiddleware and whitespace-padded names MUST return hasCsrf: false!
+        foreach ([
+            'Example\\CsrfMiddleware',
+            'App\\Http\\CsrfMiddleware',
+            ' Milpa\\WebSecurity\\CsrfMiddleware ',
+            'Milpa\\WebSecurity\\CsrfMiddleware ',
+        ] as $untrustedOrPadded) {
+            $summary = HttpConfigReader::middlewareSummary([$untrustedOrPadded]);
+            self::assertFalse($summary['hasCsrf'], 'Must reject untrusted or padded CSRF class: ' . var_export($untrustedOrPadded, true));
+        }
+
+        // Zero-autoload proof in a clean subprocess: inspecting config/http.php with PasskeyPlugin class-string never autoloads PasskeyPlugin.
         $autoload = \dirname(__DIR__, 2) . '/vendor/autoload.php';
         $script = <<<'PHP'
 require $argv[1];
-$summary = \Milpa\AppRuntime\Support\HttpConfigReader::summary($argv[2]);
+$summary = \Milpa\AppRuntime\Support\HttpConfigReader::summary($argv[2], [\Milpa\AppRuntime\Web\PasskeyPlugin::class]);
 echo json_encode([
     'passkey_loaded' => class_exists(\Milpa\AppRuntime\Web\PasskeyPlugin::class, false),
     'warnings' => $summary['warnings'],

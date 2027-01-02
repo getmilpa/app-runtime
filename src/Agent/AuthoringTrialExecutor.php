@@ -104,20 +104,27 @@ final class AuthoringTrialExecutor
 
     /**
      * Discards a newly created failed trial only when its working copy is verified unchanged,
-     * swallowing cleanup failures so the original authoring error is never masked.
+     * swallowing cleanup warnings/errors so the original authoring error is never masked, and
+     * confirming the directory actually disappeared on disk before reporting it discarded.
      */
     private static function discardIfUnchanged(TrialWorkspace $workspace, string $root): bool
     {
+        $base = $workspace->baseDirectory();
+        set_error_handler(static fn (): bool => true);
         try {
             if ($workspace->diff() !== []) {
                 return false;
             }
             $workspace->discard();
             @rmdir(rtrim($root, '/\\') . '/var/trials');
-
-            return true;
         } catch (\Throwable) {
             return false;
+        } finally {
+            restore_error_handler();
         }
+
+        clearstatcache(true, $base);
+
+        return !file_exists($base) && !is_link($base);
     }
 }

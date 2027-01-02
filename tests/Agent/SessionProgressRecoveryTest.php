@@ -505,6 +505,105 @@ final class SessionProgressRecoveryTest extends TestCase
         self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Panel/Other.php', 'offset' => 100], null));
     }
 
+    public function testSourcePageContinuationEnforcesExactWorkspaceScopeTuple(): void
+    {
+        $sourcePage = new Operation('source:page', 'Read source pages.', null, effects: EffectProfile::readOnly());
+        $this->stall();
+
+        // 1. Trial-scoped pagination: SourcePageHandler returns `var/trials/A/copy/src/Plugins/Club/Services/Rules.php`.
+        $this->store->recordToolCall(
+            's',
+            'source_page',
+            ['workspace' => 'A', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 0],
+            (string) json_encode([
+                'ok' => true,
+                'path' => 'var/trials/A/copy/src/Plugins/Club/Services/Rules.php',
+                'offset' => 0,
+                'next_offset' => 91,
+                'total_bytes' => 400,
+                'next_cursor' => 'tok-a',
+            ]),
+            true,
+            false,
+        );
+
+        // Positive controls: repeating exact `(workspace: A, relativePath)` or direct `var/trials/A/copy/...` is ALLOWED.
+        self::assertNull($this->recovery->refusal($sourcePage, ['workspace' => 'A', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null));
+        self::assertNull($this->recovery->refusal($sourcePage, ['path' => 'var/trials/A/copy/src/Plugins/Club/Services/Rules.php', 'offset' => 91], null));
+
+        // Negative controls: house scope, sibling workspace B, or conflicting workspace vs path prefix are DENIED.
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'B', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'B', 'path' => 'var/trials/A/copy/src/Plugins/Club/Services/Rules.php', 'offset' => 91], null));
+
+        // 2. House-level pagination must NOT open trial copies.
+        $this->store->recordToolCall(
+            's',
+            'source_page',
+            ['path' => 'src/Plugins/Club/Services/Ledger.php', 'offset' => 0],
+            (string) json_encode([
+                'ok' => true,
+                'path' => 'src/Plugins/Club/Services/Ledger.php',
+                'offset' => 0,
+                'next_offset' => 91,
+                'total_bytes' => 400,
+                'next_cursor' => 'tok-h',
+            ]),
+            true,
+            false,
+        );
+        self::assertNull($this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Services/Ledger.php', 'offset' => 91], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'A', 'path' => 'src/Plugins/Club/Services/Ledger.php', 'offset' => 91], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'var/trials/A/copy/src/Plugins/Club/Services/Ledger.php', 'offset' => 91], null));
+    }
+
+    public function testFailedAuthoringUsesExactSummarySubjectWithoutWildcardAndRefusesAmbiguousClass(): void
+    {
+        $sourcePage = new Operation('source:page', 'Read source pages.', null, effects: EffectProfile::readOnly());
+        $tools = ['source_page' => $sourcePage];
+        $resolve = static fn (string $name): ?Operation => $tools[$name] ?? null;
+        $this->stall();
+
+        // 1. Ambiguous-class refusal from EditHandler MUST open ZERO files (source_page stays hidden and all paths denied).
+        $this->store->recordToolCall(
+            's',
+            'edit',
+            ['plugin' => 'Club', 'class' => 'Rules', 'edits' => [['find' => 'a', 'replace' => 'b']]],
+            (string) json_encode([
+                'ok' => false,
+                'error' => 'class «Rules» is ambiguous in plugin «Club» — pass a qualified name to pick one: Entities\\Rules, Services\\Rules',
+            ]),
+            false,
+            true,
+        );
+        self::assertSame(['source_page'], $this->recovery->hiddenTools(['source_page'], $resolve, static fn (): bool => false));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 50], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Entities/Rules.php', 'offset' => 50], null));
+
+        // 2. When summary.subject is present on a trial-scoped failure, ONLY that exact (scope, subject) opens —
+        // sibling Entities/Rules.php, tests/Plugins/Club/Services/Rules.php, house copy, and workspace B all stay DENIED.
+        $this->store->recordToolCall(
+            's',
+            'implement',
+            ['plugin' => 'Club', 'class' => 'Rules', 'workspace' => 'A'],
+            (string) json_encode([
+                'ok' => false,
+                'ran_in_trial' => true,
+                'workspace' => 'A',
+                'summary' => ['subject' => 'src/Plugins/Club/Services/Rules.php'],
+            ]),
+            false,
+            true,
+        );
+        self::assertSame([], $this->recovery->hiddenTools(['source_page'], $resolve, static fn (): bool => false));
+        self::assertNull($this->recovery->refusal($sourcePage, ['workspace' => 'A', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 50], null));
+        self::assertNull($this->recovery->refusal($sourcePage, ['path' => 'var/trials/A/copy/src/Plugins/Club/Services/Rules.php', 'offset' => 50], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'A', 'path' => 'src/Plugins/Club/Entities/Rules.php', 'offset' => 50], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'A', 'path' => 'tests/Plugins/Club/Services/Rules.php', 'offset' => 50], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 50], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'B', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 50], null));
+    }
+
     /** The three ways the recovery is asked for, which must never tell different stories. */
     private function assertRecovering(bool $expected, string $when): void
     {

@@ -204,4 +204,48 @@ final class AuthoringTrialAutoDiscardTest extends TestCase
         self::assertNull(TrialWorkspace::open($this->root, (string) $freshFailed['workspace']));
         self::assertSame([$existing->id], TrialWorkspace::ids($this->root), 'sibling workspace remains untouched');
     }
+
+    public function testFailedDiscardOnReadOnlyTrialsParentDoesNotClaimDiscardedAndPreservesAllowedNext(): void
+    {
+        $trialsDir = $this->root . '/var/trials';
+        mkdir($trialsDir, 0o700, true);
+        chmod($trialsDir, 0o500);
+        clearstatcache(true, $trialsDir);
+        $canEnforceReadOnly = !is_writable($trialsDir);
+        chmod($trialsDir, 0o700);
+        if (!$canEnforceReadOnly) {
+            self::markTestSkipped('Requires a non-root user so chmod 0500 enforces read-only parent directory.');
+        }
+
+        // Fake launcher that passes the availability probe, then during the real trial run returns the
+        // structured failure and locks var/trials read-only so discard() cannot remove the trial dir.
+        $bwrap = $this->root . '/lock-after-run-bwrap';
+        $quotedTrials = escapeshellarg($trialsDir);
+        file_put_contents(
+            $bwrap,
+            "#!/bin/sh\nif ls {$quotedTrials}/w* >/dev/null 2>&1; then\n  printf '{\"ok\":false,\"error\":\"fixture refused its behavior\"}\\n'\n  chmod 0500 {$quotedTrials}\n  exit 1\nfi\nwhile [ \"\$1\" != \"--\" ] && [ \$# -gt 0 ]; do shift; done\nshift\nexec \"\$@\"\n",
+        );
+        chmod($bwrap, 0o700);
+
+        $executor = new AuthoringTrialExecutor($this->root, new TrialRunner(bwrap: $bwrap), null, new AuthoringWriteSetPolicy($this->root));
+        $make = (new AuthoringOperations())->operations()[0];
+
+        try {
+            $failed = $executor->run(
+                $make,
+                ['plugin' => 'Owned', 'fail' => true],
+                $this->context,
+                'make',
+                static fn (): never => self::fail('Host fallback must not run'),
+            );
+
+            self::assertFalse($failed['ok']);
+            self::assertSame('fixture refused its behavior', $failed['error']);
+            self::assertArrayNotHasKey('workspace_discarded', $failed, 'must not claim discarded when directory remains on disk');
+            self::assertDirectoryExists($trialsDir . '/' . $failed['workspace']);
+            self::assertContains('sandbox:discard', array_column($failed['allowed_next'], 'tool'));
+        } finally {
+            @chmod($trialsDir, 0o700);
+        }
+    }
 }

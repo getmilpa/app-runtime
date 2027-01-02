@@ -304,10 +304,16 @@ final readonly class HttpExposureOperations implements CommandProvider
             return ['ok' => false, 'error' => $loaded['error']];
         }
 
-        $validationError = $this->validateExposableTargets($root, $targets);
+        [$validationError, $declaredPlugins] = $this->validateExposableTargets($root, $targets);
         if ($validationError !== null) {
             return $validationError;
         }
+
+        // Compute warnings before persistence from booted kernel plugins or the already-loaded plugin list,
+        // avoiding a duplicate `require config/plugins.php` and preventing any post-write crash.
+        $warnings = $preview
+            ? []
+            : HttpConfigReader::exposeWarnings($root, $loaded['middleware'], $this->container, $declaredPlugins);
 
         $current = $loaded['expose'];
         $added = array_values(array_filter(
@@ -319,7 +325,7 @@ final readonly class HttpExposureOperations implements CommandProvider
             : $this->persist($root, $loaded['file'], $loaded['source'], [...$current, ...$added], $targets, $added, $batch, exposed: true, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
 
         return !$preview && ($result['ok'] ?? false) === true
-            ? HttpConfigReader::attachExposeWarnings($root, $loaded['middleware'], $result, $this->container)
+            ? HttpConfigReader::appendWarnings($result, $warnings)
             : $result;
     }
 
@@ -328,11 +334,11 @@ final readonly class HttpExposureOperations implements CommandProvider
      *
      * @param non-empty-list<string> $targets
      *
-     * @return array<string, mixed>|null
+     * @return array{0: array<string, mixed>|null, 1: list<string>}
      */
-    private function validateExposableTargets(string $root, array $targets): ?array
+    private function validateExposableTargets(string $root, array $targets): array
     {
-        $declared = $this->declaredOperations($root);
+        [$declared, $declaredPlugins] = $this->declaredOperations($root);
         foreach ($targets as $name) {
             $operation = $declared[$name] ?? null;
             if (!$operation instanceof Operation) {
@@ -342,27 +348,27 @@ final readonly class HttpExposureOperations implements CommandProvider
                 ));
                 sort($httpCandidates);
 
-                return [
+                return [[
                     'ok' => false,
                     'error' => "Operation «{$name}» is not declared by this house's plugins or operations.",
                     'available_http_operations' => $httpCandidates,
-                ];
+                ], $declaredPlugins];
             }
 
             if (!$operation->supportsSurface('http')) {
-                return [
+                return [[
                     'ok' => false,
                     'error' => "Operation «{$name}» does not declare the 'http' surface and cannot be exposed in config/http.php.",
-                ];
+                ], $declaredPlugins];
             }
 
             $guardError = $this->guardRefusal($operation);
             if ($guardError !== null) {
-                return ['ok' => false, 'error' => $guardError];
+                return [['ok' => false, 'error' => $guardError], $declaredPlugins];
             }
         }
 
-        return null;
+        return [null, $declaredPlugins];
     }
 
     /**
@@ -556,7 +562,7 @@ final readonly class HttpExposureOperations implements CommandProvider
      * Mirrors `OperationsHttpPlugin::exposed()`: inspects operations declared by `config/plugins.php`
      * and `config/operations.php` so every admitted name resolves identically at boot.
      *
-     * @return array<string, Operation>
+     * @return array{0: array<string, Operation>, 1: list<string>}
      */
     private function declaredOperations(string $root): array
     {
@@ -574,7 +580,7 @@ final readonly class HttpExposureOperations implements CommandProvider
             $byName[$operation->name] = $operation;
         }
 
-        return $byName;
+        return [$byName, $classes];
     }
 
     /**

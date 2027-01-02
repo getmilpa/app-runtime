@@ -23,6 +23,7 @@ use Milpa\AppRuntime\Operations\ConfigOperations;
 use Milpa\AppRuntime\Operations\HttpExposureOperations;
 use Milpa\AppRuntime\Support\AppKernel;
 use Milpa\AppRuntime\Support\HouseOpenApiSource;
+use Milpa\AppRuntime\Web\PasskeyPlugin;
 use Milpa\Command\CommandProvider;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
@@ -713,6 +714,60 @@ PHP);
         self::assertTrue($clean['ok']);
         self::assertArrayNotHasKey('security_warnings', $clean);
         self::assertStringNotContainsString('Security:', (string) ($clean['hint'] ?? ''));
+    }
+
+    public function testExposeNeverIncludesPluginsConfigTwiceWhenItDeclaresAHelperFunction(): void
+    {
+        $fn = 'milpa_test_plugins_helper_' . bin2hex(random_bytes(4));
+        file_put_contents(
+            $this->root . '/config/plugins.php',
+            "<?php\nfunction {$fn}(): array { return []; }\nreturn {$fn}();\n",
+        );
+
+        $accepting = new DIContainer();
+        $accepting->registerService(BootWitnessInterface::class, new class () implements BootWitnessInterface {
+            public function writeIfItBoots(array $writes, callable $commit, bool $recovery = false, array $deletes = []): array
+            {
+                $commit();
+
+                return ['refused' => null, 'said' => ['boot_checked' => true]];
+            }
+        });
+
+        $result = ($this->op('http:expose', $accepting)->handler)(['operation' => 'demo:public_read']);
+
+        self::assertTrue($result['ok']);
+        self::assertSame(['demo:public_read'], $result['exposed']);
+        self::assertArrayNotHasKey('security_warnings', $result);
+        self::assertTrue(\function_exists($fn));
+    }
+
+    public function testExposeUsesBootedKernelPluginsRatherThanDiskPluginsConfig(): void
+    {
+        file_put_contents(
+            $this->root . '/config/plugins.php',
+            "<?php\nreturn [\\" . PasskeyPlugin::class . "::class];\n",
+        );
+        file_put_contents(
+            $this->root . '/config/boot.php',
+            "<?php\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), 'plugins' => []];\n",
+        );
+        $kernel = AppKernel::boot($this->root);
+        $container = $kernel->container();
+        $container->registerService(BootWitnessInterface::class, new class () implements BootWitnessInterface {
+            public function writeIfItBoots(array $writes, callable $commit, bool $recovery = false, array $deletes = []): array
+            {
+                $commit();
+
+                return ['refused' => null, 'said' => ['boot_checked' => true]];
+            }
+        });
+
+        // Booted kernel has NO PasskeyPlugin even though config/plugins.php lists it -> no false Passkey warning.
+        $result = ($this->op('http:expose', $container)->handler)(['operation' => 'demo:public_read']);
+
+        self::assertTrue($result['ok']);
+        self::assertArrayNotHasKey('security_warnings', $result);
     }
 }
 

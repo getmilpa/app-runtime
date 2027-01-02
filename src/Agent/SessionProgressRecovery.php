@@ -117,8 +117,7 @@ final readonly class SessionProgressRecovery
             return [];
         }
 
-        $inPlay = self::inPlaySourcePageTargets($recovery['stream'], $recovery['turnStartSeq']);
-        $hasInPlaySourcePage = $inPlay['paths'] !== [] || $inPlay['failedPluginClasses'] !== [];
+        $hasInPlaySourcePage = self::inPlaySourcePageTargets($recovery['stream'], $recovery['turnStartSeq']) !== [];
 
         return array_values(array_filter($tools, function (string $tool) use ($operationFor, $isOwnLog, $hasInPlaySourcePage): bool {
             $operation = $operationFor($tool);
@@ -279,8 +278,9 @@ final readonly class SessionProgressRecovery
     }
 
     /**
-     * Allows continuing a paged source read (`offset > 0`) only for a path that is already in play
-     * in the current turn (an incomplete `source:page` or a failed `edit`/`implement` target).
+     * Allows continuing a paged source read (`offset > 0`) only for an exact `(scope, relativePath)`
+     * target that is already in play in the active turn (an incomplete `source:page` or a failed
+     * `edit`/`implement` target).
      *
      * @param array<string, mixed> $arguments
      * @param list<Event>          $stream
@@ -296,33 +296,29 @@ final readonly class SessionProgressRecovery
             return false;
         }
 
-        $path = self::normalizeRelativePath($arguments['path'] ?? null);
-        if ($path === null) {
+        $requestedKey = self::canonicalTargetKey($arguments['path'] ?? null, $arguments['workspace'] ?? null);
+        if ($requestedKey === null) {
             return false;
         }
 
         $targets = self::inPlaySourcePageTargets($stream, $turnStartSeq);
-        $unwrapped = self::stripTrialCopyPrefix($path);
-        if (isset($targets['paths'][$path]) || isset($targets['paths'][$unwrapped])) {
-            return true;
-        }
 
-        return self::matchesFailedPluginClass($unwrapped, $targets['failedPluginClasses']);
+        return isset($targets[$requestedKey]);
     }
 
     /**
-     * Collects paths that still have unread pages (`source:page` with positive `next_offset` before EOF)
-     * or were targeted by a failed `edit`/`implement` in the active turn.
+     * Collects canonical `(scope, relativePath)` target keys that still have unread pages
+     * (`source:page` with positive `next_offset` before EOF) or were targeted by a failed
+     * `edit`/`implement` in the active turn.
      *
      * @param list<Event> $stream
      *
-     * @return array{paths: array<string, true>, failedPluginClasses: list<array{plugin: string, classPath: string}>}
+     * @return array<string, true>
      */
     private static function inPlaySourcePageTargets(array $stream, int $turnStartSeq): array
     {
         $incompletePages = [];
-        $failedPaths = [];
-        $failedPluginClasses = [];
+        $failedTargets = [];
 
         foreach ($stream as $event) {
             if ($event->seq <= $turnStartSeq || $event->type !== 'session.tool_called') {
@@ -344,14 +340,11 @@ final readonly class SessionProgressRecovery
                 && ($payload['ok'] ?? null) === false
                 && ($payload['awaitingConfirmation'] ?? false) !== true
             ) {
-                self::recordFailedAuthoringTarget($payload, $failedPaths, $failedPluginClasses);
+                self::recordFailedAuthoringTarget($payload, $failedTargets);
             }
         }
 
-        return [
-            'paths' => $incompletePages + $failedPaths,
-            'failedPluginClasses' => $failedPluginClasses,
-        ];
+        return $incompletePages + $failedTargets;
     }
 
     /**
@@ -369,8 +362,8 @@ final readonly class SessionProgressRecovery
         }
 
         $args = \is_array($payload['arguments'] ?? null) ? $payload['arguments'] : [];
-        $path = self::normalizeRelativePath($decoded['path'] ?? ($args['path'] ?? null));
-        if ($path === null) {
+        $key = self::canonicalTargetKey($decoded['path'] ?? ($args['path'] ?? null), $args['workspace'] ?? null);
+        if ($key === null) {
             return;
         }
 
@@ -384,79 +377,201 @@ final readonly class SessionProgressRecovery
             && (!$hasCursorKey || (\is_string($nextCursor) && $nextCursor !== ''));
 
         if ($incomplete) {
-            $incompletePages[$path] = true;
+            $incompletePages[$key] = true;
         } else {
-            unset($incompletePages[$path]);
+            unset($incompletePages[$key]);
         }
     }
 
     /**
-     * @param array<string, mixed>                           $payload
-     * @param array<string, true>                            $failedPaths
-     * @param list<array{plugin: string, classPath: string}> $failedPluginClasses
+     * Records at most ONE exact `(scope, relativePath)` target from a failed `edit`/`implement`.
+     * Prefers recorded `summary.subject`/`diagnostic.subject` without running any fallback; only falls
+     * back to `(plugin, class)` when no subject was recorded, the error is not an ambiguous-class refusal,
+     * and `(plugin, class)` unambiguously identifies a single file path.
+     *
+     * @param array<string, mixed> $payload
+     * @param array<string, true>  $failedTargets
      */
-    private static function recordFailedAuthoringTarget(array $payload, array &$failedPaths, array &$failedPluginClasses): void
+    private static function recordFailedAuthoringTarget(array $payload, array &$failedTargets): void
     {
         $args = \is_array($payload['arguments'] ?? null) ? $payload['arguments'] : [];
-        $candidates = [$args['path'] ?? null];
+        $rawResult = \is_string($payload['result'] ?? null) ? $payload['result'] : '';
+        $decoded = $rawResult !== '' ? json_decode($rawResult, true) : null;
+        $decoded = \is_array($decoded) ? $decoded : [];
 
-        if (\is_string($payload['result'] ?? null)) {
-            $decoded = json_decode($payload['result'], true);
-            if (\is_array($decoded)) {
-                $candidates[] = \is_array($decoded['diagnostic'] ?? null) ? ($decoded['diagnostic']['subject'] ?? null) : null;
-                $candidates[] = \is_array($decoded['summary'] ?? null) ? ($decoded['summary']['subject'] ?? null) : null;
-                $candidates[] = \is_array($decoded['output'] ?? null) && \is_array($decoded['output']['diagnostic'] ?? null)
-                    ? ($decoded['output']['diagnostic']['subject'] ?? null)
-                    : null;
-                $candidates[] = $decoded['file'] ?? null;
-                $candidates[] = \is_array($decoded['output'] ?? null) ? ($decoded['output']['file'] ?? null) : null;
+        $scopeWorkspace = self::failedAuthoringWorkspace($args, $decoded);
+
+        foreach (self::recordedSubjectCandidates($args, $decoded) as $candidate) {
+            $key = self::canonicalTargetKey($candidate, $scopeWorkspace);
+            if ($key !== null) {
+                $failedTargets[$key] = true;
+
+                return;
             }
         }
 
-        foreach ($candidates as $candidate) {
-            $normalized = self::normalizeRelativePath($candidate);
-            if ($normalized !== null) {
-                $failedPaths[self::stripTrialCopyPrefix($normalized)] = true;
+        $errorText = self::failedAuthoringErrorText($rawResult, $decoded);
+        if (stripos($errorText, 'ambiguous') !== false) {
+            return;
+        }
+
+        $unambiguousPath = self::unambiguousPluginClassPath($args);
+        if ($unambiguousPath === null) {
+            return;
+        }
+
+        $key = self::canonicalTargetKey($unambiguousPath, $scopeWorkspace);
+        if ($key !== null) {
+            $failedTargets[$key] = true;
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $args
+     * @param array<string, mixed> $decoded
+     *
+     * @return list<mixed>
+     */
+    private static function recordedSubjectCandidates(array $args, array $decoded): array
+    {
+        return [
+            \is_array($decoded['summary'] ?? null) ? ($decoded['summary']['subject'] ?? null) : null,
+            \is_array($decoded['diagnostic'] ?? null) ? ($decoded['diagnostic']['subject'] ?? null) : null,
+            \is_array($decoded['output'] ?? null) && \is_array($decoded['output']['diagnostic'] ?? null)
+                ? ($decoded['output']['diagnostic']['subject'] ?? null)
+                : null,
+            $decoded['file'] ?? null,
+            \is_array($decoded['output'] ?? null) ? ($decoded['output']['file'] ?? null) : null,
+            $args['path'] ?? null,
+        ];
+    }
+
+    /**
+     * Resolves the trial workspace a failed `edit`/`implement` actually targeted, or `null` for the house.
+     *
+     * @param array<string, mixed> $args
+     * @param array<string, mixed> $decoded
+     */
+    private static function failedAuthoringWorkspace(array $args, array $decoded): ?string
+    {
+        $decodedWs = self::validTrialId($decoded['workspace'] ?? null);
+        if (
+            $decodedWs !== null
+            && ($decoded['workspace_discarded'] ?? false) !== true
+            && (($decoded['ran_in_trial'] ?? false) === true || ($args['workspace'] ?? null) === $decodedWs)
+        ) {
+            return $decodedWs;
+        }
+
+        $argWs = self::validTrialId($args['workspace'] ?? null);
+
+        return $argWs !== null && $argWs !== 'new' ? $argWs : null;
+    }
+
+    /** @param array<string, mixed> $decoded */
+    private static function failedAuthoringErrorText(string $rawResult, array $decoded): string
+    {
+        $parts = [$rawResult];
+        foreach ([$decoded['error'] ?? null, \is_array($decoded['output'] ?? null) ? ($decoded['output']['error'] ?? null) : null] as $value) {
+            if (\is_string($value)) {
+                $parts[] = $value;
             }
         }
 
+        return implode("\n", $parts);
+    }
+
+    /**
+     * Resolves `(plugin, class)` ONLY when it unambiguously determines one single file path without
+     * scanning or wildcard-opening sibling directories (`Entities/`, `Services/`, `tests/`).
+     *
+     * @param array<string, mixed> $args
+     */
+    private static function unambiguousPluginClassPath(array $args): ?string
+    {
         $plugin = $args['plugin'] ?? null;
         $class = $args['class'] ?? null;
         if (
-            \is_string($plugin)
-            && \is_string($class)
-            && preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $plugin) === 1
-            && preg_match('/\A\\\\?[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*\z/', $class) === 1
+            !\is_string($plugin)
+            || !\is_string($class)
+            || preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $plugin) !== 1
+            || preg_match('/\A\\\\?[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*\z/', $class) !== 1
         ) {
-            $failedPluginClasses[] = [
-                'plugin' => $plugin,
-                'classPath' => ltrim(str_replace('\\', '/', $class), '/') . '.php',
-            ];
+            return null;
         }
+
+        $clean = ltrim($class, '\\');
+        if ($clean === $plugin) {
+            return 'src/Plugins/' . $plugin . '/' . $plugin . '.php';
+        }
+        $srcNs = 'App\\Plugins\\' . $plugin . '\\';
+        if (str_starts_with($clean, $srcNs)) {
+            return 'src/Plugins/' . $plugin . '/' . str_replace('\\', '/', substr($clean, \strlen($srcNs))) . '.php';
+        }
+        foreach (['App\\Tests\\Plugins\\' . $plugin . '\\', 'Tests\\Plugins\\' . $plugin . '\\'] as $testNs) {
+            if (str_starts_with($clean, $testNs)) {
+                return 'tests/Plugins/' . $plugin . '/' . str_replace('\\', '/', substr($clean, \strlen($testNs))) . '.php';
+            }
+        }
+        if (str_contains($clean, '\\') && !str_ends_with($clean, 'Test')) {
+            return 'src/Plugins/' . $plugin . '/' . str_replace('\\', '/', $clean) . '.php';
+        }
+        if (!str_contains($clean, '\\') && str_ends_with($clean, 'Test')) {
+            return 'tests/Plugins/' . $plugin . '/' . $clean . '.php';
+        }
+
+        return null;
     }
 
     /**
-     * @param list<array{plugin: string, classPath: string}> $targets
+     * Canonicalizes `(rawPath, rawWorkspace)` into `'house::<rel>'` or `'trial:<id>::<rel>'`.
+     * Fails closed (`null`) on invalid paths, invalid workspace ids, or conflicting workspace vs path prefix.
      */
-    private static function matchesFailedPluginClass(string $path, array $targets): bool
+    private static function canonicalTargetKey(mixed $rawPath, mixed $rawWorkspace = null): ?string
     {
-        foreach ($targets as $target) {
-            $prefixes = ['src/Plugins/' . $target['plugin'] . '/', 'tests/Plugins/' . $target['plugin'] . '/'];
-            foreach ($prefixes as $prefix) {
-                if (!str_starts_with($path, $prefix)) {
-                    continue;
-                }
-                $rest = substr($path, \strlen($prefix));
-                if ($rest === $target['classPath']) {
-                    return true;
-                }
-                if (!str_contains($target['classPath'], '/') && str_ends_with($rest, '/' . $target['classPath'])) {
-                    return true;
-                }
+        $path = self::normalizeRelativePath($rawPath);
+        if ($path === null) {
+            return null;
+        }
+
+        $explicitWs = null;
+        if ($rawWorkspace !== null) {
+            $explicitWs = self::validTrialId($rawWorkspace);
+            if ($explicitWs === null || $explicitWs === 'new') {
+                return null;
             }
         }
 
-        return false;
+        if (preg_match('#\Avar/trials/([^/]+)/copy/(.+)\z#', $path, $match) === 1) {
+            $prefixWs = self::validTrialId($match[1]);
+            $innerPath = self::normalizeRelativePath($match[2]);
+            if ($prefixWs === null || $innerPath === null) {
+                return null;
+            }
+            if ($explicitWs !== null && $explicitWs !== $prefixWs) {
+                return null;
+            }
+
+            return 'trial:' . $prefixWs . '::' . $innerPath;
+        }
+
+        if ($explicitWs !== null) {
+            return str_starts_with($path, 'var/trials/') ? null : 'trial:' . $explicitWs . '::' . $path;
+        }
+
+        return 'house::' . $path;
+    }
+
+    private static function validTrialId(mixed $id): ?string
+    {
+        return \is_string($id)
+            && $id !== ''
+            && $id !== '.'
+            && !str_contains($id, '..')
+            && strpbrk($id, "/\\\0") === false
+            && strcasecmp($id, TrialWorkspace::HOUSE) !== 0
+            ? $id
+            : null;
     }
 
     private static function normalizeRelativePath(mixed $raw): ?string
@@ -473,10 +588,5 @@ final readonly class SessionProgressRecovery
         return $path !== '' && !str_contains($path, "\0") && !\in_array('..', explode('/', $path), true)
             ? $path
             : null;
-    }
-
-    private static function stripTrialCopyPrefix(string $path): string
-    {
-        return preg_replace('#\Avar/trials/w[a-f0-9]{12,32}/copy/#', '', $path) ?? $path;
     }
 }
