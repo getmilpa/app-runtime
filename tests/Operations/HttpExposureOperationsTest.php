@@ -77,6 +77,9 @@ PHP);
         foreach (glob($this->root . '/config/*') ?: [] as $file) {
             @unlink($file);
         }
+        @unlink($this->root . '/vendor/composer/installed.json');
+        @rmdir($this->root . '/vendor/composer');
+        @rmdir($this->root . '/vendor');
         @unlink($this->root . MachineOverlay::RUTA);
         @rmdir($this->root . '/.milpa');
         @rmdir($this->root . '/config');
@@ -648,6 +651,68 @@ PHP);
             self::assertFalse($unexpose($badUnexpose)['ok']);
         }
         self::assertSame($before, (string) file_get_contents($this->root . '/config/http.php'));
+    }
+
+    public function testExposeAppendsSecurityWarningsWhenExpectedMiddlewareIsMissing(): void
+    {
+        mkdir($this->root . '/vendor/composer', 0o700, true);
+        file_put_contents(
+            $this->root . '/config/plugins.php',
+            "<?php\nreturn [\\Milpa\\AppRuntime\\Web\\PasskeyPlugin::class];\n",
+        );
+        file_put_contents(
+            $this->root . '/vendor/composer/installed.json',
+            json_encode(['packages' => [
+                ['name' => 'milpa/request-scope'],
+                ['name' => 'milpa/telemetry'],
+            ]], \JSON_THROW_ON_ERROR),
+        );
+
+        $accepting = new DIContainer();
+        $accepting->registerService(BootWitnessInterface::class, new class () implements BootWitnessInterface {
+            public function writeIfItBoots(array $writes, callable $commit, bool $recovery = false, array $deletes = []): array
+            {
+                $commit();
+
+                return ['refused' => null, 'said' => ['boot_checked' => true]];
+            }
+        });
+        $expose = $this->op('http:expose', $accepting)->handler;
+
+        // Dry run does not attach security_warnings.
+        $preview = $expose(['operation' => 'demo:public_read', 'dry_run' => true]);
+        self::assertTrue($preview['ok']);
+        self::assertArrayNotHasKey('security_warnings', $preview);
+
+        // Actual expose immediately surfaces all 3 missing middleware warnings.
+        $exposed = $expose(['operation' => 'demo:public_read']);
+        self::assertTrue($exposed['ok']);
+        self::assertSame([
+            "PasskeyPlugin mounts cookie sessions without CsrfMiddleware in config/http.php 'middleware'.",
+            "milpa/request-scope is installed without RequestScopeMiddleware in config/http.php 'middleware'.",
+            "milpa/telemetry is installed without TelemetryMiddleware in config/http.php 'middleware'.",
+        ], $exposed['security_warnings'] ?? []);
+        self::assertStringContainsString('CsrfMiddleware', (string) ($exposed['hint'] ?? ''));
+        self::assertStringContainsString('RequestScopeMiddleware', (string) ($exposed['hint'] ?? ''));
+        self::assertStringContainsString('TelemetryMiddleware', (string) ($exposed['hint'] ?? ''));
+
+        // Once middleware are configured, exposing another operation emits zero security_warnings.
+        file_put_contents($this->root . '/config/http.php', <<<'PHP'
+<?php
+declare(strict_types=1);
+return [
+    'expose' => ['demo:public_read'],
+    'middleware' => [
+        'Milpa\\WebSecurity\\CsrfMiddleware',
+        'Milpa\\RequestScope\\RequestScopeMiddleware',
+        'Milpa\\Telemetry\\TelemetryMiddleware',
+    ],
+];
+PHP);
+        $clean = $expose(['operation' => 'demo:public_second']);
+        self::assertTrue($clean['ok']);
+        self::assertArrayNotHasKey('security_warnings', $clean);
+        self::assertStringNotContainsString('Security:', (string) ($clean['hint'] ?? ''));
     }
 }
 

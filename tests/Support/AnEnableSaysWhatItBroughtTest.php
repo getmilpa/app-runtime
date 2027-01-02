@@ -149,4 +149,71 @@ final class AnEnableSaysWhatItBroughtTest extends TestCase
 
         self::assertSame('run `docker compose exec app php bin/coa mcp` to use it', $this->enable('milpa/mcp-server', ['milpa/mcp-server' => ['id' => 'mcp', 'unlocks' => [self::MCP]]])['hint']);
     }
+
+    public function testLibraryCapabilityEnableHintPointsToSkillAndClassesInsteadOfCoaList(): void
+    {
+        // Case 1: library capability with skill frontmatter name + unlocked classes + briefing.
+        mkdir($this->root . '/vendor/milpa/state-machine/skills/sm-dir', 0o700, true);
+        file_put_contents(
+            $this->root . '/vendor/milpa/state-machine/skills/sm-dir/SKILL.md',
+            "---\nname: state-machine\ndescription: State machine patterns.\n---\nBody\n",
+        );
+        $sm = $this->enable('milpa/state-machine', [
+            'milpa/state-machine' => [
+                'id' => 'state-machine',
+                'unlocks' => ['Milpa\\StateMachine\\StateMachine', 'Milpa\\StateMachine\\Transition'],
+                'briefing' => 'Declarative state machines over milpa/data.',
+            ],
+        ]);
+        self::assertTrue($sm['ok']);
+        self::assertSame([], $sm['registered']);
+        self::assertSame([], $sm['plugins_declared']);
+        self::assertStringContainsString('skill:load', (string) $sm['hint']);
+        self::assertStringContainsString('state-machine', (string) $sm['hint']);
+        self::assertStringContainsString('Milpa\\StateMachine\\StateMachine', (string) $sm['hint']);
+        self::assertStringNotContainsString('php bin/coa list', (string) $sm['hint']);
+
+        // Case 2: library capability with SKILL.md lacking frontmatter name falls back to directory basename.
+        mkdir($this->root . '/vendor/milpa/telemetry/skills/telemetry', 0o700, true);
+        file_put_contents(
+            $this->root . '/vendor/milpa/telemetry/skills/telemetry/SKILL.md',
+            "# Telemetry skill without frontmatter\n",
+        );
+        $telemetry = $this->enable('milpa/telemetry', [
+            'milpa/telemetry' => [
+                'id' => 'telemetry',
+                'unlocks' => ['Milpa\\Telemetry\\TelemetryMiddleware'],
+                'briefing' => 'Structured spans and OTLP export.',
+            ],
+        ]);
+        self::assertTrue($telemetry['ok']);
+        self::assertStringContainsString('skill:load', (string) $telemetry['hint']);
+        self::assertStringContainsString('telemetry', (string) $telemetry['hint']);
+        self::assertStringNotContainsString('php bin/coa list', (string) $telemetry['hint']);
+
+        // Case 3: library capability with no SKILL.md still points to unlocked classes/briefing, not coa list.
+        $scope = $this->enable('milpa/request-scope', [
+            'milpa/request-scope' => [
+                'id' => 'request-scope',
+                'unlocks' => ['Milpa\\RequestScope\\RequestScopeMiddleware'],
+                'briefing' => 'Per-request and per-job multi-tenant isolation.',
+            ],
+        ]);
+        self::assertTrue($scope['ok']);
+        self::assertStringContainsString('Milpa\\RequestScope\\RequestScopeMiddleware', (string) $scope['hint']);
+        self::assertStringContainsString('briefing', (string) $scope['hint']);
+        self::assertStringNotContainsString('php bin/coa list', (string) $scope['hint']);
+
+        // Negative control: capability that DOES register operations preserves the `php bin/coa list` hint!
+        $withOps = $this->enable('milpa/sql', [
+            'milpa/sql' => [
+                'id' => 'sql',
+                'operations' => ['Example\\Sql\\DbOperations'],
+                'unlocks' => ['Milpa\\Sql\\PdoConnection'],
+                'briefing' => 'SQL migrations.',
+            ],
+        ]);
+        self::assertTrue($withOps['ok']);
+        self::assertSame(self::LISTS, $withOps['hint']);
+    }
 }

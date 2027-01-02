@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Operations;
 
 use Milpa\AppRuntime\Agent\HouseRouteObserver;
+use Milpa\AppRuntime\Agent\HtmlObservation;
 
 /**
  * The observations and evidence returned by an applied trial.
@@ -128,9 +129,10 @@ final readonly class TrialPromotionReceipt
                 : '') . $declared;
         }
         $answers = array_map(TrialRouteObservation::answer(...), $observation['observed']);
+        $htmlNotes = implode('', array_map(HtmlObservation::note(...), $observation['observed']));
 
         return ' The house requested the routes this promotion declares, the way a browser does: ' . implode('; ', $answers)
-            . (isset($observation['unobserved']) ? "; {$observation['unobserved']} more were not requested" : '') . '.' . $declared;
+            . (isset($observation['unobserved']) ? "; {$observation['unobserved']} more were not requested" : '') . '.' . $htmlNotes . $declared;
     }
 
     /**

@@ -297,6 +297,8 @@ final readonly class HouseReport
             (new ComponentDeclarations($this->house->container))->catalogue()->components,
         );
 
+        $plugins = BootedPlugins::catalogue($kernel);
+
         return [
             'ok' => true,
             'app' => [
@@ -304,7 +306,7 @@ final readonly class HouseReport
                 'root' => $root,
                 'foundation' => Foundation::answer($root),
             ],
-            'plugins' => BootedPlugins::catalogue($kernel),
+            'plugins' => $plugins,
             'storage' => EffectiveStorage::of($config?->get('storage')),
             'routes' => Routes::summary(Routes::registered($kernel->router())),
             'surfaces' => Surfaces::declared(ScreenStore::fromConfig(\is_array($live) ? $live : [], $root)),
@@ -314,7 +316,7 @@ final readonly class HouseReport
             'skills' => ['count' => \count($skills), 'names' => $skills],
             'components' => ['count' => \count($components), 'names' => $components],
             'readings' => $this->readings(),
-            'http' => self::http($root),
+            'http' => self::http($root, array_column($plugins, 'class')),
             'tooling' => [
                 'phpstan' => is_file($root . '/phpstan.neon') || is_file($root . '/phpstan.neon.dist'),
                 'phpunit' => is_file($root . '/phpunit.xml') || is_file($root . '/phpunit.xml.dist'),
@@ -347,9 +349,13 @@ final readonly class HouseReport
         return $readings instanceof HouseReadings ? array_map(static fn (array $r): string => $r['name'], $readings->catalogue()) : [];
     }
 
-    /** @return array{configPresent: bool, middlewareCount: int, exposedCount: int, exposedAll: bool, openapi: bool} */
-    private static function http(string $root): array
+    /**
+     * @param list<string>|null $bootedPluginClasses
+     *
+     * @return array{configPresent: bool, middlewareCount: int, middleware: array{hasCsrf: bool, hasRequestScope: bool, hasTelemetry: bool, hasRateLimit: bool}, exposedCount: int, exposedAll: bool, openapi: bool, warnings: list<string>}
+     */
+    private static function http(string $root, ?array $bootedPluginClasses = null): array
     {
-        return HttpConfigReader::summary($root);
+        return HttpConfigReader::summary($root, $bootedPluginClasses);
     }
 }

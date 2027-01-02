@@ -110,4 +110,100 @@ final class AppKernelConfigTest extends TestCase
         file_put_contents($this->root . '/config/app.php', '<?php return false;');
         self::assertSame($expected, AppKernel::config($this->root));
     }
+
+    public function testAnchorsRelativeStoragePathToRootRegardlessOfWorkingDirectory(): void
+    {
+        mkdir($this->root . '/public', 0o700, true);
+        unlink($this->root . '/.milpa/agent.json');
+        unlink($this->root . '/.milpa/secrets.json');
+
+        try {
+            foreach ([
+                ['sqlite', 'var/db/app.sqlite', $this->root . '/var/db/app.sqlite'],
+                [' SQLITE ', './var/db/app.sqlite', $this->root . '/var/db/app.sqlite'],
+                ['file', '././var/data/app.json', $this->root . '/var/data/app.json'],
+                ['FILE', 'var\\db\\nested.sqlite', $this->root . '/var/db/nested.sqlite'],
+            ] as [$driver, $rawPath, $expected]) {
+                file_put_contents(
+                    $this->root . '/config/app.php',
+                    '<?php return ' . var_export(['storage' => ['driver' => $driver, 'path' => $rawPath]], true) . ";\n",
+                );
+                $cfg = AppKernel::config($this->root);
+                self::assertSame($expected, $cfg['storage']['path'], "Failed anchoring {$driver}:{$rawPath}");
+            }
+
+            // Overlays (MachineOverlay / SecretOverlay) relative storage.path values are also anchored.
+            file_put_contents($this->root . '/config/app.php', "<?php return [];\n");
+            file_put_contents($this->root . '/.milpa/agent.json', '{"storage":{"driver":"sqlite","path":"./var/db/overlay.sqlite"}}');
+            self::assertSame($this->root . '/var/db/overlay.sqlite', AppKernel::config($this->root)['storage']['path']);
+
+            // Subprocess CWD-independence proof: chdir($root . '/public') still anchors to $root/var/db/app.sqlite.
+            unlink($this->root . '/.milpa/agent.json');
+            file_put_contents(
+                $this->root . '/config/app.php',
+                "<?php return ['storage' => ['driver' => 'sqlite', 'path' => 'var/db/app.sqlite']];\n",
+            );
+            $autoload = \dirname(__DIR__, 2) . '/vendor/autoload.php';
+            $script = <<<'PHP'
+require $argv[1];
+$root = $argv[2];
+chdir($root . '/public');
+$cfg = \Milpa\AppRuntime\Support\AppKernel::config($root);
+echo json_encode(['cwd' => getcwd(), 'path' => $cfg['storage']['path']], JSON_THROW_ON_ERROR);
+PHP;
+            $proc = proc_open(
+                [\PHP_BINARY, '-r', $script, $autoload, $this->root],
+                [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipes,
+            );
+            self::assertIsResource($proc);
+            $stdout = (string) stream_get_contents($pipes[1]);
+            $stderr = (string) stream_get_contents($pipes[2]);
+            $exit = proc_close($proc);
+            self::assertSame(0, $exit, "subprocess failed: {$stderr}");
+            $decoded = json_decode($stdout, true, 512, \JSON_THROW_ON_ERROR);
+            self::assertSame(realpath($this->root . '/public'), realpath((string) $decoded['cwd']));
+            self::assertSame($this->root . '/var/db/app.sqlite', $decoded['path']);
+        } finally {
+            @rmdir($this->root . '/public');
+        }
+    }
+
+    public function testLeavesMemoryAbsoluteUriTraversalNonFileDriverAndNonStringStoragePathUntouched(): void
+    {
+        unlink($this->root . '/.milpa/agent.json');
+        unlink($this->root . '/.milpa/secrets.json');
+
+        $untouched = [
+            ['sqlite', ':memory:'],
+            ['sqlite', ':MEMORY:'],
+            ['sqlite', '/tmp/x.sqlite'],
+            ['sqlite', '\\\\server\\share\\x.sqlite'],
+            ['sqlite', 'C:\\data\\app.sqlite'],
+            ['sqlite', 'C:/data/app.sqlite'],
+            ['sqlite', 'file:///x'],
+            ['sqlite', 'file:test.db?mode=memory'],
+            ['sqlite', 'php://memory'],
+            ['sqlite', '../escape.sqlite'],
+            ['sqlite', 'var/../escape.sqlite'],
+            ['sqlite', 'var\\..\\escape.sqlite'],
+            ['sqlite', "var/db/app.sqlite\0bad"],
+            ['sqlite', '.'],
+            ['sqlite', './'],
+            ['sqlite', '   '],
+            ['mysql', 'var/db/app.sqlite'],
+            ['sqlite', 123],
+            ['sqlite', null],
+            ['sqlite', ['nested']],
+        ];
+
+        foreach ($untouched as [$driver, $rawPath]) {
+            file_put_contents(
+                $this->root . '/config/app.php',
+                '<?php return ' . var_export(['storage' => ['driver' => $driver, 'path' => $rawPath]], true) . ";\n",
+            );
+            $cfg = AppKernel::config($this->root);
+            self::assertSame($rawPath, $cfg['storage']['path'], 'Must leave untouched: ' . var_export([$driver, $rawPath], true));
+        }
+    }
 }

@@ -314,11 +314,13 @@ final readonly class HttpExposureOperations implements CommandProvider
             $targets,
             static fn (string $name): bool => !\in_array($name, $current, true),
         ));
-        if ($added === []) {
-            return self::unchanged($batch, $targets, $current, 'already_exposed');
-        }
+        $result = $added === []
+            ? self::unchanged($batch, $targets, $current, 'already_exposed')
+            : $this->persist($root, $loaded['file'], $loaded['source'], [...$current, ...$added], $targets, $added, $batch, exposed: true, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
 
-        return $this->persist($root, $loaded['file'], $loaded['source'], [...$current, ...$added], $targets, $added, $batch, exposed: true, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
+        return !$preview && ($result['ok'] ?? false) === true
+            ? HttpConfigReader::attachExposeWarnings($root, $loaded['middleware'], $result, $this->container)
+            : $result;
     }
 
     /**
@@ -514,28 +516,28 @@ final readonly class HttpExposureOperations implements CommandProvider
     }
 
     /**
-     * @return array{file: string, source: string, expose: list<string>, openapi: string|false, error: ?string}
+     * @return array{file: string, source: string, expose: list<string>, middleware: mixed, openapi: string|false, error: ?string}
      */
     private function loadHttpConfig(string $root): array
     {
         $file = $root . '/config/http.php';
         if (!is_file($file)) {
-            return ['file' => $file, 'source' => '', 'expose' => [], 'openapi' => false, 'error' => 'config/http.php does not exist in this house.'];
+            return ['file' => $file, 'source' => '', 'expose' => [], 'middleware' => [], 'openapi' => false, 'error' => 'config/http.php does not exist in this house.'];
         }
 
         $source = file_get_contents($file);
         if ($source === false || trim($source) === '') {
-            return ['file' => $file, 'source' => '', 'expose' => [], 'openapi' => false, 'error' => 'Could not read config/http.php.'];
+            return ['file' => $file, 'source' => '', 'expose' => [], 'middleware' => [], 'openapi' => false, 'error' => 'Could not read config/http.php.'];
         }
 
         $config = require $file;
         if (!\is_array($config)) {
-            return ['file' => $file, 'source' => $source, 'expose' => [], 'openapi' => false, 'error' => 'config/http.php must return an array.'];
+            return ['file' => $file, 'source' => $source, 'expose' => [], 'middleware' => [], 'openapi' => false, 'error' => 'config/http.php must return an array.'];
         }
 
         $expose = $config['expose'] ?? [];
         if (!\is_array($expose) || !array_is_list($expose) || array_filter($expose, 'is_string') !== $expose) {
-            return ['file' => $file, 'source' => $source, 'expose' => [], 'openapi' => false, 'error' => "config/http.php 'expose' must be a list of operation names."];
+            return ['file' => $file, 'source' => $source, 'expose' => [], 'middleware' => [], 'openapi' => false, 'error' => "config/http.php 'expose' must be a list of operation names."];
         }
 
         $rawOpenApi = $config['openapi'] ?? false;
@@ -544,10 +546,10 @@ final readonly class HttpExposureOperations implements CommandProvider
         } elseif (\is_string($rawOpenApi) && trim($rawOpenApi) !== '') {
             $openapi = self::normalizeOpenApiPath($rawOpenApi) ?? false;
         } else {
-            return ['file' => $file, 'source' => $source, 'expose' => $expose, 'openapi' => false, 'error' => "config/http.php 'openapi' must be false or a literal GET path string."];
+            return ['file' => $file, 'source' => $source, 'expose' => $expose, 'middleware' => [], 'openapi' => false, 'error' => "config/http.php 'openapi' must be false or a literal GET path string."];
         }
 
-        return ['file' => $file, 'source' => $source, 'expose' => $expose, 'openapi' => $openapi, 'error' => null];
+        return ['file' => $file, 'source' => $source, 'expose' => $expose, 'middleware' => $config['middleware'] ?? [], 'openapi' => $openapi, 'error' => null];
     }
 
     /**

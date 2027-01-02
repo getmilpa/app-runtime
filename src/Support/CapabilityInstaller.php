@@ -376,13 +376,12 @@ final readonly class CapabilityInstaller
         }
 
         $door = $fresh ? $identity : $party !== null;
-        // With nothing new declared, what there is to use is what the package itself opens.
-        $new = [$operations, $plugins, ...array_column([...$arrived, ...$wired], 'registered'), ...array_column([...$arrived, ...$wired], 'plugins_declared')];
-        $commands = $fresh && array_filter($new) === [] ? Capabilities::commandsAmong($delivery['unlocked'] ?? []) : [];
+        $originsOnly = isset($party['origins']) && !array_filter([$operations, $plugins, $wired]);
+        $vendorDir = ($fresh ? $this->vendorAfter : $this->vendor) ?? $this->root . '/vendor';
 
         return $result + [
             'command' => $command, 'registered' => $operations, 'plugins_declared' => $plugins,
-            'hint' => CapabilityInstallHint::for($fresh, $door, $wired, isset($party['origins']) && !array_filter([$operations, $plugins, $wired]), $commands),
+            'hint' => CapabilityInstallHint::for($fresh, $door, $wired, $originsOnly, $operations, $plugins, $arrived, $package, $manifest, $delivery, $vendorDir),
         ] + $delivery + $boot['said'] + array_filter([
             'relying_party' => $party, 'arrived_with_it' => $arrived, 'wired_with_it' => $wired, 'phpstan_extensions_wired' => $extensions,
         ]) + ($fresh ? $this->compare($package, $manifest) : []);

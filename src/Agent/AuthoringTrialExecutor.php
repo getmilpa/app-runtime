@@ -86,10 +86,38 @@ final class AuthoringTrialExecutor
         $data = ['workspace' => $plan->workspace->id, 'output' => $run->output,
             ...($prepared === null ? [] : ['repair' => $prepared['provenance']])];
 
-        return $run->ok()
-            ? $data + ['ok' => true, 'ran_in_trial' => true, 'applied' => false,
-                'changed' => TrialCallOutcome::stepDelta([], $run->report)] + $state->project(TrialRouter::composes($operation, $input))
-            : $data + ['ok' => false, 'error' => $run->output['error'] ?? ($run->stderr !== '' ? $run->stderr : 'the trial did not succeed')]
-                + $state->feedback();
+        if ($run->ok()) {
+            return $data + ['ok' => true, 'ran_in_trial' => true, 'applied' => false,
+                'changed' => TrialCallOutcome::stepDelta([], $run->report)] + $state->project(TrialRouter::composes($operation, $input));
+        }
+
+        $discarded = !TrialRouter::hasExplicitWorkspace($operation, $input)
+            && $state->name === 'clean_ready'
+            && $run->report === []
+            && self::discardIfUnchanged($plan->workspace, $this->root);
+
+        return $data + ['ok' => false, 'error' => $run->output['error'] ?? ($run->stderr !== '' ? $run->stderr : 'the trial did not succeed')]
+            + ($discarded
+                ? ['workspace_discarded' => true, 'staging_state' => $state->name, 'allowed_next' => []]
+                : $state->feedback());
+    }
+
+    /**
+     * Discards a newly created failed trial only when its working copy is verified unchanged,
+     * swallowing cleanup failures so the original authoring error is never masked.
+     */
+    private static function discardIfUnchanged(TrialWorkspace $workspace, string $root): bool
+    {
+        try {
+            if ($workspace->diff() !== []) {
+                return false;
+            }
+            $workspace->discard();
+            @rmdir(rtrim($root, '/\\') . '/var/trials');
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 }

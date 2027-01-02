@@ -91,7 +91,7 @@ final class Capabilities
         'milpa/openapi' => ['openapi', 'OpenAPI 3.1 and JSON Schema synthesis with drift detection over explicitly exposed Operations and Routes'],
         'milpa/phpstan-rules' => ['phpstan-rules', 'Static PHPStan rules for Operations, effect profiles, authority, plugins, and routes without app boot'],
         'milpa/psr14-bridge' => ['psr14-bridge', 'Explicit PSR-14 EventDispatcherInterface and ListenerProviderInterface bridge with zero double-dispatch'],
-        'milpa/request-scope' => ['request-scope', 'Per-request and per-job state isolation, PSR-11 scoped services, immutable identity, and guaranteed finally reset for persistent workers'],
+        'milpa/request-scope' => ['request-scope', 'Per-request and per-job multi-tenant context isolation, PSR-11 scoped services, immutable identity, and guaranteed finally reset for persistent workers'],
         'milpa/roadrunner' => ['roadrunner', 'Opt-in RoadRunner PSR-7 and PSR-15 persistent worker loop over milpa/request-scope with fail-closed staleness recycling'],
         'milpa/sql' => ['sql', 'Opt-in transactional SQL connection and versioned schema migrations over PDO with zero ORM magic'],
         'milpa/state-machine' => ['state-machine', 'Zero-ORM declarative state machine and filtered state queries over milpa/data'],

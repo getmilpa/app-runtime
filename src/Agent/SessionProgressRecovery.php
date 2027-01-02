@@ -24,6 +24,7 @@ use Milpa\Command\Effect\Mutation;
 use Milpa\Command\Effect\ProfileComposition;
 use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
+use Milpa\EventStore\Event;
 
 /**
  * Uses the live progress receipt to identify blocked reads and the session history that can still be recovered.
@@ -51,11 +52,17 @@ final readonly class SessionProgressRecovery
             ? $composicion->effective->mutation === Mutation::None
             : ! $this->launchesExecutableWork($operacion, $arguments);
 
+        if (!$lacksEffectiveMutation) {
+            return null;
+        }
+
+        $recovery = $this->activeRecoveryStream();
         if (
-            $lacksEffectiveMutation
-            && $this->recoveryState() === true
+            $recovery !== null
             && ! $this->readsOwnRecordedCall($operacion, $arguments)
             && ! self::isRouteObservation($operacion)
+            && ! self::isSandboxList($operacion)
+            && ! self::isAllowedSourcePageContinuation($operacion, $arguments, $recovery['stream'], $recovery['turnStartSeq'])
         ) {
             return 'Progress recovery: the last window produced no evidence, no artifact and closed no todo, so more '
                 . 'reading is not on the table: read-only calls and probes stay refused until new progress is recorded. '
@@ -105,11 +112,15 @@ final readonly class SessionProgressRecovery
      */
     public function hiddenTools(array $tools, callable $operationFor, callable $isOwnLog): array
     {
-        if ($this->recoveryState() !== true) {
+        $recovery = $this->activeRecoveryStream();
+        if ($recovery === null) {
             return [];
         }
 
-        return array_values(array_filter($tools, function (string $tool) use ($operationFor, $isOwnLog): bool {
+        $inPlay = self::inPlaySourcePageTargets($recovery['stream'], $recovery['turnStartSeq']);
+        $hasInPlaySourcePage = $inPlay['paths'] !== [] || $inPlay['failedPluginClasses'] !== [];
+
+        return array_values(array_filter($tools, function (string $tool) use ($operationFor, $isOwnLog, $hasInPlaySourcePage): bool {
             $operation = $operationFor($tool);
 
             return $operation !== null
@@ -117,7 +128,9 @@ final readonly class SessionProgressRecovery
                 && ! $this->launchesExecutableWork($operation)
                 && ! $isOwnLog($operation)
                 && ! $this->isRecordedReader($operation)
-                && ! self::isRouteObservation($operation);
+                && ! self::isRouteObservation($operation)
+                && ! self::isSandboxList($operation)
+                && ! ($operation->name === 'source:page' && $hasInPlaySourcePage);
         }));
     }
 
@@ -135,6 +148,28 @@ final readonly class SessionProgressRecovery
      * cannot prove is one it does not impose.
      */
     private function recoveryState(): ?bool
+    {
+        $inspected = $this->inspectRecovery();
+
+        return $inspected === null ? null : $inspected['active'];
+    }
+
+    /**
+     * @return array{stream: list<Event>, turnStartSeq: int}|null
+     */
+    private function activeRecoveryStream(): ?array
+    {
+        $inspected = $this->inspectRecovery();
+
+        return $inspected !== null && $inspected['active']
+            ? ['stream' => $inspected['stream'], 'turnStartSeq' => $inspected['turnStartSeq']]
+            : null;
+    }
+
+    /**
+     * @return array{active: bool, stream: list<Event>, turnStartSeq: int}|null
+     */
+    private function inspectRecovery(): ?array
     {
         try {
             $stream = $this->sessions->stream($this->session->id);
@@ -154,8 +189,12 @@ final readonly class SessionProgressRecovery
             }
         }
 
-        return $stalled > $ended
-            && ProgressReceipt::of($stream, $stalled, $last)->progress !== ProgressReceipt::ADVANCING;
+        return [
+            'active' => $stalled > $ended
+                && ProgressReceipt::of($stream, $stalled, $last)->progress !== ProgressReceipt::ADVANCING,
+            'stream' => $stream,
+            'turnStartSeq' => $ended,
+        ];
     }
 
     /**
@@ -231,5 +270,213 @@ final readonly class SessionProgressRecovery
     private static function isRouteObservation(Operation $operation): bool
     {
         return $operation->name === 'route:observe';
+    }
+
+    /** Open-trial inventory is required to inspect, promote, or discard pending workspaces. */
+    private static function isSandboxList(Operation $operation): bool
+    {
+        return $operation->name === 'sandbox:list';
+    }
+
+    /**
+     * Allows continuing a paged source read (`offset > 0`) only for a path that is already in play
+     * in the current turn (an incomplete `source:page` or a failed `edit`/`implement` target).
+     *
+     * @param array<string, mixed> $arguments
+     * @param list<Event>          $stream
+     */
+    private static function isAllowedSourcePageContinuation(Operation $operation, array $arguments, array $stream, int $turnStartSeq): bool
+    {
+        if (
+            $operation->name !== 'source:page'
+            || !\is_int($arguments['offset'] ?? null)
+            || $arguments['offset'] <= 0
+            || \array_key_exists('cursor', $arguments)
+        ) {
+            return false;
+        }
+
+        $path = self::normalizeRelativePath($arguments['path'] ?? null);
+        if ($path === null) {
+            return false;
+        }
+
+        $targets = self::inPlaySourcePageTargets($stream, $turnStartSeq);
+        $unwrapped = self::stripTrialCopyPrefix($path);
+        if (isset($targets['paths'][$path]) || isset($targets['paths'][$unwrapped])) {
+            return true;
+        }
+
+        return self::matchesFailedPluginClass($unwrapped, $targets['failedPluginClasses']);
+    }
+
+    /**
+     * Collects paths that still have unread pages (`source:page` with positive `next_offset` before EOF)
+     * or were targeted by a failed `edit`/`implement` in the active turn.
+     *
+     * @param list<Event> $stream
+     *
+     * @return array{paths: array<string, true>, failedPluginClasses: list<array{plugin: string, classPath: string}>}
+     */
+    private static function inPlaySourcePageTargets(array $stream, int $turnStartSeq): array
+    {
+        $incompletePages = [];
+        $failedPaths = [];
+        $failedPluginClasses = [];
+
+        foreach ($stream as $event) {
+            if ($event->seq <= $turnStartSeq || $event->type !== 'session.tool_called') {
+                continue;
+            }
+            $payload = $event->payload;
+            $tool = $payload['tool'] ?? null;
+            if (!\is_string($tool)) {
+                continue;
+            }
+
+            if ($tool === 'source_page' || $tool === 'source:page') {
+                self::recordSourcePageState($payload, $incompletePages);
+                continue;
+            }
+
+            if (
+                ($tool === 'edit' || $tool === 'implement')
+                && ($payload['ok'] ?? null) === false
+                && ($payload['awaitingConfirmation'] ?? false) !== true
+            ) {
+                self::recordFailedAuthoringTarget($payload, $failedPaths, $failedPluginClasses);
+            }
+        }
+
+        return [
+            'paths' => $incompletePages + $failedPaths,
+            'failedPluginClasses' => $failedPluginClasses,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @param array<string, true>  $incompletePages
+     */
+    private static function recordSourcePageState(array $payload, array &$incompletePages): void
+    {
+        if (($payload['ok'] ?? null) !== true || !\is_string($payload['result'] ?? null)) {
+            return;
+        }
+        $decoded = json_decode($payload['result'], true);
+        if (!\is_array($decoded) || ($decoded['ok'] ?? null) === false) {
+            return;
+        }
+
+        $args = \is_array($payload['arguments'] ?? null) ? $payload['arguments'] : [];
+        $path = self::normalizeRelativePath($decoded['path'] ?? ($args['path'] ?? null));
+        if ($path === null) {
+            return;
+        }
+
+        $nextOffset = $decoded['next_offset'] ?? null;
+        $totalBytes = $decoded['total_bytes'] ?? null;
+        $hasCursorKey = \array_key_exists('next_cursor', $decoded);
+        $nextCursor = $decoded['next_cursor'] ?? null;
+        $incomplete = \is_int($nextOffset)
+            && $nextOffset > 0
+            && (!\is_int($totalBytes) || $nextOffset < $totalBytes)
+            && (!$hasCursorKey || (\is_string($nextCursor) && $nextCursor !== ''));
+
+        if ($incomplete) {
+            $incompletePages[$path] = true;
+        } else {
+            unset($incompletePages[$path]);
+        }
+    }
+
+    /**
+     * @param array<string, mixed>                           $payload
+     * @param array<string, true>                            $failedPaths
+     * @param list<array{plugin: string, classPath: string}> $failedPluginClasses
+     */
+    private static function recordFailedAuthoringTarget(array $payload, array &$failedPaths, array &$failedPluginClasses): void
+    {
+        $args = \is_array($payload['arguments'] ?? null) ? $payload['arguments'] : [];
+        $candidates = [$args['path'] ?? null];
+
+        if (\is_string($payload['result'] ?? null)) {
+            $decoded = json_decode($payload['result'], true);
+            if (\is_array($decoded)) {
+                $candidates[] = \is_array($decoded['diagnostic'] ?? null) ? ($decoded['diagnostic']['subject'] ?? null) : null;
+                $candidates[] = \is_array($decoded['summary'] ?? null) ? ($decoded['summary']['subject'] ?? null) : null;
+                $candidates[] = \is_array($decoded['output'] ?? null) && \is_array($decoded['output']['diagnostic'] ?? null)
+                    ? ($decoded['output']['diagnostic']['subject'] ?? null)
+                    : null;
+                $candidates[] = $decoded['file'] ?? null;
+                $candidates[] = \is_array($decoded['output'] ?? null) ? ($decoded['output']['file'] ?? null) : null;
+            }
+        }
+
+        foreach ($candidates as $candidate) {
+            $normalized = self::normalizeRelativePath($candidate);
+            if ($normalized !== null) {
+                $failedPaths[self::stripTrialCopyPrefix($normalized)] = true;
+            }
+        }
+
+        $plugin = $args['plugin'] ?? null;
+        $class = $args['class'] ?? null;
+        if (
+            \is_string($plugin)
+            && \is_string($class)
+            && preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $plugin) === 1
+            && preg_match('/\A\\\\?[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*\z/', $class) === 1
+        ) {
+            $failedPluginClasses[] = [
+                'plugin' => $plugin,
+                'classPath' => ltrim(str_replace('\\', '/', $class), '/') . '.php',
+            ];
+        }
+    }
+
+    /**
+     * @param list<array{plugin: string, classPath: string}> $targets
+     */
+    private static function matchesFailedPluginClass(string $path, array $targets): bool
+    {
+        foreach ($targets as $target) {
+            $prefixes = ['src/Plugins/' . $target['plugin'] . '/', 'tests/Plugins/' . $target['plugin'] . '/'];
+            foreach ($prefixes as $prefix) {
+                if (!str_starts_with($path, $prefix)) {
+                    continue;
+                }
+                $rest = substr($path, \strlen($prefix));
+                if ($rest === $target['classPath']) {
+                    return true;
+                }
+                if (!str_contains($target['classPath'], '/') && str_ends_with($rest, '/' . $target['classPath'])) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static function normalizeRelativePath(mixed $raw): ?string
+    {
+        if (!\is_string($raw)) {
+            return null;
+        }
+        $path = str_replace('\\', '/', trim($raw));
+        while (str_starts_with($path, './')) {
+            $path = substr($path, 2);
+        }
+        $path = ltrim($path, '/');
+
+        return $path !== '' && !str_contains($path, "\0") && !\in_array('..', explode('/', $path), true)
+            ? $path
+            : null;
+    }
+
+    private static function stripTrialCopyPrefix(string $path): string
+    {
+        return preg_replace('#\Avar/trials/w[a-f0-9]{12,32}/copy/#', '', $path) ?? $path;
     }
 }

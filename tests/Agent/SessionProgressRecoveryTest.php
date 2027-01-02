@@ -412,6 +412,99 @@ final class SessionProgressRecoveryTest extends TestCase
         self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($routesList, [], null));
     }
 
+    public function testSandboxListRemainsAllowedAndVisibleDuringProgressRecovery(): void
+    {
+        $this->stall();
+        $sandboxList = new Operation('sandbox:list', 'List open trial workspaces.', null, effects: EffectProfile::readOnly());
+        $sourceRead = new Operation('source:read', 'Read source file.', null, effects: EffectProfile::readOnly());
+        $tools = ['sandbox_list' => $sandboxList, 'source_read' => $sourceRead];
+        $resolve = static fn (string $name): ?Operation => $tools[$name] ?? null;
+
+        self::assertSame(['source_read'], $this->recovery->hiddenTools(['sandbox_list', 'source_read'], $resolve, static fn (): bool => false));
+        self::assertNull($this->recovery->refusal($sandboxList, [], null));
+        self::assertNull($this->recovery->refusal($sandboxList, [], new ProfileComposition(EffectProfile::readOnly(), [])));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourceRead, [], null));
+
+        // Recording sandbox:list does NOT clear recovery (progress checkpoint stays intact).
+        $this->store->recordToolCall('s', 'sandbox_list', [], '{"ok":true,"trials":[]}', true, false);
+        $this->assertRecovering(true, 'sandbox:list does not clear stall recovery');
+    }
+
+    public function testSourcePageContinuationAllowedOnlyForInPlayPathsWithPositiveOffset(): void
+    {
+        $sourcePage = new Operation('source:page', 'Read source pages.', null, effects: EffectProfile::readOnly());
+        $otherRead = new Operation('source:read', 'Read source.', null, effects: EffectProfile::readOnly());
+        $tools = ['source_page' => $sourcePage, 'source_read' => $otherRead];
+        $resolve = static fn (string $name): ?Operation => $tools[$name] ?? null;
+
+        // Baseline: with no incomplete page or failed edit, source:page stays hidden and refused.
+        $this->stall();
+        self::assertSame(['source_page', 'source_read'], $this->recovery->hiddenTools(['source_page', 'source_read'], $resolve, static fn (): bool => false));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Panel/Panel.php', 'offset' => 7304], null));
+
+        // Complete source:page read (next_offset === total_bytes, next_cursor === null) keeps source:page hidden and refused.
+        $this->store->recordToolCall(
+            's',
+            'source_page',
+            ['path' => 'src/Plugins/Done/Done.php', 'offset' => 0],
+            (string) json_encode(['ok' => true, 'path' => 'src/Plugins/Done/Done.php', 'offset' => 0, 'next_offset' => 200, 'total_bytes' => 200, 'next_cursor' => null]),
+            true,
+            false,
+        );
+        self::assertSame(['source_page', 'source_read'], $this->recovery->hiddenTools(['source_page', 'source_read'], $resolve, static fn (): bool => false));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Done/Done.php', 'offset' => 200], null));
+
+        // Positive control A: incomplete source:page (offset: 0 -> next_offset: 7304) unblocks continuation on that path.
+        $this->store->recordToolCall(
+            's',
+            'source_page',
+            ['path' => 'src/Plugins/Panel/Panel.php', 'offset' => 0],
+            (string) json_encode(['ok' => true, 'path' => 'src/Plugins/Panel/Panel.php', 'offset' => 0, 'next_offset' => 7304, 'total_bytes' => 14000, 'next_cursor' => 'tok']),
+            true,
+            false,
+        );
+        self::assertSame(['source_read'], $this->recovery->hiddenTools(['source_page', 'source_read'], $resolve, static fn (): bool => false));
+        self::assertNull($this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Panel/Panel.php', 'offset' => 7304], null));
+
+        // Single-fault negative controls while Panel.php is in play:
+        // 1. offset === 0 stays refused.
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Panel/Panel.php', 'offset' => 0], null));
+        // 2. omitted, negative, or non-int offset stays refused.
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Panel/Panel.php'], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Panel/Panel.php', 'offset' => -1], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Panel/Panel.php', 'offset' => '7304'], null));
+        // 3. Untouched path with positive offset stays refused.
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Other/Other.php', 'offset' => 100], null));
+
+        // Reading the final page clears incomplete status so source:page becomes hidden again!
+        $this->store->recordToolCall(
+            's',
+            'source_page',
+            ['path' => 'src/Plugins/Panel/Panel.php', 'offset' => 7304],
+            (string) json_encode(['ok' => true, 'path' => 'src/Plugins/Panel/Panel.php', 'offset' => 7304, 'next_offset' => 14000, 'total_bytes' => 14000, 'next_cursor' => null]),
+            true,
+            false,
+        );
+        self::assertSame(['source_page', 'source_read'], $this->recovery->hiddenTools(['source_page', 'source_read'], $resolve, static fn (): bool => false));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Panel/Panel.php', 'offset' => 7304], null));
+        $this->assertRecovering(true, 'continuing source:page does not clear recovery');
+
+        // Positive control B: failed edit on plugin/class unblocks continuation on that class's path only.
+        $this->store->recordToolCall(
+            's',
+            'edit',
+            ['plugin' => 'Panel', 'class' => 'Panel', 'edits' => [['find' => 'a', 'replace' => 'b']]],
+            '{"ok":false,"error":"find not found"}',
+            false,
+            true,
+        );
+        self::assertSame(['source_read'], $this->recovery->hiddenTools(['source_page', 'source_read'], $resolve, static fn (): bool => false));
+        self::assertNull($this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Panel/Panel.php', 'offset' => 7304], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Panel/Panel.php', 'offset' => 0], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Other/Other.php', 'offset' => 100], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Panel/Other.php', 'offset' => 100], null));
+    }
+
     /** The three ways the recovery is asked for, which must never tell different stories. */
     private function assertRecovering(bool $expected, string $when): void
     {

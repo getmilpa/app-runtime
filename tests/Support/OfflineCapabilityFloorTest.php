@@ -38,6 +38,7 @@ final class OfflineCapabilityFloorTest extends TestCase
         yield 'forms' => ['form-sessions', 'Server-side multi-step forms with one-use confirmation'];
         yield 'outbound HTTP' => ['http-egress', 'Validate HTTP destinations and bound each response'];
         yield 'receipts' => ['idempotency-receipts', 'Reserve a scoped HTTP request and replay a matching response'];
+        yield 'request scope' => ['request-scope', 'Per-request and per-job multi-tenant context isolation, PSR-11 scoped services, immutable identity, and guaranteed finally reset for persistent workers'];
         yield 'webhooks' => ['webhooks', 'Verify signed webhook deliveries before the handler runs'];
     }
 
