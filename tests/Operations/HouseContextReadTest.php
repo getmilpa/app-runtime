@@ -308,6 +308,32 @@ final class HouseContextReadTest extends TestCase
         );
     }
 
+    public function testHttpReportHandlesNonRemovableOutputBufferWithoutLooping(): void
+    {
+        $autoload = \dirname(__DIR__, 2) . '/vendor/autoload.php';
+        file_put_contents(
+            $this->root . '/config/http.php',
+            "<?php\nob_start(null, 0, \\PHP_OUTPUT_HANDLER_CLEANABLE | \\PHP_OUTPUT_HANDLER_FLUSHABLE);\nthrow new \\RuntimeException('locked');\n",
+        );
+
+        $code = 'require ' . var_export($autoload, true) . ';'
+            . '$m = new ReflectionMethod(Milpa\\AppRuntime\\Operations\\Agent\\HouseReport::class, "http");'
+            . '$res = $m->invoke(null, ' . var_export($this->root, true) . ');'
+            . 'fwrite(STDERR, json_encode($res, JSON_THROW_ON_ERROR));';
+
+        $proc = proc_open([\PHP_BINARY, '-r', $code], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        self::assertIsResource($proc);
+        $stdout = (string) stream_get_contents($pipes[1]);
+        $stderr = (string) stream_get_contents($pipes[2]);
+        $exit = proc_close($proc);
+
+        self::assertSame(0, $exit, "subprocess failed: stdout={$stdout} stderr={$stderr}");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'exposedAll' => false, 'openapi' => false],
+            json_decode($stderr, true, 512, \JSON_THROW_ON_ERROR),
+        );
+    }
+
     public function testBoundedWindowPlacesCompactSectionsAheadOfCapabilitiesInsideFirst8000Bytes(): void
     {
         $answer = $this->booted()->houseContext();

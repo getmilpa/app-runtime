@@ -215,6 +215,27 @@ final class SchemaAwareAndSiblingPrimedExerciseTest extends TestCase
         $malformed = CapabilityExercise::inputFor($op, observedId: null, observedValues: ['slug' => ['bad'], 'org_slug' => new \stdClass()]);
         self::assertSame('7', $malformed['org_slug']);
         self::assertSame('7', $malformed['slug']);
+
+        // Dynamic date-time synthesis across lengths 20 and 22..29 (including exact 27-char microseconds).
+        foreach ([20, 22, 23, 24, 25, 26, 27, 28, 29] as $len) {
+            $dtSchema = ['type' => 'string', 'format' => 'date-time', 'minLength' => $len, 'maxLength' => $len];
+            $dtOp = new Operation(name: 'dt:check', description: 'Check', handler: static fn (): array => ['ok' => true], inputSchema: ['type' => 'object', 'properties' => ['ts' => $dtSchema], 'required' => ['ts']]);
+            $ts = CapabilityExercise::inputFor($dtOp)['ts'];
+            self::assertIsString($ts);
+            self::assertSame($len, \strlen($ts), "expected exact {$len}-char date-time, got {$ts}");
+            self::assertTrue(ExerciseInput::satisfiesSchema($ts, $dtSchema), "date-time {$ts} must satisfy schema");
+        }
+
+        // RFC-5321-valid email synthesis across 6..254 chars (including 78, 136, 142, 254).
+        foreach ([6, 7, 10, 14, 77, 78, 136, 142, 254] as $len) {
+            $emailSchema = ['type' => 'string', 'format' => 'email', 'minLength' => $len, 'maxLength' => $len];
+            $emailOp = new Operation(name: 'mail:check', description: 'Check', handler: static fn (): array => ['ok' => true], inputSchema: ['type' => 'object', 'properties' => ['addr' => $emailSchema], 'required' => ['addr']]);
+            $addr = CapabilityExercise::inputFor($emailOp)['addr'];
+            self::assertIsString($addr);
+            self::assertSame($len, \strlen($addr), "expected exact {$len}-char email, got {$addr}");
+            self::assertNotFalse(filter_var($addr, \FILTER_VALIDATE_EMAIL), "email {$addr} must pass FILTER_VALIDATE_EMAIL");
+            self::assertTrue(ExerciseInput::satisfiesSchema($addr, $emailSchema), "email {$addr} must satisfy schema");
+        }
     }
 
     public function testExerciseRunScriptForwardsObservedSlugAndRefusesIneligiblePrimers(): void
@@ -498,6 +519,38 @@ PHP);
         );
         self::assertFalse($invokedOnThrow, 'sibling resolver must NOT be called when passes 1-2 already threw');
         self::assertSame('threw', $baselineThrew['exercised']);
+
+        // 10) Read-only operation throws on pass 1 while ALL mutating operations refuse:
+        //     must report `threw` immediately and NEVER invoke sibling priming.
+        $root10 = $this->tempRoot('milpa-iso-readonly-throw-');
+        $stubReadThrows = $this->stubRunner(<<<'PHP'
+<?php
+declare(strict_types=1);
+$op = $argv[1] ?? '';
+if ($op === 'atletas:list') {
+    echo json_encode(['ok' => false, 'error' => 'Error: read crash', 'thrown' => ['class' => 'Error', 'engine' => true]]), "\n";
+    exit(1);
+}
+echo json_encode(['ok' => false, 'error' => 'parent missing']), "\n";
+exit(1);
+PHP);
+        $invokedOnReadThrow = false;
+        $readThrew = CapabilityExercise::of(
+            $root10,
+            'Atletas',
+            ['atletas:list', 'atletas:create', 'atletas:complete'],
+            new TrialRunner(bwrap: $bwrap),
+            $stubReadThrows,
+            mutating: ['atletas:create', 'atletas:complete'],
+            siblingMutating: static function () use (&$invokedOnReadThrow): array {
+                $invokedOnReadThrow = true;
+
+                return ['zorg:create'];
+            },
+        );
+        self::assertFalse($invokedOnReadThrow, 'sibling priming must NOT run when a read-only op threw on pass 1');
+        self::assertSame('threw', $readThrew['exercised']);
+        self::assertArrayNotHasKey('primed_by', $readThrew);
     }
 
     public function testFromStreamEnforcesHousePromotionProvenanceReplacementAndSafety(): void
@@ -989,6 +1042,243 @@ PHP);
 
         self::assertSame('refused_all', $result['exercised'], 'neither requiresConfirmation nor ThirdParty primer may run');
         self::assertArrayNotHasKey('primed_by', $result);
+    }
+
+    public function testPrimedFallbackPassAndMutatingKeyPriorityAcrossReadOrderings(): void
+    {
+        $runner = new TrialRunner();
+        if (!$runner->available()) {
+            self::markTestSkipped('no unprivileged user namespace here: the sandbox cannot be exercised');
+        }
+
+        $root = $this->tempRoot('milpa-e2e-fallback-and-order-');
+        $autoload = \dirname(__DIR__, 2) . '/vendor/autoload.php';
+        mkdir($root . '/config', 0o775, true);
+        mkdir($root . '/var', 0o775, true);
+        mkdir($root . '/vendor', 0o775, true);
+        mkdir($root . '/src/Plugins/Academias', 0o775, true);
+        mkdir($root . '/src/Plugins/Atletas', 0o775, true);
+
+        $suffix = bin2hex(random_bytes(4));
+        $parentClass = "AcademiasOrd{$suffix}";
+        $childClass = "AtletasOrd{$suffix}";
+
+        file_put_contents($root . '/src/Plugins/Academias/Academias.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace MilpaTest\\OrdFallback;
+use Milpa\\Command\\Effect\\{Authority, EffectProfile, Externality, Mutation, Reversibility};
+use Milpa\\Command\\Operation;
+#[\\Milpa\\Attributes\\PluginMetadata(version: '0.1.0', author: 'lab', site: 'https://example.test', name: 'Academias', type: 'Service')]
+final class {$parentClass} implements \\Milpa\\Interfaces\\Plugin\\PluginInterface, \\Milpa\\Command\\CommandProvider
+{
+    public function __construct(private readonly \\Milpa\\Interfaces\\Di\\DIContainerInterface \$container) {}
+    public function boot(): void {}
+    public function install(): void {}
+    public function uninstall(): void {}
+    public function enable(): void {}
+    public function disable(): void {}
+    public function operations(): array
+    {
+        \$write = new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser);
+        return [
+            new Operation(
+                name: 'academias:create',
+                description: 'Create academy (id=1, slug=club-7)',
+                handler: static function (): array {
+                    file_put_contents('var/academias.json', json_encode(['1' => ['id' => 1, 'slug' => 'club-7']]));
+                    return ['ok' => true, 'academy' => ['id' => 1, 'slug' => 'club-7']];
+                },
+                mutating: true,
+                effects: \$write,
+                scopes: ['academias:write'],
+            ),
+        ];
+    }
+}
+PHP);
+
+        file_put_contents($root . '/src/Plugins/Atletas/Atletas.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace MilpaTest\\OrdFallback;
+use Milpa\\Command\\Effect\\{Authority, EffectProfile, Externality, Mutation, Reversibility};
+use Milpa\\Command\\Operation;
+#[\\Milpa\\Attributes\\PluginMetadata(version: '0.1.0', author: 'lab', site: 'https://example.test', name: 'Atletas', type: 'Service')]
+final class {$childClass} implements \\Milpa\\Interfaces\\Plugin\\PluginInterface, \\Milpa\\Command\\CommandProvider
+{
+    public function __construct(private readonly \\Milpa\\Interfaces\\Di\\DIContainerInterface \$container) {}
+    public function boot(): void {}
+    public function install(): void {}
+    public function uninstall(): void {}
+    public function enable(): void {}
+    public function disable(): void {}
+    public function operations(): array
+    {
+        \$read = new EffectProfile(Mutation::None, Externality::None, Reversibility::NotApplicable, Authority::Read);
+        \$write = new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser);
+        \$readContext = static function (): array {
+            return ['ok' => true, 'org_id' => 1, 'org_slug' => 'club-7'];
+        };
+        return [
+            // Read-only op alphabetically BEFORE atletas:create returning parent org keys.
+            new Operation(name: 'atletas:context', description: 'Context before create', handler: \$readContext, mutating: false, effects: \$read),
+            new Operation(
+                name: 'atletas:create',
+                description: 'Create athlete (id=501, slug=athlete-501)',
+                handler: static function (array \$input): array {
+                    \$orgs = is_file('var/academias.json') ? (json_decode((string) file_get_contents('var/academias.json'), true) ?: []) : [];
+                    \$orgId = (string) (\$input['org_id'] ?? '');
+                    if (!isset(\$orgs[\$orgId])) {
+                        return ['ok' => false, 'error' => "parent org {\$orgId} missing"];
+                    }
+                    file_put_contents('var/atletas.json', json_encode(['501' => ['id' => 501, 'org_id' => 1, 'slug' => 'athlete-501']]));
+                    return ['ok' => true, 'id' => 501, 'slug' => 'athlete-501'];
+                },
+                inputSchema: ['type' => 'object', 'properties' => ['org_id' => ['type' => 'integer']], 'required' => ['org_id']],
+                mutating: true,
+                effects: \$write,
+            ),
+            // Read-only op alphabetically AFTER atletas:create returning parent org keys.
+            new Operation(name: 'atletas:tenant', description: 'Tenant after create', handler: \$readContext, mutating: false, effects: \$read),
+            new Operation(
+                name: 'atletas:update',
+                description: 'Update athlete by (id, org_id)',
+                handler: static function (array \$input): array {
+                    \$rows = is_file('var/atletas.json') ? (json_decode((string) file_get_contents('var/atletas.json'), true) ?: []) : [];
+                    \$id = (string) (\$input['id'] ?? '');
+                    \$orgId = (int) (\$input['org_id'] ?? 0);
+                    if (!isset(\$rows[\$id]) || \$rows[\$id]['org_id'] !== \$orgId) {
+                        return ['ok' => false, 'error' => "not found id={\$id} org={\$orgId}"];
+                    }
+                    throw new \\RuntimeException("update hit id={\$id} org_id={\$orgId}");
+                },
+                inputSchema: ['type' => 'object', 'properties' => ['id' => ['type' => 'integer'], 'org_id' => ['type' => 'integer']], 'required' => ['id', 'org_id']],
+                mutating: true,
+                effects: \$write,
+            ),
+            new Operation(
+                name: 'atletas:update_by_slug',
+                description: 'Update athlete by slug',
+                handler: static function (array \$input): array {
+                    \$rows = is_file('var/atletas.json') ? (json_decode((string) file_get_contents('var/atletas.json'), true) ?: []) : [];
+                    \$slug = (string) (\$input['slug'] ?? '');
+                    foreach (\$rows as \$row) {
+                        if ((\$row['slug'] ?? null) === \$slug) {
+                            throw new \\RuntimeException("update_by_slug hit slug={\$slug}");
+                        }
+                    }
+                    return ['ok' => false, 'error' => "slug {\$slug} not found"];
+                },
+                inputSchema: ['type' => 'object', 'properties' => ['slug' => ['type' => 'string']], 'required' => ['slug']],
+                mutating: true,
+                effects: \$write,
+            ),
+            new Operation(
+                name: 'atletas:complete',
+                description: 'Complete athlete by athlete_id',
+                handler: static function (array \$input): array {
+                    \$rows = is_file('var/atletas.json') ? (json_decode((string) file_get_contents('var/atletas.json'), true) ?: []) : [];
+                    \$id = (string) (\$input['athlete_id'] ?? '');
+                    if (!isset(\$rows[\$id])) {
+                        return ['ok' => false, 'error' => "athlete_id {\$id} not found"];
+                    }
+                    throw new \\RuntimeException("complete hit athlete_id={\$id}");
+                },
+                inputSchema: ['type' => 'object', 'properties' => ['athlete_id' => ['type' => 'integer']], 'required' => ['athlete_id']],
+                mutating: true,
+                effects: \$write,
+            ),
+            new Operation(
+                name: 'atletas:badge',
+                description: 'Badge athlete by athleteId',
+                handler: static function (array \$input): array {
+                    \$rows = is_file('var/atletas.json') ? (json_decode((string) file_get_contents('var/atletas.json'), true) ?: []) : [];
+                    \$id = (string) (\$input['athleteId'] ?? '');
+                    if (!isset(\$rows[\$id])) {
+                        return ['ok' => false, 'error' => "athleteId {\$id} not found"];
+                    }
+                    throw new \\RuntimeException("badge hit athleteId={\$id}");
+                },
+                inputSchema: ['type' => 'object', 'properties' => ['athleteId' => ['type' => 'integer']], 'required' => ['athleteId']],
+                mutating: true,
+                effects: \$write,
+            ),
+            new Operation(
+                name: 'atletas:strict_meta',
+                description: 'Requires exact-length RFC-5321 email and microsecond date-time',
+                handler: static function (array \$input): array {
+                    \$email = (string) (\$input['contact_email'] ?? '');
+                    \$ts = (string) (\$input['recorded_at'] ?? '');
+                    if (strlen(\$email) !== 136 || filter_var(\$email, FILTER_VALIDATE_EMAIL) === false) {
+                        return ['ok' => false, 'error' => 'bad email'];
+                    }
+                    if (strlen(\$ts) !== 27 || preg_match('/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$/', \$ts) !== 1) {
+                        return ['ok' => false, 'error' => 'bad date-time'];
+                    }
+                    return ['ok' => true];
+                },
+                inputSchema: [
+                    'type' => 'object',
+                    'properties' => [
+                        'contact_email' => ['type' => 'string', 'format' => 'email', 'minLength' => 136, 'maxLength' => 136],
+                        'recorded_at' => ['type' => 'string', 'format' => 'date-time', 'minLength' => 27, 'maxLength' => 27],
+                    ],
+                    'required' => ['contact_email', 'recorded_at'],
+                ],
+                mutating: false,
+                effects: \$read,
+            ),
+        ];
+    }
+}
+PHP);
+
+        file_put_contents($root . '/vendor/autoload.php', '<?php require ' . var_export($autoload, true)
+            . '; require_once ' . var_export($root . '/src/Plugins/Academias/Academias.php', true)
+            . '; require_once ' . var_export($root . '/src/Plugins/Atletas/Atletas.php', true) . ';');
+        file_put_contents($root . '/config/app.php', "<?php\nreturn [];\n");
+        file_put_contents($root . '/config/boot.php', "<?php\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), 'plugins' => [\\MilpaTest\\OrdFallback\\{$parentClass}::class, \\MilpaTest\\OrdFallback\\{$childClass}::class]];\n");
+
+        // 1) Read-only op BEFORE atletas:create must NOT shadow mutating keys on pass 2 (both id+org_id and slug).
+        $beforeById = CapabilityExercise::of($root, 'Atletas', ['atletas:context', 'atletas:create', 'atletas:update'], $runner, HouseAccess::resource('exercise-run.php'), mutating: ['atletas:create', 'atletas:update'], siblingMutating: ['academias:create']);
+        self::assertSame('threw', $beforeById['exercised']);
+        self::assertSame('atletas:update', $beforeById['thrown'][0]['operation'] ?? null);
+        self::assertSame(2, $beforeById['thrown'][0]['pass'] ?? null);
+
+        $beforeBySlug = CapabilityExercise::of($root, 'Atletas', ['atletas:context', 'atletas:create', 'atletas:update_by_slug'], $runner, HouseAccess::resource('exercise-run.php'), mutating: ['atletas:create', 'atletas:update_by_slug'], siblingMutating: ['academias:create']);
+        self::assertSame('threw', $beforeBySlug['exercised']);
+        self::assertSame('atletas:update_by_slug', $beforeBySlug['thrown'][0]['operation'] ?? null);
+        self::assertSame(2, $beforeBySlug['thrown'][0]['pass'] ?? null);
+
+        // 2) Read-only op AFTER atletas:create must NOT overwrite mutating keys on pass 2 either.
+        $afterById = CapabilityExercise::of($root, 'Atletas', ['atletas:create', 'atletas:tenant', 'atletas:update'], $runner, HouseAccess::resource('exercise-run.php'), mutating: ['atletas:create', 'atletas:update'], siblingMutating: ['academias:create']);
+        self::assertSame('threw', $afterById['exercised']);
+        self::assertSame('atletas:update', $afterById['thrown'][0]['operation'] ?? null);
+        self::assertSame(2, $afterById['thrown'][0]['pass'] ?? null);
+
+        $afterBySlug = CapabilityExercise::of($root, 'Atletas', ['atletas:create', 'atletas:tenant', 'atletas:update_by_slug'], $runner, HouseAccess::resource('exercise-run.php'), mutating: ['atletas:create', 'atletas:update_by_slug'], siblingMutating: ['academias:create']);
+        self::assertSame('threw', $afterBySlug['exercised']);
+        self::assertSame('atletas:update_by_slug', $afterBySlug['thrown'][0]['operation'] ?? null);
+        self::assertSame(2, $afterBySlug['thrown'][0]['pass'] ?? null);
+
+        // 3) Fallback pass (pass 3) clears parent keys for unanswered *_id / *Id verbs so they hit the real target row.
+        $bySnakeId = CapabilityExercise::of($root, 'Atletas', ['atletas:create', 'atletas:complete'], $runner, HouseAccess::resource('exercise-run.php'), mutating: ['atletas:create', 'atletas:complete'], siblingMutating: ['academias:create']);
+        self::assertSame('threw', $bySnakeId['exercised']);
+        self::assertSame('atletas:complete', $bySnakeId['thrown'][0]['operation'] ?? null);
+        self::assertSame(3, $bySnakeId['thrown'][0]['pass'] ?? null);
+        self::assertStringContainsString('complete hit athlete_id=501', $bySnakeId['thrown'][0]['line'] ?? '');
+
+        $byCamelId = CapabilityExercise::of($root, 'Atletas', ['atletas:create', 'atletas:badge'], $runner, HouseAccess::resource('exercise-run.php'), mutating: ['atletas:create', 'atletas:badge'], siblingMutating: ['academias:create']);
+        self::assertSame('threw', $byCamelId['exercised']);
+        self::assertSame('atletas:badge', $byCamelId['thrown'][0]['operation'] ?? null);
+        self::assertSame(3, $byCamelId['thrown'][0]['pass'] ?? null);
+        self::assertStringContainsString('badge hit athleteId=501', $byCamelId['thrown'][0]['line'] ?? '');
+
+        // 4) E2E confined exercise of exact 136-char RFC-5321 email and 27-char microsecond date-time.
+        $strictMeta = CapabilityExercise::of($root, 'Atletas', ['atletas:strict_meta'], $runner, HouseAccess::resource('exercise-run.php'));
+        self::assertSame('ran', $strictMeta['exercised']);
+        self::assertSame(1, $strictMeta['answered']);
     }
 
     private function isolatedMultiPluginRunner(string $childMode): string

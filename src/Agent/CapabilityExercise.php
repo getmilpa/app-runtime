@@ -117,8 +117,14 @@ final class CapabilityExercise
         $state = self::emptyState();
         $mutatingInSet = array_values(array_intersect($operations, $mutating));
         try {
+            $capturedFromMutating = false;
             for ($pass = 1; $pass <= self::PASSES; ++$pass) {
-                self::runPass($copy, $root, $operations, $runner, $ceiling, $pass, $state);
+                [$passId, $passSlug, $passFromMutating] = self::runPass($copy, $root, $operations, $runner, $ceiling, $pass, $state, mutatingInSet: $mutatingInSet);
+                if (($passId !== null || $passSlug !== null) && (($passFromMutating && !$capturedFromMutating) || ($state['observedId'] === null && $state['observedSlug'] === null))) {
+                    $state['observedId'] = $passId;
+                    $state['observedSlug'] = $passSlug;
+                    $capturedFromMutating = $passFromMutating;
+                }
             }
         } catch (\Throwable $e) {
             return $unjudged('the house could not run it: ' . self::kept($e->getMessage(), $root, $copy->copy), $state['calls']);
@@ -200,6 +206,13 @@ final class CapabilityExercise
      * creator answered—executes a full 2-pass verification of every target operation, keeping
      * parent references (`parent_id`/`parent_slug`) separate from pass-1 target-created keys.
      *
+     * When passes 1–2 leave unanswered operations after a target entity key was produced (for
+     * example a verb whose input is `athlete_id` or `taskId` rather than `id`), runs one extra
+     * fallback pass over only those unanswered operations with parent references cleared so they
+     * receive the target's own created entity key. Known limits: a verb requiring both its own
+     * suffixed key and a parent suffixed key (e.g. both `task_id` and `project_id`) receives the
+     * same target id on that fallback pass, and three-level parent chains stay `refused_all`.
+     *
      * @param list<string> $operations
      * @param list<string> $mutatingInSet
      *
@@ -228,11 +241,29 @@ final class CapabilityExercise
             $primerId = ExerciseInput::extractId($primerRun->output);
             $primerSlug = ExerciseInput::extractSlug($primerRun->output);
             $primedState = self::emptyState($primerId, $primerSlug, $primerId, $primerSlug);
-            [$targetId, $targetSlug] = self::runPass($copy, $root, $operations, $runner, $ceiling, 1, $primedState, passHintOnFirst: true);
+            [$targetId, $targetSlug, $targetFromMutating] = self::runPass($copy, $root, $operations, $runner, $ceiling, 1, $primedState, passHintOnFirst: true, mutatingInSet: $mutatingInSet);
             $primedState['observedId'] = $targetId ?? $primerId;
             $primedState['observedSlug'] = $targetSlug ?? $primerSlug;
             for ($pass = 2; $pass <= self::PASSES; ++$pass) {
-                self::runPass($copy, $root, $operations, $runner, $ceiling, $pass, $primedState, passHintOnFirst: true);
+                [$passId, $passSlug, $passFromMutating] = self::runPass($copy, $root, $operations, $runner, $ceiling, $pass, $primedState, passHintOnFirst: true, mutatingInSet: $mutatingInSet);
+                if (($passId !== null || $passSlug !== null) && (($passFromMutating && !$targetFromMutating) || ($targetId === null && $targetSlug === null))) {
+                    $targetId = $passId;
+                    $targetSlug = $passSlug;
+                    $targetFromMutating = $passFromMutating;
+                    $primedState['observedId'] = $targetId ?? $primerId;
+                    $primedState['observedSlug'] = $targetSlug ?? $primerSlug;
+                }
+            }
+            if ($primedState['thrown'] === [] && $primedState['missing'] === null && ($targetId !== null || $targetSlug !== null)) {
+                $unanswered = array_values(array_filter(
+                    $operations,
+                    static fn (string $op): bool => !\in_array('answered', $primedState['answers'][$op] ?? [], true),
+                ));
+                if ($unanswered !== []) {
+                    $primedState['parentId'] = null;
+                    $primedState['parentSlug'] = null;
+                    self::runPass($copy, $root, $unanswered, $runner, $ceiling, self::PASSES + 1, $primedState, passHintOnFirst: true, mutatingInSet: $mutatingInSet);
+                }
             }
         } catch (\Throwable) {
             return null;
@@ -273,17 +304,21 @@ final class CapabilityExercise
 
     /**
      * Execute one pass of `$targets` inside `$copy`, recording outcomes, refusals, throws and observed identifiers.
-     * Returns `[producedId, producedSlug]`, the first non-null target ID and slug returned by answering ops on this pass.
+     * Returns `[producedId, producedSlug, fromMutating]` captured as a pair from one answering response, preferring
+     * the first answering mutating target operation over earlier read-only operations.
      *
      * @param list<string>  $targets
      * @param ExerciseState $state
+     * @param list<string>  $mutatingInSet
      *
-     * @return array{0: int|string|null, 1: ?string}
+     * @return array{0: int|string|null, 1: ?string, 2: bool}
      */
-    private static function runPass(TrialWorkspace $copy, string $root, array $targets, TrialRunner $runner, int $ceiling, int $pass, array &$state, bool $passHintOnFirst = false): array
+    private static function runPass(TrialWorkspace $copy, string $root, array $targets, TrialRunner $runner, int $ceiling, int $pass, array &$state, bool $passHintOnFirst = false, array $mutatingInSet = []): array
     {
+        $mutatingSet = array_flip($mutatingInSet);
         $producedId = null;
         $producedSlug = null;
+        $producedFromMutating = false;
         foreach ($targets as $name) {
             if (isset($state['stopped'][$name])) {
                 continue;
@@ -297,10 +332,18 @@ final class CapabilityExercise
             if ($answer === 'answered') {
                 $extractedId = ExerciseInput::extractId($run->output);
                 $extractedSlug = ExerciseInput::extractSlug($run->output);
-                $producedId ??= $extractedId;
-                $producedSlug ??= $extractedSlug;
-                $state['observedId'] ??= $extractedId;
-                $state['observedSlug'] ??= $extractedSlug;
+                if ($extractedId !== null || $extractedSlug !== null) {
+                    $isMutating = isset($mutatingSet[$name]);
+                    if (($isMutating && !$producedFromMutating) || ($producedId === null && $producedSlug === null)) {
+                        $producedId = $extractedId;
+                        $producedSlug = $extractedSlug;
+                        $producedFromMutating = $isMutating;
+                    }
+                    if (!$passHintOnFirst && $pass > 1 && $state['observedId'] === null && $state['observedSlug'] === null) {
+                        $state['observedId'] = $extractedId;
+                        $state['observedSlug'] = $extractedSlug;
+                    }
+                }
             }
             if ($answer === 'refused' && ! isset($state['refusals'][$name])) {
                 $err = \is_array($run->output) && \is_string($run->output['error'] ?? null) ? $run->output['error'] : '';
@@ -320,7 +363,7 @@ final class CapabilityExercise
             }
         }
 
-        return [$producedId, $producedSlug];
+        return [$producedId, $producedSlug, $producedFromMutating];
     }
 
     /**

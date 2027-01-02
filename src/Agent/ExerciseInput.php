@@ -20,6 +20,10 @@ use Milpa\Command\Operation;
  * Synthesizes schema-conformant exercise inputs and extracts observed entity references
  * from answering exercise outputs for {@see CapabilityExercise}.
  *
+ * Known synthesis limits: JSON Schema `pattern` regexes, `multipleOf` constraints, strings
+ * longer than {@see self::MAX_SYNTHETIC_LENGTH} (`1024`), and emails longer than the RFC 5321
+ * 254-character limit are not synthesized beyond those bounds.
+ *
  * @internal
  */
 final class ExerciseInput
@@ -449,10 +453,11 @@ final class ExerciseInput
             return [];
         }
         $min = \is_int($declared['minLength'] ?? null) && $declared['minLength'] >= 0 ? $declared['minLength'] : null;
+        $max = \is_int($declared['maxLength'] ?? null) && $declared['maxLength'] >= 0 ? $declared['maxLength'] : null;
 
         return match (strtolower(trim($raw))) {
-            'email', 'idn-email' => ['exercise@example.test', 'a@b.test', 'a@b.co', 'a@b.c', ...self::sizedEmails($min)],
-            'date-time' => ['2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00Z'],
+            'email', 'idn-email' => ['exercise@example.test', 'a@b.test', 'a@b.co', ...self::sizedEmails($min, $max)],
+            'date-time' => self::sizedDateTimes($min, $max),
             'date' => ['2026-01-01'],
             'time' => ['00:00:00'],
             'uri', 'url', 'iri' => ['https://example.test', 'https://a.co', 'http://a.b', ...self::sizedUris($min)],
@@ -464,26 +469,74 @@ final class ExerciseInput
     }
 
     /** @return list<string> */
-    private static function sizedEmails(?int $min): array
+    private static function sizedDateTimes(?int $min, ?int $max): array
     {
-        if ($min === null) {
-            return [];
+        $out = [
+            '2026-01-01T00:00:00+00:00',
+            '2026-01-01T00:00:00.000Z',
+            '2026-01-01T00:00:00Z',
+        ];
+        if ($min === null && $max === null) {
+            return $out;
         }
-        $target = min($min, self::MAX_SYNTHETIC_LENGTH);
-        $out = [];
-        foreach (['@b.test', '@b.co', '@b.c'] as $suffix) {
-            $localLen = min(64, max(1, $target - \strlen($suffix)));
-            $candidate = str_repeat('a', $localLen) . $suffix;
-            if (\strlen($candidate) < $target) {
-                $extra = min(63, $target - \strlen($candidate) - 1);
-                if ($extra >= 1) {
-                    $candidate = str_repeat('a', $localLen) . '@' . str_repeat('b', $extra) . '.' . substr($suffix, 1);
-                }
-            }
-            $out[] = $candidate;
+        $low = max(22, $min ?? 22);
+        $high = min(29, $max ?? 29);
+        for ($len = $low; $len <= $high; ++$len) {
+            $out[] = '2026-01-01T00:00:00.' . str_repeat('1', $len - 21) . 'Z';
         }
 
         return $out;
+    }
+
+    /** @return list<string> */
+    private static function sizedEmails(?int $min, ?int $max): array
+    {
+        if ($min === null && $max === null) {
+            return [];
+        }
+        $target = max(6, $min ?? 6);
+        if ($max !== null && $target > $max) {
+            return [];
+        }
+        $built = self::rfc5321Email($target);
+
+        return $built !== null ? [$built] : [];
+    }
+
+    /**
+     * Synthesizes an RFC-5321-valid email of exact length `$target` (`6..254`):
+     * local-part `1..64` chars and dot-separated domain labels each `1..63` chars.
+     */
+    private static function rfc5321Email(int $target): ?string
+    {
+        if ($target < 6 || $target > 254) {
+            return null;
+        }
+        $domain = match (true) {
+            $target <= 7 => 'b.co',
+            $target <= 13 => 'b.test',
+            default => 'example.test',
+        };
+        $remaining = $target - 1 - \strlen($domain);
+        $localLen = min(64, $remaining);
+        $extra = $remaining - $localLen;
+        if ($extra === 1) {
+            --$localLen;
+            ++$extra;
+        }
+        $prefix = '';
+        while ($extra > 0) {
+            if ($extra <= 64) {
+                $prefix .= str_repeat('b', $extra - 1) . '.';
+                $extra = 0;
+            } else {
+                $labelLen = ($extra - 64 === 1) ? 62 : 63;
+                $prefix .= str_repeat('b', $labelLen) . '.';
+                $extra -= ($labelLen + 1);
+            }
+        }
+
+        return str_repeat('a', $localLen) . '@' . $prefix . $domain;
     }
 
     /** @return list<string> */

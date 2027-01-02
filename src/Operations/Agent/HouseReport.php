@@ -361,7 +361,14 @@ final readonly class HouseReport
                 $config = null;
             } finally {
                 while (ob_get_level() > $level) {
-                    ob_end_clean();
+                    $before = ob_get_level();
+                    $status = ob_get_status();
+                    if ((($status['flags'] ?? 0) & \PHP_OUTPUT_HANDLER_REMOVABLE) === 0) {
+                        break;
+                    }
+                    if (!@ob_end_clean() || ob_get_level() >= $before) {
+                        break;
+                    }
                 }
             }
         }
