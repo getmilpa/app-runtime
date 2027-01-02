@@ -485,6 +485,70 @@ final class AMultiObjectiveAskIsNotClosedByOneRouteTest extends ClosureHistoryTe
         self::assertNull($this->betweenSteps());
     }
 
+    public function testNarrowPluginTestCanonicalizesLexicalSegmentsAndAbsolutePaths(): void
+    {
+        $multiGoal = "Build:\n1. Academies module.\n2. Athletes module.\n3. Training module.";
+
+        // Single-plugin paths with redundant slashes, dot segments, parent jumps into one plugin, backslashes, or absolute roots must HOLD.
+        $narrowCases = [
+            'double slash' => ['tests//Plugins/Academies/AcademiesTest.php', 'Academies'],
+            'dot segment' => ['tests/./Plugins/Academies/AcademiesTest.php', 'Academies'],
+            'absolute house path' => ['/abs/house/tests/Plugins/Academies/AcademiesTest.php', 'Academies'],
+            'parent traversal to sibling plugin' => ['tests/Plugins/Academies/../Athletes/AthletesTest.php', 'Athletes'],
+            'phpunit prefix with dot and double slash' => ['vendor/bin/phpunit tests//./Plugins/Academies/AcademiesTest.php', 'Academies'],
+            'windows separators' => ['tests\\Plugins\\Academies\\AcademiesTest.php', 'Academies'],
+        ];
+        foreach ($narrowCases as $label => [$reference, $plugin]) {
+            $this->setUp();
+            $this->store->start('s', $multiGoal, AutonomyMode::Auto);
+            $probe = new SessionProgressProbe($this->events, 's');
+            $this->store->setTodo('s', new Todo('t1', 'Implement module', TodoStatus::Pending));
+            $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', $reference));
+
+            $verdict = $this->verdict();
+            self::assertFalse($verdict['verified'], "{$label} ({$reference}) must hold multi-objective closure");
+            self::assertStringContainsString("only 1 todo (t1) covering plugin «{$plugin}» ({$reference})", $verdict['reasons'][0], $label);
+            self::assertFalse($this->betweenSteps()['verified'] ?? true, "{$label} must also hold betweenSteps");
+            self::assertArrayNotHasKey('epilogue', $this->step($probe, 0) ?? [], "{$label} must not open epilogue");
+        }
+
+        // Two receipts resolving to the SAME plugin via different spellings/casing still hold closure.
+        $this->setUp();
+        $this->store->start('s', $multiGoal, AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('t1', 'Implement Academies', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Academies/AcademiesTest.php'));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e2', '/abs/house/tests/Plugins/academies/ServiceTest.php'));
+        self::assertFalse($this->verdict()['verified']);
+        self::assertFalse($this->betweenSteps()['verified'] ?? true);
+
+        // Paths resolving above a single plugin directory (full tests/ or tests/Plugins/) are broad and close cleanly.
+        $broadCases = [
+            'escape to tests root' => 'tests/Plugins/Academies/../..',
+            'escape to Plugins root' => 'tests/Plugins/Academies/..',
+            'absolute escape to tests root' => '/abs/house/tests/Plugins/Academies/../..',
+            'outer tests/Plugins directory running full app tests' => '/var/tmp/tests/Plugins/demo/app/tests',
+        ];
+        foreach ($broadCases as $label => $reference) {
+            $this->setUp();
+            $this->store->start('s', $multiGoal, AutonomyMode::Auto);
+            $this->store->setTodo('s', new Todo('t1', 'Verify full suite', TodoStatus::Pending));
+            $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', $reference));
+
+            $verdict = $this->verdict();
+            self::assertTrue($verdict['verified'], "{$label} ({$reference}) must close cleanly: " . implode('; ', $verdict['reasons']));
+            self::assertTrue($this->betweenSteps()['verified'] ?? false, "{$label} must also verify betweenSteps");
+        }
+
+        // Two receipts resolving to two distinct plugins (one via `..`) are broad and close cleanly.
+        $this->setUp();
+        $this->store->start('s', $multiGoal, AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('t1', 'Verify plugins', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Academies/AcademiesTest.php'));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e2', 'tests/Plugins/Academies/../Athletes/AthletesTest.php'));
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+        self::assertTrue($this->betweenSteps()['verified'] ?? false);
+    }
+
     /**
      * @param array<string, mixed> $input
      *

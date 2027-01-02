@@ -330,9 +330,7 @@ final class ClosureVerdict
             $current = match ($entry->kind) {
                 EvidenceKind::ScreenServed => $ref === '' ? null
                     : ['screen:' . strtolower(trim($ref, '/')), (str_starts_with($ref, '/') ? 'route' : 'screen') . " «{$ref}»"],
-                EvidenceKind::TestPassed => preg_match('~^(?:(?:vendor/bin/)?phpunit\s+)?\.?/?tests/Plugins/([A-Za-z_][A-Za-z0-9_]*)(?:/[^\s]*)?$~D', $ref, $match) === 1
-                    ? ['plugin:' . strtolower($match[1]), "plugin «{$match[1]}» ({$ref})"]
-                    : null,
+                EvidenceKind::TestPassed => self::narrowPluginTest($ref),
                 default => null,
             };
             if ($current === null || ($key !== null && $key !== $current[0])) {
@@ -342,6 +340,50 @@ final class ClosureVerdict
         }
 
         return $label;
+    }
+
+    /**
+     * Canonicalizes lexical path segments before testing whether a `test-passed` reference
+     * targets only a single `tests/Plugins/<Plugin>` subtree (relative or absolute).
+     *
+     * @return array{0: string, 1: string}|null
+     */
+    private static function narrowPluginTest(string $ref): ?array
+    {
+        $target = preg_replace('~^(?:php\s+)?(?:\.?/?vendor/bin/)?phpunit\s+~', '', $ref) ?? $ref;
+        if ($target === '' || preg_match('/\s/', $target) === 1) {
+            return null;
+        }
+        $normalized = str_replace('\\', '/', $target);
+        $absolute = str_starts_with($normalized, '/') || preg_match('~^[A-Za-z]:/~', $normalized) === 1;
+        if (preg_match('~^[A-Za-z]:/~', $normalized) === 1) {
+            $normalized = substr($normalized, 2);
+        }
+        $segments = [];
+        foreach (explode('/', $normalized) as $segment) {
+            if ($segment === '' || $segment === '.') {
+                continue;
+            }
+            if ($segment === '..') {
+                if ($segments !== [] && end($segments) !== '..') {
+                    array_pop($segments);
+                } elseif (!$absolute) {
+                    $segments[] = '..';
+                }
+                continue;
+            }
+            $segments[] = $segment;
+        }
+        $testsIndex = $absolute ? array_search('tests', array_reverse($segments, true), true) : (($segments[0] ?? null) === 'tests' ? 0 : false);
+        if (!\is_int($testsIndex)) {
+            return null;
+        }
+        $tail = \array_slice($segments, $testsIndex);
+        if (($tail[1] ?? null) !== 'Plugins' || !isset($tail[2]) || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $tail[2]) !== 1) {
+            return null;
+        }
+
+        return ['plugin:' . strtolower($tail[2]), "plugin «{$tail[2]}» ({$ref})"];
     }
 
     /**
