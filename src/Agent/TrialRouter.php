@@ -68,6 +68,7 @@ final class TrialRouter
         'edit',
         'test',
         'plugins.register',
+        'entity:seed',
         'http:expose',
         'http:unexpose',
         'http:openapi',
@@ -304,13 +305,29 @@ final class TrialRouter
             'plugins.register' => \is_string($arguments['name'] ?? null)
                 ? basename(str_replace('\\', '/', trim($arguments['name'], '\\')))
                 : null,
-            'test' => \is_string($arguments['path'] ?? null) && preg_match('~^tests/Plugins/([A-Za-z_][A-Za-z0-9_]*)(?:/|$)~D', $arguments['path'], $match) === 1
-                ? $match[1]
-                : ($arguments['plugin'] ?? null),
+            'test' => self::testPlugin($arguments),
+            'entity:seed' => self::entityPlugin($arguments['entity'] ?? null),
             default => null,
         };
 
         return \is_string($candidate) && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $candidate) === 1 ? $candidate : null;
+    }
+
+    /** @param array<string, mixed> $arguments */
+    private static function testPlugin(array $arguments): mixed
+    {
+        return \is_string($arguments['path'] ?? null) && preg_match('~^tests/Plugins/([A-Za-z_][A-Za-z0-9_]*)(?:/|$)~D', $arguments['path'], $match) === 1
+            ? $match[1]
+            : ($arguments['plugin'] ?? null);
+    }
+
+    /** Extracts `<Plugin>` from a qualified entity selector (`<Plugin>/<Entity>` or `App\Plugins\<Plugin>\Entities\<Entity>`); bare `<Entity>` returns null. */
+    private static function entityPlugin(mixed $entity): ?string
+    {
+        return \is_string($entity)
+            && preg_match('/^(?:[\/\\\\]?App[\/\\\\]Plugins[\/\\\\]([A-Za-z_][A-Za-z0-9_]*)[\/\\\\]Entities|([A-Za-z_][A-Za-z0-9_]*))[\/\\\\][A-Za-z_][A-Za-z0-9_]*$/D', trim($entity), $match) === 1
+            ? ($match[1] !== '' ? $match[1] : $match[2])
+            : null;
     }
 
     /**

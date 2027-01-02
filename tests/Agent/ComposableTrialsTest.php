@@ -79,7 +79,7 @@ final class ComposableTrialsTest extends TestCase
             $byName[$tool['name']] = $tool;
         }
 
-        foreach (['make', 'implement', 'edit', 'test', 'plugins_register'] as $composable) {
+        foreach (['make', 'implement', 'edit', 'test', 'plugins_register', 'entity_seed'] as $composable) {
             $schema = $byName[$composable]['inputSchema'];
             self::assertArrayHasKey('workspace', $schema['properties'] ?? [], "{$composable} exposes optional workspace");
             self::assertSame('string', $schema['properties']['workspace']['type'] ?? null);
@@ -530,6 +530,47 @@ PHP);
         self::assertStringContainsString('disagree', (string) $disagree->error);
     }
 
+    public function testEntitySeedTargetPluginAndCrossPluginWorkspaceRefusal(): void
+    {
+        $seedOp = new Operation(
+            'entity:seed',
+            'Seeds an entity',
+            static fn (): array => ['ok' => true],
+            mutating: true,
+            effects: new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::ManualRecovery, Authority::WriteAsUser, subject: Subject::Data),
+        );
+        self::assertSame('Athletes', TrialRouter::targetPlugin($seedOp, ['entity' => 'Athletes/Athlete']));
+        self::assertSame('Athletes', TrialRouter::targetPlugin($seedOp, ['entity' => 'Athletes\\Athlete']));
+        self::assertSame('Athletes', TrialRouter::targetPlugin($seedOp, ['entity' => 'App\\Plugins\\Athletes\\Entities\\Athlete']));
+        self::assertSame('Athletes', TrialRouter::targetPlugin($seedOp, ['entity' => '\\App\\Plugins\\Athletes\\Entities\\Athlete']));
+        self::assertSame('Athletes', TrialRouter::targetPlugin($seedOp, ['entity' => 'App/Plugins/Athletes/Entities/Athlete']));
+        self::assertNull(TrialRouter::targetPlugin($seedOp, ['entity' => 'Athlete']), 'bare entity name must never guess a plugin');
+        self::assertNull(TrialRouter::targetPlugin($seedOp, ['entity' => '../Evil/Athlete']));
+        self::assertNull(TrialRouter::targetPlugin($seedOp, ['entity' => '']));
+        self::assertNull(TrialRouter::targetPlugin($seedOp, ['entity' => 123]));
+
+        $root = $this->root();
+        $runner = new TrialRunner(bwrap: $this->fakeExecBwrap());
+        [$registry, $router] = $this->buildRegistry($root, $runner, withAuthoringPolicy: true);
+        $ctx = new ToolContext(principal: 'test-seat', channel: 'cli', scopes: ['plugins.Alpha:write', 'plugins.config:write', 'plugins:write']);
+
+        $opened = $registry->call('make', ['what' => 'operation', 'plugin' => 'Alpha', 'name' => 'Op', 'workspace' => 'new'], $ctx);
+        self::assertTrue($opened->success, (string) $opened->error);
+        $ws = (string) $opened->data['workspace'];
+        self::assertSame('Alpha', TrialRouter::boundPlugin($router->workspace($ws)));
+
+        $cross = $registry->call('entity_seed', ['entity' => 'Beta/Item', 'rows' => [['name' => 'x']], 'workspace' => $ws], $ctx);
+        self::assertFalse($cross->success);
+        self::assertStringContainsString('bound to plugin «Alpha»', (string) $cross->error);
+
+        $same = $registry->call('entity_seed', ['entity' => 'Alpha/Item', 'rows' => [['name' => 'x']], 'workspace' => $ws], $ctx);
+        self::assertTrue($same->success, (string) $same->error);
+        self::assertArrayNotHasKey('workspace', $same->data['output']['received'] ?? []);
+
+        $bare = $registry->call('entity_seed', ['entity' => 'Item', 'rows' => [['name' => 'x']], 'workspace' => $ws], $ctx);
+        self::assertTrue($bare->success, (string) $bare->error);
+    }
+
     /**
      * @return array{0: TrialAwareRegistry, 1: TrialRouter, 2: object{count: int}}
      */
@@ -556,6 +597,7 @@ PHP);
             new Operation('edit', 'Edits a file', static fn (): array => ['ok' => true], mutating: true, effects: $mutating),
             new Operation('test', 'Runs PHPUnit', static fn (): array => ['ok' => true], mutating: true, effects: new EffectProfile(mutation: Mutation::Persistent, externality: Externality::SamePrincipal, reversibility: Reversibility::Compensatable, authority: Authority::WriteAsUser, subject: Subject::Executable)),
             new Operation('plugins.register', 'Registers a plugin', static fn (): array => ['ok' => true], mutating: true, effects: $config),
+            new Operation('entity:seed', 'Seeds an entity', static fn (): array => ['ok' => true], mutating: true, scopes: ['plugins:write'], effects: new EffectProfile(mutation: Mutation::Persistent, externality: Externality::None, reversibility: Reversibility::ManualRecovery, authority: Authority::WriteAsUser, subject: Subject::Data)),
             new Operation('config:set', 'Sets config', static fn (): array => ['ok' => true], mutating: true, effects: $config),
         ];
         foreach ($operations as $op) {
@@ -569,7 +611,7 @@ PHP);
 
                     return ['host' => $args];
                 },
-                new \Milpa\ValueObjects\Tooling\ToolOptions(mutating: true),
+                new \Milpa\ValueObjects\Tooling\ToolOptions(scopes: $op->scopes, mutating: true),
             );
         }
 
