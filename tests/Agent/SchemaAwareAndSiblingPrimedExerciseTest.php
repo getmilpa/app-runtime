@@ -1281,6 +1281,185 @@ PHP);
         self::assertSame(1, $strictMeta['answered']);
     }
 
+    public function testPartialCreatorOutputFillsMissingIdOrSlugHalfFromSiblingReadWithAndWithoutParent(): void
+    {
+        $runner = new TrialRunner();
+        if (!$runner->available()) {
+            self::markTestSkipped('no unprivileged user namespace here: the sandbox cannot be exercised');
+        }
+
+        $root = $this->tempRoot('milpa-e2e-partial-half-');
+        $autoload = \dirname(__DIR__, 2) . '/vendor/autoload.php';
+        mkdir($root . '/config', 0o775, true);
+        mkdir($root . '/var', 0o775, true);
+        mkdir($root . '/vendor', 0o775, true);
+        mkdir($root . '/src/Plugins/Academias', 0o775, true);
+        mkdir($root . '/src/Plugins/Atletas', 0o775, true);
+
+        $suffix = bin2hex(random_bytes(4));
+        $parentClass = "AcademiasHalf{$suffix}";
+        $childClass = "AtletasHalf{$suffix}";
+
+        file_put_contents($root . '/src/Plugins/Academias/Academias.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace MilpaTest\\PartialHalf;
+use Milpa\\Command\\Effect\\{Authority, EffectProfile, Externality, Mutation, Reversibility};
+use Milpa\\Command\\Operation;
+#[\\Milpa\\Attributes\\PluginMetadata(version: '0.1.0', author: 'lab', site: 'https://example.test', name: 'Academias', type: 'Service')]
+final class {$parentClass} implements \\Milpa\\Interfaces\\Plugin\\PluginInterface, \\Milpa\\Command\\CommandProvider
+{
+    public function __construct(private readonly \\Milpa\\Interfaces\\Di\\DIContainerInterface \$container) {}
+    public function boot(): void {}
+    public function install(): void {}
+    public function uninstall(): void {}
+    public function enable(): void {}
+    public function disable(): void {}
+    public function operations(): array
+    {
+        \$write = new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser);
+        return [
+            new Operation(
+                name: 'academias:create',
+                description: 'Create academy (id=1, slug=club-7)',
+                handler: static function (): array {
+                    file_put_contents('var/academias.json', json_encode(['1' => ['id' => 1, 'slug' => 'club-7']]));
+                    return ['ok' => true, 'academy' => ['id' => 1, 'slug' => 'club-7']];
+                },
+                mutating: true,
+                effects: \$write,
+                scopes: ['academias:write'],
+            ),
+        ];
+    }
+}
+PHP);
+
+        file_put_contents($root . '/src/Plugins/Atletas/Atletas.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace MilpaTest\\PartialHalf;
+use Milpa\\Command\\Effect\\{Authority, EffectProfile, Externality, Mutation, Reversibility};
+use Milpa\\Command\\Operation;
+#[\\Milpa\\Attributes\\PluginMetadata(version: '0.1.0', author: 'lab', site: 'https://example.test', name: 'Atletas', type: 'Service')]
+final class {$childClass} implements \\Milpa\\Interfaces\\Plugin\\PluginInterface, \\Milpa\\Command\\CommandProvider
+{
+    public function __construct(private readonly \\Milpa\\Interfaces\\Di\\DIContainerInterface \$container) {}
+    public function boot(): void {}
+    public function install(): void {}
+    public function uninstall(): void {}
+    public function enable(): void {}
+    public function disable(): void {}
+    public function operations(): array
+    {
+        \$read = new EffectProfile(Mutation::None, Externality::None, Reversibility::NotApplicable, Authority::Read);
+        \$write = new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser);
+        \$saveRow = static function (): void {
+            file_put_contents('var/atletas.json', json_encode(['501' => ['id' => 501, 'slug' => 'athlete-501']]));
+        };
+        \$requireOrg = static function (array \$input): bool {
+            \$orgs = is_file('var/academias.json') ? (json_decode((string) file_get_contents('var/academias.json'), true) ?: []) : [];
+            return isset(\$orgs[(string) (\$input['org_id'] ?? '')]);
+        };
+        return [
+            // Standalone creators returning ONLY id or ONLY slug.
+            new Operation(name: 'atletas:create_id_only', description: 'Create returning id only', handler: static function () use (\$saveRow): array {
+                \$saveRow();
+                return ['ok' => true, 'id' => 501];
+            }, mutating: true, effects: \$write),
+            new Operation(name: 'atletas:create_slug_only', description: 'Create returning slug only', handler: static function () use (\$saveRow): array {
+                \$saveRow();
+                return ['ok' => true, 'slug' => 'athlete-501'];
+            }, mutating: true, effects: \$write),
+            // Primed creators requiring parent org_id=1 and returning ONLY id or ONLY slug.
+            new Operation(name: 'atletas:create_child_id_only', description: 'Create child returning id only', handler: static function (array \$input) use (\$requireOrg, \$saveRow): array {
+                if (!\$requireOrg(\$input)) {
+                    return ['ok' => false, 'error' => 'parent org missing'];
+                }
+                \$saveRow();
+                return ['ok' => true, 'id' => 501];
+            }, inputSchema: ['type' => 'object', 'properties' => ['org_id' => ['type' => 'integer']], 'required' => ['org_id']], mutating: true, effects: \$write),
+            new Operation(name: 'atletas:create_child_slug_only', description: 'Create child returning slug only', handler: static function (array \$input) use (\$requireOrg, \$saveRow): array {
+                if (!\$requireOrg(\$input)) {
+                    return ['ok' => false, 'error' => 'parent org missing'];
+                }
+                \$saveRow();
+                return ['ok' => true, 'slug' => 'athlete-501'];
+            }, inputSchema: ['type' => 'object', 'properties' => ['org_id' => ['type' => 'integer']], 'required' => ['org_id']], mutating: true, effects: \$write),
+            // Read op alphabetically AFTER creators returning BOTH id and slug once stored.
+            new Operation(name: 'atletas:list', description: 'List stored athletes', handler: static function (): array {
+                \$rows = is_file('var/atletas.json') ? (json_decode((string) file_get_contents('var/atletas.json'), true) ?: []) : [];
+                return ['ok' => true, 'items' => array_values(\$rows)];
+            }, mutating: false, effects: \$read),
+            // Targets requiring slug (broken and healthy) and requiring id (broken).
+            new Operation(name: 'atletas:touch_by_slug_broken', description: 'Broken slug target', handler: static function (array \$input): array {
+                \$rows = is_file('var/atletas.json') ? (json_decode((string) file_get_contents('var/atletas.json'), true) ?: []) : [];
+                foreach (\$rows as \$row) {
+                    if ((\$row['slug'] ?? null) === (string) (\$input['slug'] ?? '')) {
+                        throw new \\RuntimeException('broken slug target hit athlete-501');
+                    }
+                }
+                return ['ok' => false, 'error' => 'slug not found'];
+            }, inputSchema: ['type' => 'object', 'properties' => ['slug' => ['type' => 'string']], 'required' => ['slug']], mutating: true, effects: \$write),
+            new Operation(name: 'atletas:touch_by_slug_ok', description: 'Healthy slug target', handler: static function (array \$input): array {
+                \$rows = is_file('var/atletas.json') ? (json_decode((string) file_get_contents('var/atletas.json'), true) ?: []) : [];
+                foreach (\$rows as \$row) {
+                    if ((\$row['slug'] ?? null) === (string) (\$input['slug'] ?? '')) {
+                        return ['ok' => true, 'slug' => 'athlete-501'];
+                    }
+                }
+                return ['ok' => false, 'error' => 'slug not found'];
+            }, inputSchema: ['type' => 'object', 'properties' => ['slug' => ['type' => 'string']], 'required' => ['slug']], mutating: true, effects: \$write),
+            new Operation(name: 'atletas:touch_by_id_broken', description: 'Broken id target', handler: static function (array \$input): array {
+                \$rows = is_file('var/atletas.json') ? (json_decode((string) file_get_contents('var/atletas.json'), true) ?: []) : [];
+                \$id = (string) (\$input['id'] ?? '');
+                if (!isset(\$rows[\$id])) {
+                    return ['ok' => false, 'error' => 'id not found'];
+                }
+                throw new \\RuntimeException("broken id target hit id={\$id}");
+            }, inputSchema: ['type' => 'object', 'properties' => ['id' => ['type' => 'integer']], 'required' => ['id']], mutating: true, effects: \$write),
+        ];
+    }
+}
+PHP);
+
+        file_put_contents($root . '/vendor/autoload.php', '<?php require ' . var_export($autoload, true)
+            . '; require_once ' . var_export($root . '/src/Plugins/Academias/Academias.php', true)
+            . '; require_once ' . var_export($root . '/src/Plugins/Atletas/Atletas.php', true) . ';');
+        file_put_contents($root . '/config/app.php', "<?php\nreturn [];\n");
+        file_put_contents($root . '/config/boot.php', "<?php\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), 'plugins' => [\\MilpaTest\\PartialHalf\\{$parentClass}::class, \\MilpaTest\\PartialHalf\\{$childClass}::class]];\n");
+
+        // A) Creator returns ONLY id; read returns (id, slug); broken slug target caught (standalone + primed) & healthy gives ran.
+        $standaloneIdOnlyBroken = CapabilityExercise::of($root, 'Atletas', ['atletas:create_id_only', 'atletas:list', 'atletas:touch_by_slug_broken'], $runner, HouseAccess::resource('exercise-run.php'), mutating: ['atletas:create_id_only', 'atletas:touch_by_slug_broken']);
+        self::assertSame('threw', $standaloneIdOnlyBroken['exercised']);
+        self::assertSame('atletas:touch_by_slug_broken', $standaloneIdOnlyBroken['thrown'][0]['operation'] ?? null);
+        self::assertSame(2, $standaloneIdOnlyBroken['thrown'][0]['pass'] ?? null);
+
+        $standaloneIdOnlyHealthy = CapabilityExercise::of($root, 'Atletas', ['atletas:create_id_only', 'atletas:list', 'atletas:touch_by_slug_ok'], $runner, HouseAccess::resource('exercise-run.php'), mutating: ['atletas:create_id_only', 'atletas:touch_by_slug_ok']);
+        self::assertSame('ran', $standaloneIdOnlyHealthy['exercised']);
+        self::assertContains('answered', $standaloneIdOnlyHealthy['answers']['atletas:touch_by_slug_ok'] ?? []);
+
+        $primedIdOnlyBroken = CapabilityExercise::of($root, 'Atletas', ['atletas:create_child_id_only', 'atletas:list', 'atletas:touch_by_slug_broken'], $runner, HouseAccess::resource('exercise-run.php'), mutating: ['atletas:create_child_id_only', 'atletas:touch_by_slug_broken'], siblingMutating: ['academias:create']);
+        self::assertSame('threw', $primedIdOnlyBroken['exercised']);
+        self::assertSame('atletas:touch_by_slug_broken', $primedIdOnlyBroken['thrown'][0]['operation'] ?? null);
+        self::assertSame(2, $primedIdOnlyBroken['thrown'][0]['pass'] ?? null);
+
+        $primedIdOnlyHealthy = CapabilityExercise::of($root, 'Atletas', ['atletas:create_child_id_only', 'atletas:list', 'atletas:touch_by_slug_ok'], $runner, HouseAccess::resource('exercise-run.php'), mutating: ['atletas:create_child_id_only', 'atletas:touch_by_slug_ok'], siblingMutating: ['academias:create']);
+        self::assertSame('ran', $primedIdOnlyHealthy['exercised']);
+        self::assertContains('answered', $primedIdOnlyHealthy['answers']['atletas:touch_by_slug_ok'] ?? []);
+
+        // B) Creator returns ONLY slug; read returns (id, slug); broken id target caught (standalone + primed).
+        $standaloneSlugOnlyBroken = CapabilityExercise::of($root, 'Atletas', ['atletas:create_slug_only', 'atletas:list', 'atletas:touch_by_id_broken'], $runner, HouseAccess::resource('exercise-run.php'), mutating: ['atletas:create_slug_only', 'atletas:touch_by_id_broken']);
+        self::assertSame('threw', $standaloneSlugOnlyBroken['exercised']);
+        self::assertSame('atletas:touch_by_id_broken', $standaloneSlugOnlyBroken['thrown'][0]['operation'] ?? null);
+        self::assertSame(2, $standaloneSlugOnlyBroken['thrown'][0]['pass'] ?? null);
+
+        $primedSlugOnlyBroken = CapabilityExercise::of($root, 'Atletas', ['atletas:create_child_slug_only', 'atletas:list', 'atletas:touch_by_id_broken'], $runner, HouseAccess::resource('exercise-run.php'), mutating: ['atletas:create_child_slug_only', 'atletas:touch_by_id_broken'], siblingMutating: ['academias:create']);
+        self::assertSame('threw', $primedSlugOnlyBroken['exercised']);
+        self::assertSame('atletas:touch_by_id_broken', $primedSlugOnlyBroken['thrown'][0]['operation'] ?? null);
+        self::assertSame(2, $primedSlugOnlyBroken['thrown'][0]['pass'] ?? null);
+    }
+
     private function isolatedMultiPluginRunner(string $childMode): string
     {
         return str_replace('__MODE__', var_export($childMode, true), <<<'PHP'

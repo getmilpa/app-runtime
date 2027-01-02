@@ -304,8 +304,8 @@ final class CapabilityExercise
 
     /**
      * Execute one pass of `$targets` inside `$copy`, recording outcomes, refusals, throws and observed identifiers.
-     * Returns `[producedId, producedSlug, fromMutating]` captured as a pair from one answering response, preferring
-     * the first answering mutating target operation over earlier read-only operations.
+     * Returns `[producedId, producedSlug, fromMutating]`, preferring the first answering mutating target operation
+     * over read-only operations while filling any missing half from the first answering operation that supplied it.
      *
      * @param list<string>  $targets
      * @param ExerciseState $state
@@ -318,6 +318,8 @@ final class CapabilityExercise
         $mutatingSet = array_flip($mutatingInSet);
         $producedId = null;
         $producedSlug = null;
+        $firstId = null;
+        $firstSlug = null;
         $producedFromMutating = false;
         foreach ($targets as $name) {
             if (isset($state['stopped'][$name])) {
@@ -332,6 +334,8 @@ final class CapabilityExercise
             if ($answer === 'answered') {
                 $extractedId = ExerciseInput::extractId($run->output);
                 $extractedSlug = ExerciseInput::extractSlug($run->output);
+                $firstId ??= $extractedId;
+                $firstSlug ??= $extractedSlug;
                 if ($extractedId !== null || $extractedSlug !== null) {
                     $isMutating = isset($mutatingSet[$name]);
                     if (($isMutating && !$producedFromMutating) || ($producedId === null && $producedSlug === null)) {
@@ -363,7 +367,7 @@ final class CapabilityExercise
             }
         }
 
-        return [$producedId, $producedSlug, $producedFromMutating];
+        return [$producedId ?? $firstId, $producedSlug ?? $firstSlug, $producedFromMutating];
     }
 
     /**
