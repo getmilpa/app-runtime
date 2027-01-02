@@ -30,6 +30,12 @@ use Milpa\EventStore\Event;
  */
 final class OpenTrials
 {
+    /** Strict upper bound on the rendered single-line open-trials summary. */
+    public const MAX_SUMMARY_BYTES = 1024;
+
+    /** Maximum UTF-8 byte length kept for any individual file path in the rendered summary. */
+    private const MAX_PATH_BYTES = 80;
+
     /**
      * Collects remaining open trial workspaces touched by `$sessionId` with non-empty diffs on disk.
      *
@@ -65,7 +71,7 @@ final class OpenTrials
     }
 
     /**
-     * Formats open non-empty trials as a concise, bounded, single-line summary for notices and refusals.
+     * Formats open non-empty trials as a concise, bounded, valid UTF-8 single-line summary for notices and refusals.
      *
      * @param array<array-key, mixed> $openTrials
      */
@@ -73,35 +79,104 @@ final class OpenTrials
     {
         $items = [];
         foreach ($openTrials as $entry) {
-            if (!\is_array($entry)) {
-                continue;
+            $item = self::formatEntry($entry, $maxFiles);
+            if ($item !== null) {
+                $items[] = $item;
             }
-            $workspace = $entry['workspace'] ?? null;
-            $rawFiles = $entry['files'] ?? null;
-            if (!\is_string($workspace) || preg_match(TrialRouter::WORKSPACE_PATTERN, $workspace) !== 1 || !\is_array($rawFiles)) {
-                continue;
-            }
-            $files = [];
-            foreach ($rawFiles as $file) {
-                if (\is_string($file) && trim($file) !== '') {
-                    $files[] = strtr(trim($file), ["\r" => ' ', "\n" => ' ', '(' => '[', ')' => ']']);
-                }
-            }
-            if ($files === []) {
-                continue;
-            }
-            $count = \count($files);
-            $shown = \array_slice($files, 0, $maxFiles);
-            $listed = implode(', ', $shown) . ($count > $maxFiles ? ', +' . ($count - $maxFiles) . ' more' : '');
-            $items[] = \sprintf('%s (%d %s: %s)', $workspace, $count, $count === 1 ? 'file' : 'files', $listed);
         }
         if ($items === []) {
             return '';
         }
-        $total = \count($items);
-        $shown = \array_slice($items, 0, $maxTrials);
 
-        return implode(', ', $shown) . ($total > $maxTrials ? ', +' . ($total - $maxTrials) . ' more' : '');
+        return self::packSummary($items, $maxTrials);
+    }
+
+    private static function formatEntry(mixed $entry, int $maxFiles): ?string
+    {
+        if (!\is_array($entry)) {
+            return null;
+        }
+        $workspace = $entry['workspace'] ?? null;
+        $rawFiles = $entry['files'] ?? null;
+        if (!\is_string($workspace) || preg_match(TrialRouter::WORKSPACE_PATTERN, $workspace) !== 1 || !\is_array($rawFiles)) {
+            return null;
+        }
+        $files = [];
+        foreach ($rawFiles as $file) {
+            $clean = \is_string($file) ? self::sanitizePath($file) : null;
+            if ($clean !== null) {
+                $files[] = $clean;
+            }
+        }
+        if ($files === []) {
+            return null;
+        }
+        $count = \count($files);
+        $limit = max(1, $maxFiles);
+        $prefix = \sprintf('%s (%d %s: ', $workspace, $count, $count === 1 ? 'file' : 'files');
+        $entryCap = self::MAX_SUMMARY_BYTES - 32;
+        $shown = [];
+        $used = \strlen($prefix) + 1; // closing ")"
+        foreach (\array_slice($files, 0, $limit) as $index => $file) {
+            $sep = $shown === [] ? 0 : 2;
+            $rem = $count - ($index + 1);
+            $tail = $rem > 0 ? \strlen(', +' . $rem . ' more') : 0;
+            if ($shown !== [] && $used + $sep + \strlen($file) + $tail > $entryCap) {
+                break;
+            }
+            $shown[] = $file;
+            $used += $sep + \strlen($file);
+        }
+        $omitted = $count - \count($shown);
+        $listed = implode(', ', $shown) . ($omitted > 0 ? ', +' . $omitted . ' more' : '');
+
+        return $prefix . $listed . ')';
+    }
+
+    private static function sanitizePath(string $raw): ?string
+    {
+        $clean = mb_check_encoding($raw, 'UTF-8') ? $raw : mb_scrub($raw, 'UTF-8');
+        $clean = strtr($clean, ["\r" => ' ', "\n" => ' ', '(' => '[', ')' => ']']);
+        $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $clean));
+        if ($clean === '') {
+            return null;
+        }
+        if (\strlen($clean) > self::MAX_PATH_BYTES) {
+            $clean = rtrim(mb_strcut($clean, 0, self::MAX_PATH_BYTES - 3, 'UTF-8')) . '...';
+        }
+
+        return $clean;
+    }
+
+    /**
+     * Pack formatted trial entries within `$maxTrials` and {@see self::MAX_SUMMARY_BYTES}.
+     *
+     * @param non-empty-list<string> $items
+     */
+    private static function packSummary(array $items, int $maxTrials): string
+    {
+        $total = \count($items);
+        $cap = max(1, $maxTrials);
+        $kept = [];
+        $usedBytes = 0;
+
+        foreach ($items as $index => $item) {
+            if (\count($kept) >= $cap) {
+                break;
+            }
+            $prefixLen = $kept === [] ? 0 : 2; // ", "
+            $remainingAfter = $total - ($index + 1);
+            $tailLen = $remainingAfter > 0 ? \strlen(', +' . $remainingAfter . ' more') : 0;
+            if ($kept !== [] && $usedBytes + $prefixLen + \strlen($item) + $tailLen > self::MAX_SUMMARY_BYTES) {
+                break;
+            }
+            $kept[] = $item;
+            $usedBytes += $prefixLen + \strlen($item);
+        }
+
+        $omitted = $total - \count($kept);
+
+        return implode(', ', $kept) . ($omitted > 0 ? ', +' . $omitted . ' more' : '');
     }
 
     /**

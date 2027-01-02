@@ -24,6 +24,9 @@ use Milpa\AppRuntime\Agent\SubAgentSpawner;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
 use Milpa\AppRuntime\Sequence\GovernedDoor;
 use Milpa\AppRuntime\Tests\Fixtures\AgentHouse;
+use Milpa\EventStore\Event;
+use Milpa\EventStore\EventStoreInterface;
+use Milpa\EventStore\InMemoryEventStore;
 use Milpa\Runtime\Kernel;
 use Milpa\ToolRuntime\ConfirmationTokenStore;
 use Milpa\ToolRuntime\Contracts\ToolContext;
@@ -35,7 +38,7 @@ use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 
 /**
- * Pre-confirmation validation for `agent_resume` (ADR 0571 / getmilpa/framework#307):
+ * Pre-confirmation validation for `agent_resume` (getmilpa/framework#307):
  * invalid, workspace-shaped, waiting, or already-ended `sub_session` calls refuse immediately
  * without pausing for a human permission prompt or issuing a `confirm_token`.
  */
@@ -70,10 +73,14 @@ final class AgentResumeGateTest extends TestCase
         // Unrelated session (not a direct child of camino).
         $house->sessions->start('other.sub-1', 'Other work', AutonomyMode::Auto, parentId: 'other');
 
+        // Pre-existing child session whose ID is workspace-shaped must STILL be refused unconditionally!
+        $house->sessions->start('w1234567890abcdef', 'Collision', AutonomyMode::Auto, parentId: 'camino');
+
         $cases = [
             'missing' => [[], ['sub_session']],
             'empty' => [['sub_session' => '   '], ['sub_session']],
             'workspace-id' => [['sub_session' => 'w1111111111111111'], ['trial workspace ID', 'sandbox:promote', 'sandbox:discard', 'agent_spawn']],
+            'workspace-id-existing-child' => [['sub_session' => 'w1234567890abcdef'], ['trial workspace ID', 'sandbox:promote', 'sandbox:discard', 'agent_spawn']],
             'unknown' => [['sub_session' => 'camino.sub-missing'], ['no es un sub-agente de esta sesión']],
             'non-child' => [['sub_session' => 'other.sub-1'], ['no es un sub-agente de esta sesión']],
             'waiting' => [['sub_session' => 'camino.sub-wait'], ['Promote Blog?', 'A person has to answer that question', 'w1111111111111111', 'src/Plugins/Blog/Blog.php']],
@@ -85,7 +92,7 @@ final class AgentResumeGateTest extends TestCase
             if ($granted) {
                 $house->sessions->grant('camino', 'agent_resume');
             }
-            [$bridge, $gate, $registry, $ran] = $this->wiredBridge($house);
+            [$bridge, $gate, $registry, $counter] = $this->wiredBridge($house);
 
             foreach ($cases as $label => [$args, $expectedSubstrings]) {
                 try {
@@ -103,7 +110,7 @@ final class AgentResumeGateTest extends TestCase
                 }
             }
 
-            self::assertSame(0, $ran['count'], "{$stage}: handler must never execute on foreknown refusals");
+            self::assertSame(0, $counter->ran, "{$stage}: handler must never execute on foreknown refusals");
         }
     }
 
@@ -121,11 +128,12 @@ final class AgentResumeGateTest extends TestCase
         self::assertFalse($gate->refusalWasForeknown('agent_resume'), 'resumable child is not foreknown-refused');
         self::assertSame('perm:agent_resume', $house->sessions->load('camino')?->question?->id);
 
-        // Once answered and granted, gate admits the call and SubAgentSpawner::resume() executes cleanly.
+        // Once answered and granted, gate admits the call and the handler runs via the bridge (proving counter works).
         $house->sessions->answer('camino', 'perm:agent_resume', 'yes', new Principal('cli:owner'), 'owner');
         $house->sessions->grant('camino', 'agent_resume');
-        $gateAfterGrant = $this->gate($house);
-        self::assertNull($gateAfterGrant->refuse('agent_resume', ['sub_session' => 'camino.sub-ok']));
+        [$bridge, , , $counter] = $this->wiredBridge($house, requiresConfirmation: false);
+        $bridge->callTool('agent_resume', ['sub_session' => 'camino.sub-ok']);
+        self::assertSame(1, $counter->ran, 'handler counter increments on genuine admitted call');
 
         $spawner = new SubAgentSpawner(
             $house->sessions,
@@ -141,9 +149,10 @@ final class AgentResumeGateTest extends TestCase
         self::assertStringContainsString('resumed with', (string) ($resumed['report'] ?? ''));
     }
 
-    public function testDirectResumeGivesWorkspaceHintAndAttachesOpenTrialsOnEndedChild(): void
+    public function testDirectResumeRefusesWorkspaceShapedExistingChildAndAttachesOpenTrialsOnEndedChild(): void
     {
         $house = $this->house();
+        $house->sessions->start('w1234567890abcdef', 'Workspace shaped child', AutonomyMode::Auto, parentId: 'camino');
         $house->sessions->start('camino.sub-ended', 'Build Blog', AutonomyMode::Auto, parentId: 'camino');
         $ws = $this->openTrial($house->root, 'w3333333333333333', ['src/Plugins/Blog/Blog.php' => "<?php\n"]);
         $this->recordTrialRun($house->sessions, 'camino.sub-ended', $ws->id);
@@ -156,7 +165,7 @@ final class AgentResumeGateTest extends TestCase
             root: $house->root,
         );
 
-        $workspaceId = $spawner->resume(['sub_session' => 'w3333333333333333']);
+        $workspaceId = $spawner->resume(['sub_session' => 'w1234567890abcdef']);
         self::assertFalse($workspaceId['ok']);
         self::assertStringContainsString('trial workspace ID', (string) ($workspaceId['error'] ?? ''));
         self::assertStringContainsString('sandbox:promote', (string) ($workspaceId['error'] ?? ''));
@@ -170,6 +179,145 @@ final class AgentResumeGateTest extends TestCase
             'workspace' => $ws->id,
             'files' => ['src/Plugins/Blog/Blog.php'],
         ]], $ended['trials'] ?? null);
+    }
+
+    public function testResumeValidatesAndLoadsChildOnceWithoutToctouDoubleLoad(): void
+    {
+        // 1. Interleaving test: child is resumable on read #1 (gate check), then session.ended lands before read #2 (resume()).
+        foreach (['ended', 'waiting'] as $interleavedState) {
+            $inner = new InMemoryEventStore();
+            $childReads = 0;
+            $interleavingStore = new class ($inner, $childReads, $interleavedState) implements EventStoreInterface {
+                public function __construct(
+                    private readonly InMemoryEventStore $inner,
+                    private int &$childReads,
+                    private readonly string $state,
+                ) {
+                }
+
+                public function append(Event $event): void
+                {
+                    $this->inner->append($event);
+                }
+
+                public function replay(string $streamId): array
+                {
+                    if ($streamId === SessionStore::PREFIX . 'parent.sub-race') {
+                        ++$this->childReads;
+                        if ($this->childReads === 2) {
+                            $this->inner->append(new Event(
+                                streamId: $streamId,
+                                type: $this->state === 'ended' ? 'session.ended' : 'session.question_asked',
+                                payload: $this->state === 'ended'
+                                    ? ['reason' => 'ended concurrently']
+                                    : ['id' => 'perm:late', 'question' => 'Concurrent question?', 'options' => ['yes', 'no']],
+                                seq: $this->inner->nextSeq(),
+                            ));
+                        }
+                    }
+
+                    return $this->inner->replay($streamId);
+                }
+
+                public function nextSeq(): int
+                {
+                    return $this->inner->nextSeq();
+                }
+
+                public function streams(): array
+                {
+                    return $this->inner->streams();
+                }
+
+                public function replayAll(): array
+                {
+                    return $this->inner->replayAll();
+                }
+            };
+
+            $sessions = new SessionStore($interleavingStore);
+            $sessions->start('parent', 'Coordinate', AutonomyMode::Auto);
+            $sessions->start('parent.sub-race', 'Sub-task', AutonomyMode::Auto, parentId: 'parent');
+
+            $runnerCalls = 0;
+            $spawner = new SubAgentSpawner(
+                $sessions,
+                'parent',
+                static function () use (&$runnerCalls): array {
+                    ++$runnerCalls;
+
+                    return ['answer' => 'should never run', 'steps' => 1];
+                },
+            );
+
+            // Read #1 (e.g., gate pre-check): resumable.
+            self::assertNull($spawner->foreknownRefusal('agent_resume', ['sub_session' => 'parent.sub-race']));
+            self::assertSame(1, $childReads);
+
+            // Read #2 (direct resume() after concurrent mutation): sees the interleaved state and refuses without calling runner!
+            $result = $spawner->resume(['sub_session' => 'parent.sub-race']);
+            self::assertFalse($result['ok'], "{$interleavedState}: resume must refuse concurrently mutated child");
+            self::assertSame(0, $runnerCalls, "{$interleavedState}: runner must not execute");
+            self::assertSame(2, $childReads, "{$interleavedState}: resume() must load the child stream once, never twice");
+        }
+
+        // 2. Positive single-load proof: when resumable, resume() reads the child stream exactly once before invoking runner.
+        $inner = new InMemoryEventStore();
+        $readsBeforeRunner = 0;
+        $countingStore = new class ($inner, $readsBeforeRunner) implements EventStoreInterface {
+            public bool $runnerStarted = false;
+
+            public function __construct(
+                private readonly InMemoryEventStore $inner,
+                private int &$readsBeforeRunner,
+            ) {
+            }
+
+            public function append(Event $event): void
+            {
+                $this->inner->append($event);
+            }
+
+            public function replay(string $streamId): array
+            {
+                if (!$this->runnerStarted && $streamId === SessionStore::PREFIX . 'parent.sub-single') {
+                    ++$this->readsBeforeRunner;
+                }
+
+                return $this->inner->replay($streamId);
+            }
+
+            public function nextSeq(): int
+            {
+                return $this->inner->nextSeq();
+            }
+
+            public function streams(): array
+            {
+                return $this->inner->streams();
+            }
+
+            public function replayAll(): array
+            {
+                return $this->inner->replayAll();
+            }
+        };
+        $sessions = new SessionStore($countingStore);
+        $sessions->start('parent', 'Coordinate', AutonomyMode::Auto);
+        $sessions->start('parent.sub-single', 'Sub-task', AutonomyMode::Auto, parentId: 'parent');
+
+        $spawner = new SubAgentSpawner(
+            $sessions,
+            'parent',
+            static function () use ($countingStore): array {
+                $countingStore->runnerStarted = true;
+
+                return ['answer' => 'done', 'steps' => 1];
+            },
+        );
+        $resumed = $spawner->resume(['sub_session' => 'parent.sub-single']);
+        self::assertTrue($resumed['ok']);
+        self::assertSame(1, $readsBeforeRunner, 'resume() must perform exactly one child load for validation and window extraction');
     }
 
     public function testGovernedDoorAlsoRefusesEndedChildWithOpenTrialsBeforeAsking(): void
@@ -216,22 +364,23 @@ final class AgentResumeGateTest extends TestCase
     }
 
     /**
-     * @return array{0: ConsentBridge, 1: SessionToolGate, 2: ToolRegistry, 3: array{count: int}}
+     * @return array{0: ConsentBridge, 1: SessionToolGate, 2: ToolRegistry, 3: \stdClass}
      */
-    private function wiredBridge(AgentHouse $house): array
+    private function wiredBridge(AgentHouse $house, bool $requiresConfirmation = true): array
     {
-        $ran = ['count' => 0];
+        $counter = new \stdClass();
+        $counter->ran = 0;
         $registry = new ToolRegistry(new NullLogger());
         $registry->register(
             'agent_resume',
             'Resume a paused sub-agent.',
             ['type' => 'object'],
-            static function () use (&$ran): array {
-                ++$ran['count'];
+            static function () use ($counter): array {
+                ++$counter->ran;
 
                 return ['ok' => true];
             },
-            new ToolOptions(requiresConfirmation: true),
+            new ToolOptions(requiresConfirmation: $requiresConfirmation),
         );
         $gate = $this->gate($house);
         $bridge = new ConsentBridge(
@@ -241,7 +390,7 @@ final class AgentResumeGateTest extends TestCase
             authority: new ToolContext(principal: 'local-owner', channel: 'cli', scopes: ['*']),
         );
 
-        return [$bridge, $gate, $registry, $ran];
+        return [$bridge, $gate, $registry, $counter];
     }
 
     /** @param array<string, string> $files */

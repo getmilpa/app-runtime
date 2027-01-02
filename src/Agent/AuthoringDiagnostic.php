@@ -124,6 +124,7 @@ final readonly class AuthoringDiagnostic
         }
         try {
             CandidateTreeInspector::regularPath($workspace->copy, $subject);
+            CandidateTreeInspector::regularPath($workspace->root, $subject);
         } catch (\RuntimeException) {
             return null;
         }

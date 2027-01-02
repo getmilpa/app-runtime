@@ -291,6 +291,55 @@ final class UnrestrictedRecordedEditTest extends TestCase
             ['src/Plugins/Blog', 'tests/Plugins/Blog'],
         ));
 
+        // 5b. Host intermediate symlink inside src/Plugins/<Plugin>/... fails closed even when the trial copy
+        //     replaced it with a regular directory and the workspace inputs are still current with the host.
+        $hostSymHouse = $this->buildHouse(useRealBwrap: false);
+        $hostOutside = $hostSymHouse['root'] . '-host-outside';
+        $this->temporary[] = $hostOutside;
+        mkdir($hostOutside, 0o700, true);
+        symlink($hostOutside, $hostSymHouse['root'] . '/src/Plugins/Blog/Services');
+        $olderWs = TrialWorkspace::materialize($hostSymHouse['root'], 'w4444444444444444', $hostSymHouse['runner']);
+        unlink($olderWs->copy . '/src/Plugins/Blog/Services');
+        mkdir($olderWs->copy . '/src/Plugins/Blog/Services', 0o700, true);
+        file_put_contents(
+            $olderWs->copy . '/src/Plugins/Blog/Services/LeakService.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\Blog\\Services;\n\nfinal class LeakService {}\n",
+        );
+
+        // Trial copy holds a regular Services directory and host inputs did not change since materialize,
+        // while host holds an intermediate symlink -> MUST still fail closed.
+        self::assertTrue($olderWs->hasCurrentInputs());
+        self::assertFalse(is_link($olderWs->copy . '/src/Plugins/Blog/Services'));
+        self::assertTrue(is_link($hostSymHouse['root'] . '/src/Plugins/Blog/Services'));
+        $hostSymProposal = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\Blog\\Services;\n\nfinal class LeakService\n{\n    // RED:static-analysis\n}\n";
+        $olderState = FileEffectObserver::trialSnapshot($olderWs);
+        self::assertNull(\Milpa\AppRuntime\Agent\AuthoringDiagnostic::prepare(
+            'implement',
+            ['plugin' => 'Blog', 'class' => 'LeakService', 'content' => $hostSymProposal],
+            $olderWs,
+            $olderState,
+            ['src/Plugins/Blog', 'tests/Plugins/Blog'],
+        ), 'AuthoringDiagnostic::bind must reject an intermediate symlink on the host root');
+        [$hostSymFailure, $hostSymSeq] = $this->runRejectedImplement($hostSymHouse, [
+            'plugin' => 'Blog',
+            'class' => 'LeakService',
+            'workspace' => $olderWs->id,
+            'content' => $hostSymProposal,
+        ]);
+        self::assertStringContainsString('This rejection is not a recorded source', (string) ($hostSymFailure['summary']['next'] ?? ''));
+        try {
+            (new RecordedEdit($hostSymHouse['root'], $hostSymHouse['sessions']))->prepare([
+                'plugin' => 'Blog',
+                'class' => 'LeakService',
+                'workspace' => $olderWs->id,
+                'source' => ['session' => self::SESSION, 'seq' => $hostSymSeq, 'sha256' => hash('sha256', $hostSymProposal)],
+                'edits' => [['find' => '// RED:static-analysis', 'replace' => '// ok']],
+            ], $hostSymHouse['caller']);
+            self::fail('host intermediate symlink must fail closed in RecordedEdit');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('no attributable rejection diagnostic', $e->getMessage());
+        }
+
         // 6. Tampered baseline, wrong SHA-256, and missing scopes fail closed in RecordedEdit::prepare().
         $proposal = self::proposal('static-analysis', 'class');
         [, $seq] = $this->runRejectedImplement($house, ['plugin' => 'Blog', 'class' => 'PostController', 'content' => $proposal]);
@@ -350,6 +399,50 @@ final class UnrestrictedRecordedEditTest extends TestCase
             'source' => ['session' => self::SESSION, 'seq' => $seq, 'sha256' => hash('sha256', $proposal)],
             'edits' => [['find' => '// RED:static-analysis', 'replace' => '// ok']],
         ], $house['caller']);
+    }
+
+    public function testMultiFileBehaviorRefusalResolvesByUpdatingTestInSameTrialWorkspaceThenReapplying(): void
+    {
+        $house = $this->buildHouse(useRealBwrap: (new TrialRunner())->available());
+        $ws = TrialWorkspace::materialize($house['root'], 'w5555555555555555', $house['runner']);
+
+        // Behavior judge checks that PostController and PostControllerTest agree on the contract marker (`// CONTRACT:v2`).
+        $newController = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\Blog\\Controllers;\n\nfinal class PostController\n{\n    // CONTRACT:v2\n}\n";
+        [$failure, $seq, $producer] = $this->runRejectedImplement($house, [
+            'plugin' => 'Blog',
+            'class' => 'PostController',
+            'workspace' => $ws->id,
+            'content' => $newController,
+        ]);
+
+        self::assertSame('behavior', $failure['summary']['phase'] ?? null);
+        self::assertSame('app-runtime/file-effects/v1', $producer);
+        self::assertStringContainsString('Repair the recorded proposal with edit', (string) ($failure['summary']['next'] ?? ''));
+        self::assertStringContainsString(
+            'update the collaborator or the test class in the same trial workspace first, then re-apply',
+            (string) ($failure['summary']['next'] ?? ''),
+        );
+
+        // Step 1: update PostControllerTest in the same trial workspace to expect the v2 contract.
+        $updatedTest = $house['door']->call('edit', [
+            'plugin' => 'Blog',
+            'class' => 'PostControllerTest',
+            'workspace' => $ws->id,
+            'edits' => [['find' => '// scaffold', 'replace' => '// EXPECTS:v2']],
+        ], $house['caller']);
+        self::assertTrue($updatedTest->success, (string) $updatedTest->error);
+
+        // Step 2: re-apply PostController in that same trial workspace -> passes behavior judge!
+        $reapplied = $house['door']->call('edit', [
+            'plugin' => 'Blog',
+            'class' => 'PostController',
+            'workspace' => $ws->id,
+            'source' => ['session' => self::SESSION, 'seq' => $seq, 'sha256' => hash('sha256', $newController)],
+            'edits' => [['find' => '// CONTRACT:v2', 'replace' => "// CONTRACT:v2\n    // re-applied"]],
+        ], $house['caller']);
+        self::assertTrue($reapplied->success, (string) $reapplied->error);
+        self::assertSame($ws->id, $reapplied->data['workspace'] ?? null);
+        self::assertTrue($reapplied->data['output']['ok'] ?? false);
     }
 
     private const SUBJECTS = [
@@ -460,8 +553,12 @@ final class UnrestrictedRecordedEditTest extends TestCase
             PHP);
         file_put_contents($judges . '/behavior.php', <<<'PHP'
             <?php
-            $subject = dirname($argv[$argc - 1], 4) . '/src/Plugins/Blog/Controllers/PostController.php';
-            $red = is_file($subject) && str_contains((string) file_get_contents($subject), '// RED:behavior');
+            $testFile = $argv[$argc - 1];
+            $subject = dirname($testFile, 4) . '/src/Plugins/Blog/Controllers/PostController.php';
+            $subjectCode = is_file($subject) ? (string) file_get_contents($subject) : '';
+            $testCode = is_file($testFile) ? (string) file_get_contents($testFile) : '';
+            $red = str_contains($subjectCode, '// RED:behavior')
+                || (str_contains($subjectCode, '// CONTRACT:v2') && !str_contains($testCode, '// EXPECTS:v2'));
             echo $red ? "FAILURES!\nTests: 1, Assertions: 1, Failures: 1.\n" : "OK (1 test, 1 assertion)\n";
             exit((int) $red);
             PHP);

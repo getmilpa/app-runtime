@@ -639,7 +639,7 @@ final class HouseObservedClosure
         $prior = false;
         foreach ($stream as $index => $event) {
             $prior = $prior || self::closedWork($event);
-            $text = self::userTurn($event, $stream[$index - 1] ?? null);
+            $text = self::userTurn($stream, $index);
             if ($prior && $text !== null && $event->seq > $observed && !ClosedSessionDoor::isContinuation($text)) {
                 return "the user asked for new work at seq {$event->seq} after the house observation at seq {$observed}";
             }
@@ -649,22 +649,16 @@ final class HouseObservedClosure
         return null;
     }
 
-    private static function userTurn(Event $event, ?Event $previous): ?string
+    /** @param list<Event> $stream */
+    private static function userTurn(array $stream, int $index): ?string
     {
+        $event = $stream[$index];
         if ($event->type !== SessionEvent::Turn->value || ($event->payload['role'] ?? null) !== 'user') {
             return null;
         }
         $text = $event->payload['content'] ?? null;
 
-        return \is_string($text) && trim($text) !== '' && !self::automaticNotice($previous, $text) ? $text : null;
-    }
-
-    private static function automaticNotice(?Event $previous, string $text): bool
-    {
-        $after = $previous?->payload['after'] ?? null;
-
-        return $previous?->type === HouseGoesOn::EVENT && ($previous->payload['by'] ?? null) === 'house'
-            && \is_string($after) && HouseGoesOn::isNotice($text, $after);
+        return \is_string($text) && trim($text) !== '' && !HouseGoesOn::isRecordedContinuation($stream, $index) ? $text : null;
     }
 
     private static function closedWork(Event $event): bool

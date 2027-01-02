@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Agent\AutonomyMode;
+use Milpa\Agent\Session;
 use Milpa\Agent\SessionStore;
 use Milpa\AiGateway\AgentOrchestrator;
 use Milpa\AiGateway\RunInterrupted;
@@ -165,7 +166,7 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
      */
     public static function resumeRefusal(SessionStore $sessions, string $parentId, array $arguments, ?string $root = null): ?string
     {
-        $rejection = self::resumeRejection($sessions, $parentId, $arguments, $root);
+        $rejection = self::validateResume($sessions, $parentId, $arguments, $root)['error'];
         if ($rejection === null) {
             return null;
         }
@@ -187,48 +188,56 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
     }
 
     /**
-     * Validate an `agent_resume` call without executing the child; returns null when the child is resumable.
+     * Validate an `agent_resume` call in one load and return either a structured rejection or the validated child session.
      *
      * @param array<string, mixed> $arguments
      *
-     * @return array<string, mixed>|null
+     * @return array{error: array<string, mixed>|null, child: ?Session}
      */
-    private static function resumeRejection(SessionStore $sessions, string $parentId, array $arguments, ?string $root = null): ?array
+    private static function validateResume(SessionStore $sessions, string $parentId, array $arguments, ?string $root = null): array
     {
         $childId = \is_string($arguments['sub_session'] ?? null) ? trim($arguments['sub_session']) : '';
         if ($childId === '') {
-            return ['ok' => false, 'error' => 'falta `sub_session`: el id que agent_spawn devolvió'];
+            return ['error' => ['ok' => false, 'error' => 'falta `sub_session`: el id que agent_spawn devolvió'], 'child' => null];
+        }
+        if (preg_match(TrialRouter::WORKSPACE_PATTERN, $childId) === 1) {
+            return [
+                'error' => [
+                    'ok' => false,
+                    'error' => "«{$childId}» is a trial workspace ID, not a `sub_session` returned by agent_spawn. "
+                        . 'Use `sandbox:promote` or `sandbox:discard` on that workspace, or pass the `sub_session` id from agent_spawn.',
+                ],
+                'child' => null,
+            ];
         }
 
         $child = $sessions->load($childId);
         if ($child === null || $child->parentId !== $parentId) {
-            if (preg_match(TrialRouter::WORKSPACE_PATTERN, $childId) === 1) {
-                return [
-                    'ok' => false,
-                    'error' => "«{$childId}» is a trial workspace ID, not a `sub_session` returned by agent_spawn. "
-                        . 'Use `sandbox:promote` or `sandbox:discard` on that workspace, or pass the `sub_session` id from agent_spawn.',
-                ];
-            }
-
-            return ['ok' => false, 'error' => "«{$childId}» no es un sub-agente de esta sesión"];
+            return ['error' => ['ok' => false, 'error' => "«{$childId}» no es un sub-agente de esta sesión"], 'child' => null];
         }
         if ($child->question !== null) {
-            return ChildOpenTrials::attach($sessions, $childId, $root, [
-                'ok' => false,
-                'error' => "el sub-agente sigue esperando una respuesta: {$child->question->question}",
-                'sub_session' => $childId,
-                'next' => self::WAITS_FOR_A_PERSON,
-            ]);
+            return [
+                'error' => ChildOpenTrials::attach($sessions, $childId, $root, [
+                    'ok' => false,
+                    'error' => "el sub-agente sigue esperando una respuesta: {$child->question->question}",
+                    'sub_session' => $childId,
+                    'next' => self::WAITS_FOR_A_PERSON,
+                ]),
+                'child' => null,
+            ];
         }
         if ($child->endedBecause !== null) {
-            return ChildOpenTrials::attach($sessions, $childId, $root, [
-                'ok' => false,
-                'error' => "el sub-agente ya terminó: {$child->endedBecause}",
-                'sub_session' => $childId,
-            ]);
+            return [
+                'error' => ChildOpenTrials::attach($sessions, $childId, $root, [
+                    'ok' => false,
+                    'error' => "el sub-agente ya terminó: {$child->endedBecause}",
+                    'sub_session' => $childId,
+                ]),
+                'child' => null,
+            ];
         }
 
-        return null;
+        return ['error' => null, 'child' => $child];
     }
 
     /** La herramienta que el padre ve en su catálogo. El hijo no la recibe: profundidad 1 por construcción. */
@@ -439,18 +448,15 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
      */
     public function resume(array $input): array
     {
-        $refused = self::resumeRejection($this->sessions, $this->parentId, $input, $this->root);
-        if ($refused !== null) {
-            return $refused;
+        ['error' => $refused, 'child' => $child] = self::validateResume($this->sessions, $this->parentId, $input, $this->root);
+        if ($refused !== null || $child === null) {
+            return $refused ?? ['ok' => false, 'error' => 'falta `sub_session`: el id que agent_spawn devolvió'];
         }
-        $childId = trim((string) $input['sub_session']);
-        $child = $this->sessions->load($childId);
-        \assert($child !== null);
 
         // SU VENTANA, no contexto fresco: la decisión contestada ya es un turno de su stream, y
         // retomar con historial vacío sería re-spawnear con otro nombre (falsificador 2 de Q-P19-Q).
         return $this->correr(
-            $childId,
+            $child->id,
             'La pregunta que te pausó ya fue contestada — la decisión está en tu historial. Continúa '
             . 'con tu encargo hasta terminar y entrega tu reporte.',
             $child->window(),

@@ -149,7 +149,15 @@ final class TheHouseGoesOnAfterAPauseTest extends TestCase
 
         $facts = $this->facts(HouseGoesOn::EVENT);
         self::assertCount(1, $facts);
-        self::assertSame(['after' => 'steps_exhausted', 'steps_before' => 12, 'steps_left' => 12, 'time' => 1, 'cap' => ['continuations' => 1, 'steps_in_all' => 60], 'by' => 'house'], $facts[0]);
+        self::assertSame([
+            'after' => 'steps_exhausted',
+            'steps_before' => 12,
+            'steps_left' => 12,
+            'time' => 1,
+            'cap' => ['continuations' => 1, 'steps_in_all' => 60],
+            'by' => 'house',
+            'notice_sha256' => hash('sha256', $notices[0]),
+        ], $facts[0]);
     }
 
     public function testAPauseTheHouseContinuesIsNotAnEndAndTheAnswerThatFollowsIs(): void
@@ -333,6 +341,18 @@ final class TheHouseGoesOnAfterAPauseTest extends TestCase
             self::assertTrue(HouseGoesOn::isNotice($notices[0], 'steps_exhausted'));
             self::assertStringContainsString('Open trials with unpromoted changes: ' . $own->id . ' (1 file: src/Plugins/Blog/Blog.php);', $notices[0]);
             self::assertStringNotContainsString($sibling->id, $notices[0], 'sibling open trial must never leak into continuation notice');
+            $facts = $this->facts(HouseGoesOn::EVENT);
+            self::assertCount(1, $facts);
+            self::assertSame(hash('sha256', $notices[0]), $facts[0]['notice_sha256'] ?? null);
+            $stream = $this->sessions->stream('s');
+            $turnIdx = null;
+            foreach ($stream as $idx => $event) {
+                if (($event->payload['content'] ?? null) === $notices[0]) {
+                    $turnIdx = $idx;
+                }
+            }
+            self::assertIsInt($turnIdx);
+            self::assertTrue(HouseGoesOn::isRecordedContinuation($stream, $turnIdx));
         } finally {
             exec('rm -rf ' . escapeshellarg($root));
         }
