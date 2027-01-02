@@ -111,7 +111,7 @@ final class LastTestRun
         }
         $before = substr($command, 0, $pos);
         $after = substr($command, $pos + \strlen($marker));
-        if (preg_match('~milpa-phpunit-cache-[0-9a-f]{12}(.*)$~', $after, $match) !== 1) {
+        if (preg_match('~milpa-phpunit-cache-[0-9a-f]{12}(.*)\z~', $after, $match) !== 1) {
             return null;
         }
         $rest = $match[1];

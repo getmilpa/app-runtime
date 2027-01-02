@@ -371,7 +371,7 @@ final class ClosureVerdict
     /** Strips an optional PHPUnit CLI prefix while preserving spaces inside plain filesystem paths. */
     private static function extractTestTarget(string $ref): ?string
     {
-        if (preg_match('~^(?:php\s+)?(?:\.?/?vendor/bin/)?phpunit(?:\s+(.*))?$~', $ref, $cli) === 1) {
+        if (preg_match('~^(?:php\s+)?(?:\.?/?vendor/bin/)?phpunit(?:\s+(.*))?\z~', $ref, $cli) === 1) {
             $target = trim($cli[1] ?? '');
             if ($target === '') {
                 return null;
