@@ -22,6 +22,7 @@ use Milpa\Agent\SessionStore;
 use Milpa\Agent\Todo;
 use Milpa\AiGateway\RunEnd;
 use Milpa\AppRuntime\Agent\FileEffectObserver;
+use Milpa\AppRuntime\Agent\RecoverySourcePageTargets;
 use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\AppRuntime\Agent\SessionProgressRecovery;
 use Milpa\AppRuntime\Agent\SessionToolGate;
@@ -794,6 +795,18 @@ final class SessionProgressRecoveryTest extends TestCase
                 ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules'],
                 ['ok' => false, 'workspace' => 'w1111111111111111', 'file' => 'src/Plugins/Club/Services/Rules.php'],
             ],
+            'workspace new marked discarded' => [
+                ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules', 'workspace' => 'new'],
+                ['ok' => false, 'workspace' => 'w1111111111111111', 'workspace_discarded' => true, 'file' => 'src/Plugins/Club/Services/Rules.php'],
+            ],
+            'workspace NEW uppercase marked discarded' => [
+                ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules', 'workspace' => ' NEW '],
+                ['ok' => false, 'workspace' => 'w1111111111111111', 'workspace_discarded' => true, 'file' => 'src/Plugins/Club/Services/Rules.php'],
+            ],
+            'ran_in_trial false with var/trials path prefix and no workspace' => [
+                ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules'],
+                ['ok' => false, 'ran_in_trial' => false, 'file' => 'var/trials/w1111111111111111/copy/src/Plugins/Club/Services/Rules.php'],
+            ],
         ];
 
         foreach ($contradictions as $label => [$args, $result]) {
@@ -805,6 +818,89 @@ final class SessionProgressRecoveryTest extends TestCase
             self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null), "House must stay refused for: {$label}");
             self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'w1111111111111111', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null), "w1 must stay refused for: {$label}");
             self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'w2222222222222222', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null), "w2 must stay refused for: {$label}");
+            self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'var/trials/w1111111111111111/copy/src/Plugins/Club/Services/Rules.php', 'offset' => 91], null), "Trial prefix must stay refused for: {$label}");
+        }
+    }
+
+    public function testResolveUniqueScaffoldFailsClosedWhenResolverMethodMissingOrDirectoryUnreadable(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-recovery-compat-' . bin2hex(random_bytes(6));
+        mkdir($root . '/src/Plugins/Club/Services', 0o700, true);
+        mkdir($root . '/src/Plugins/Club/Locked', 0o700, true);
+        file_put_contents(
+            $root . '/src/Plugins/Club/Services/Rules.php',
+            "<?php\ndeclare(strict_types=1);\nnamespace App\\Plugins\\Club\\Services;\nfinal class Rules {}\n",
+        );
+
+        try {
+            // 1. Compatibility with devtools v0.47.0 where ImplementHandler only had scaffold() and no resolveScaffold().
+            $legacyHandler = new class () {
+                public static bool $scaffoldCalled = false;
+
+                public static function scaffold(string $root, string $plugin, string $class): string
+                {
+                    self::$scaffoldCalled = true;
+
+                    return $root . '/src/Plugins/' . $plugin . '/Services/' . $class . '.php';
+                }
+            };
+            self::assertNull(RecoverySourcePageTargets::resolveUniqueScaffold($root, 'Club', 'Rules', $legacyHandler::class));
+            self::assertFalse($legacyHandler::$scaffoldCalled, 'Legacy scaffold() must never be invoked as a fallback');
+            self::assertNull(RecoverySourcePageTargets::resolveUniqueScaffold($root, 'Club', 'Rules', 'Milpa\\NonExistent\\MissingHandler'));
+
+            // 2. Resolver throwing an unexpected filesystem error fails closed without crashing callers.
+            $throwingHandler = new class () {
+                public static function resolveScaffold(string $root, string $plugin, string $class): never
+                {
+                    throw new \UnexpectedValueException('Permission denied');
+                }
+            };
+            self::assertNull(RecoverySourcePageTargets::resolveUniqueScaffold($root, 'Club', 'Rules', $throwingHandler::class));
+
+            // 3. Real unreadable subdirectory under src/Plugins/Club/ (non-root only) leaves source_page closed
+            // and sandbox:list usable instead of throwing UnexpectedValueException from hiddenTools()/refusal().
+            if (\function_exists('posix_geteuid') && posix_geteuid() === 0) {
+                return;
+            }
+            $lockedDir = $root . '/src/Plugins/Club/Locked';
+            chmod($lockedDir, 0o000);
+            clearstatcache(true, $lockedDir);
+            if (is_readable($lockedDir)) {
+                return;
+            }
+
+            $sourcePage = new Operation('source:page', 'Read source pages.', null, effects: EffectProfile::readOnly());
+            $sandboxList = new Operation('sandbox:list', 'List trials.', null, effects: EffectProfile::readOnly());
+            $tools = ['source_page' => $sourcePage, 'sandbox_list' => $sandboxList];
+            $resolve = static fn (string $name): ?Operation => $tools[$name] ?? null;
+
+            $session = $this->store->load('s');
+            self::assertNotNull($session);
+            $recovery = new SessionProgressRecovery($this->store, $session, $root);
+            $this->stall();
+            $this->store->recordToolCall(
+                's',
+                'edit',
+                ['plugin' => 'Club', 'class' => 'Rules'],
+                'edit #1 matches nothing',
+                false,
+                true,
+            );
+
+            self::assertNull(RecoverySourcePageTargets::resolveUniqueScaffold($root, 'Club', 'Rules'));
+            self::assertSame(['source_page'], $recovery->hiddenTools(['source_page', 'sandbox_list'], $resolve, static fn (): bool => false));
+            self::assertStringStartsWith('Progress recovery:', (string) $recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 50], null));
+            self::assertNull($recovery->refusal($sandboxList, [], null));
+
+            // Positive control: restoring readability lets the exact same call resolve cleanly.
+            chmod($lockedDir, 0o700);
+            clearstatcache(true, $lockedDir);
+            self::assertSame('src/Plugins/Club/Services/Rules.php', RecoverySourcePageTargets::resolveUniqueScaffold($root, 'Club', 'Rules'));
+            self::assertSame([], $recovery->hiddenTools(['source_page', 'sandbox_list'], $resolve, static fn (): bool => false));
+            self::assertNull($recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 50], null));
+        } finally {
+            @chmod($root . '/src/Plugins/Club/Locked', 0o700);
+            exec('rm -rf ' . escapeshellarg($root));
         }
     }
 

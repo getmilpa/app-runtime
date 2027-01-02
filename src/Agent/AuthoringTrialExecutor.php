@@ -15,7 +15,6 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Command\Operation;
-use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 
 /**
@@ -128,24 +127,9 @@ final class AuthoringTrialExecutor
 
         $plugin = $executionInput['plugin'] ?? null;
         $class = $executionInput['class'] ?? null;
-        if (!\is_string($plugin) || !\is_string($class) || !class_exists(ImplementHandler::class)) {
-            return null;
-        }
 
-        $realCopy = realpath($copyRoot);
-        if ($realCopy === false) {
-            return null;
-        }
-
-        $resolved = ImplementHandler::resolveScaffold($realCopy, trim($plugin), trim($class));
-        if ($resolved['ambiguous'] !== [] || !\is_string($resolved['file']) || is_link($resolved['file'])) {
-            return null;
-        }
-
-        $prefix = rtrim($realCopy, '/') . '/';
-
-        return str_starts_with($resolved['file'], $prefix)
-            ? substr($resolved['file'], \strlen($prefix))
+        return \is_string($plugin) && \is_string($class)
+            ? RecoverySourcePageTargets::resolveUniqueScaffold($copyRoot, $plugin, $class)
             : null;
     }
 

@@ -168,7 +168,7 @@ final class RecoverySourcePageTargets
         if ($presentSubjects !== []) {
             $resolvedKey = null;
             foreach ($presentSubjects as $candidate) {
-                $key = self::canonicalTargetKey($candidate, $scope['workspace'], allowTrialPrefix: !$scope['discarded']);
+                $key = self::canonicalTargetKey($candidate, $scope['workspace'], allowTrialPrefix: $scope['allowTrialPrefix']);
                 if ($key === null || ($resolvedKey !== null && $key !== $resolvedKey)) {
                     return;
                 }
@@ -219,21 +219,22 @@ final class RecoverySourcePageTargets
 
     /**
      * Resolves the surviving scope of a failed `edit`/`implement` call (`workspace: ?string` where
-     * `null` means the house, plus `discarded: bool`). Fails closed (`null`) on invalid workspace
+     * `null` means the house, plus `allowTrialPrefix: bool`). Fails closed (`null`) on invalid workspace
      * values, unresolved `workspace="new"` calls, or contradictory argument/receipt identities.
      *
      * @param array<string, mixed> $args
      * @param array<string, mixed> $decoded
      *
-     * @return array{workspace: ?string, discarded: bool}|null
+     * @return array{workspace: ?string, allowTrialPrefix: bool}|null
      */
     private static function failedAuthoringScope(array $args, array $decoded): ?array
     {
-        $hasArgWs = \array_key_exists('workspace', $args) && $args['workspace'] !== null;
-        $argIsNew = $hasArgWs && $args['workspace'] === 'new';
+        $rawArgWs = $args['workspace'] ?? null;
+        $hasArgWs = \array_key_exists('workspace', $args) && $rawArgWs !== null;
+        $argIsNew = \is_string($rawArgWs) && strtolower(trim($rawArgWs)) === 'new';
         $argWs = null;
         if ($hasArgWs && !$argIsNew) {
-            $argWs = self::validConcreteTrialId($args['workspace']);
+            $argWs = self::validConcreteTrialId($rawArgWs);
             if ($argWs === null) {
                 return null;
             }
@@ -257,7 +258,7 @@ final class RecoverySourcePageTargets
         $explicitNotInTrial = \array_key_exists('ran_in_trial', $decoded) && $decoded['ran_in_trial'] === false;
         if (
             ($discarded && $ranInTrial)
-            || ($discarded && $argWs !== null)
+            || ($discarded && ($argWs !== null || $argIsNew))
             || ($argWs !== null && $decodedWs !== null && $argWs !== $decodedWs)
             || ($ranInTrial && $decodedWs === null && $argWs === null)
             || ($explicitNotInTrial && !$discarded && ($argWs !== null || $decodedWs !== null))
@@ -266,19 +267,19 @@ final class RecoverySourcePageTargets
         }
 
         if ($discarded) {
-            return ['workspace' => null, 'discarded' => true];
+            return ['workspace' => null, 'allowTrialPrefix' => false];
         }
         if ($ranInTrial) {
-            return ['workspace' => $decodedWs ?? $argWs, 'discarded' => false];
+            return ['workspace' => $decodedWs ?? $argWs, 'allowTrialPrefix' => true];
         }
         if ($argWs !== null) {
-            return ['workspace' => $argWs, 'discarded' => false];
+            return ['workspace' => $argWs, 'allowTrialPrefix' => true];
         }
         if ($argIsNew || $decodedWs !== null) {
             return null;
         }
 
-        return ['workspace' => null, 'discarded' => false];
+        return ['workspace' => null, 'allowTrialPrefix' => !$explicitNotInTrial];
     }
 
     /**
@@ -302,6 +303,53 @@ final class RecoverySourcePageTargets
     }
 
     /**
+     * Resolves a unique `(plugin, class)` scaffold relative to `$treeRoot` using
+     * `ImplementHandler::resolveScaffold()` when available (`milpa/devtools >= 0.47.1`).
+     * Never falls back to legacy `scaffold()` (which cannot distinguish homonyms) and
+     * swallows traversal exceptions (such as unreadable directories) fail-closed.
+     *
+     * @internal
+     */
+    public static function resolveUniqueScaffold(
+        string $treeRoot,
+        string $plugin,
+        string $class,
+        string $handlerClass = ImplementHandler::class,
+    ): ?string {
+        $resolver = [$handlerClass, 'resolveScaffold'];
+        if (!class_exists($handlerClass) || !\is_callable($resolver)) {
+            return null;
+        }
+
+        $realTree = realpath($treeRoot);
+        if ($realTree === false) {
+            return null;
+        }
+
+        try {
+            $resolved = $resolver($realTree, trim($plugin), trim($class));
+        } catch (\Throwable) {
+            return null;
+        }
+
+        if (
+            !\is_array($resolved)
+            || !\is_array($resolved['ambiguous'] ?? null)
+            || $resolved['ambiguous'] !== []
+            || !\is_string($resolved['file'] ?? null)
+            || is_link($resolved['file'])
+        ) {
+            return null;
+        }
+
+        $prefix = rtrim($realTree, '/') . '/';
+
+        return str_starts_with($resolved['file'], $prefix)
+            ? substr($resolved['file'], \strlen($prefix))
+            : null;
+    }
+
+    /**
      * Resolves a unique `(plugin, class)` target inside the exact house or trial tree when the
      * tool receipt did not carry an explicit subject path. Fails closed on ambiguous or missing classes.
      *
@@ -311,28 +359,15 @@ final class RecoverySourcePageTargets
     {
         $plugin = $args['plugin'] ?? null;
         $class = $args['class'] ?? null;
-        if (!\is_string($plugin) || !\is_string($class) || !class_exists(ImplementHandler::class)) {
+        if (!\is_string($plugin) || !\is_string($class)) {
             return null;
         }
 
         $tree = $workspace === null
             ? $houseRoot
             : rtrim($houseRoot, '/\\') . '/var/trials/' . $workspace . '/copy';
-        $realTree = realpath($tree);
-        if ($realTree === false) {
-            return null;
-        }
 
-        $resolved = ImplementHandler::resolveScaffold($realTree, trim($plugin), trim($class));
-        if ($resolved['ambiguous'] !== [] || !\is_string($resolved['file']) || is_link($resolved['file'])) {
-            return null;
-        }
-
-        $prefix = rtrim($realTree, '/') . '/';
-
-        return str_starts_with($resolved['file'], $prefix)
-            ? substr($resolved['file'], \strlen($prefix))
-            : null;
+        return self::resolveUniqueScaffold($tree, $plugin, $class);
     }
 
     /**
@@ -428,10 +463,10 @@ final class RecoverySourcePageTargets
         return \is_string($id)
             && $id !== ''
             && $id !== '.'
-            && $id !== 'new'
+            && strtolower(trim($id)) !== 'new'
             && !str_contains($id, '..')
             && strpbrk($id, "/\\\0") === false
-            && strcasecmp($id, TrialWorkspace::HOUSE) !== 0
+            && strcasecmp(trim($id), TrialWorkspace::HOUSE) !== 0
             ? $id
             : null;
     }
