@@ -382,7 +382,7 @@ final readonly class CapabilityInstaller
 
         return $result + [
             'command' => $command, 'registered' => $operations, 'plugins_declared' => $plugins,
-            'hint' => self::hint($fresh, $door, $wired, isset($party['origins']) && !array_filter([$operations, $plugins, $wired]), $commands),
+            'hint' => CapabilityInstallHint::for($fresh, $door, $wired, isset($party['origins']) && !array_filter([$operations, $plugins, $wired]), $commands),
         ] + $delivery + $boot['said'] + array_filter([
             'relying_party' => $party, 'arrived_with_it' => $arrived, 'wired_with_it' => $wired, 'phpstan_extensions_wired' => $extensions,
         ]) + ($fresh ? $this->compare($package, $manifest) : []);
@@ -401,27 +401,6 @@ final readonly class CapabilityInstaller
             'hint' => 'composer installed it, and the house does not boot with it declared, so nothing was declared: '
                 . 'the house boots as before. Fix the package, or remove it with `composer remove ' . $package . '`.',
         ] : ['hint' => 'it is installed; declaring it would leave this house unable to boot, so nothing was declared']);
-    }
-
-    /**
-     * An existing door may only have acquired its explicit origins (decision 0533).
-     *
-     * @param list<array<string, mixed>> $wired
-     * @param list<string>               $commands {@see Capabilities::commandsAmong()}
-     */
-    private static function hint(bool $fresh, bool $door, array $wired, bool $originsOnly, array $commands): string
-    {
-        $door = $door || CapabilityRelyingParty::wiresTheDoor($wired);
-        $cli = Capabilities::cli();
-
-        return match (true) {
-            $fresh && $door => 'the passkey door is declared: run `' . $cli . 'serve` and open the first_passkey invitation this act printed (a signed enable on a house that recognizes nobody mints it; `' . $cli . 'identity:invite --sign` mints another)',
-            $commands !== [] => 'run `' . implode('` or `', $commands) . '` to use it',
-            $fresh => 'run `' . $cli . 'list` to see the new operations',
-            $originsOnly => 'passkey.origins is declared now beside the rpId this house already had, with the origins its door was held to: nothing changes for anyone enrolled. List where else the house is served from there, if anywhere',
-            $door => 'it was installed but not declared — the passkey door is declared now: run `' . $cli . 'serve` and open the first_passkey invitation a signed enable prints (`' . $cli . 'identity:invite --sign` mints another)',
-            default => 'it was installed but not declared — declared now; run `' . $cli . 'list` to see its operations',
-        };
     }
 
     /**

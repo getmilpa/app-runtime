@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Operations;
 
 use Milpa\AppRuntime\Support\AppRoot;
 use Milpa\AppRuntime\Support\HouseBootWitness;
+use Milpa\AppRuntime\Support\HttpConfigReader;
 use Milpa\AppRuntime\Support\Operations;
 use Milpa\Command\CommandProvider;
 use Milpa\Command\Effect\Authority;
@@ -314,18 +315,10 @@ final readonly class HttpExposureOperations implements CommandProvider
             static fn (string $name): bool => !\in_array($name, $current, true),
         ));
         if ($added === []) {
-            return [
-                'ok' => true,
-                ...($batch ? ['operations' => $targets] : ['operation' => $targets[0]]),
-                'declared_in' => 'config/http.php',
-                'already_exposed' => true,
-                'exposed' => $current,
-            ];
+            return self::unchanged($batch, $targets, $current, 'already_exposed');
         }
 
-        $updated = [...$current, ...$added];
-
-        return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $targets, $added, $batch, exposed: true, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
+        return $this->persist($root, $loaded['file'], $loaded['source'], [...$current, ...$added], $targets, $added, $batch, exposed: true, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
     }
 
     /**
@@ -396,13 +389,7 @@ final readonly class HttpExposureOperations implements CommandProvider
             static fn (string $name): bool => \in_array($name, $current, true),
         ));
         if ($removed === []) {
-            return [
-                'ok' => true,
-                ...($batch ? ['operations' => $targets] : ['operation' => $targets[0]]),
-                'declared_in' => 'config/http.php',
-                'already_absent' => true,
-                'exposed' => $current,
-            ];
+            return self::unchanged($batch, $targets, $current, 'already_absent');
         }
 
         $updated = array_values(array_filter(
@@ -411,6 +398,23 @@ final readonly class HttpExposureOperations implements CommandProvider
         ));
 
         return $this->persist($root, $loaded['file'], $loaded['source'], $updated, $targets, $removed, $batch, exposed: false, openApiMounted: $loaded['openapi'] !== false, preview: $preview);
+    }
+
+    /**
+     * @param non-empty-list<string> $targets
+     * @param list<string>           $current
+     *
+     * @return array<string, mixed>
+     */
+    private static function unchanged(bool $batch, array $targets, array $current, string $flag): array
+    {
+        return [
+            'ok' => true,
+            ...($batch ? ['operations' => $targets] : ['operation' => $targets[0]]),
+            'declared_in' => self::CONFIG_PATH,
+            $flag => true,
+            'exposed' => $current,
+        ];
     }
 
     /**
@@ -501,23 +505,7 @@ final readonly class HttpExposureOperations implements CommandProvider
      */
     public static function normalizeOpenApiPath(string $path): ?string
     {
-        $trimmed = trim($path);
-        if (
-            $trimmed === ''
-            || !str_starts_with($trimmed, '/')
-            || str_contains($trimmed, '?')
-            || str_contains($trimmed, '#')
-            || str_contains($trimmed, '{')
-            || str_contains($trimmed, '}')
-            || str_contains($trimmed, '//')
-            || preg_match('~\A/[A-Za-z0-9._/-]*\z~', $trimmed) !== 1
-        ) {
-            return null;
-        }
-
-        $normalized = rtrim($trimmed, '/');
-
-        return $normalized === '' ? null : $normalized;
+        return HttpConfigReader::normalizeOpenApiPath($path);
     }
 
     private function resolveRoot(): string

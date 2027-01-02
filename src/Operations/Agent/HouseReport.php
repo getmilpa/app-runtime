@@ -25,6 +25,7 @@ use Milpa\AppRuntime\Support\Capabilities;
 use Milpa\AppRuntime\Support\EffectiveStorage;
 use Milpa\AppRuntime\Support\Events;
 use Milpa\AppRuntime\Support\Foundation;
+use Milpa\AppRuntime\Support\HttpConfigReader;
 use Milpa\AppRuntime\Support\Operations;
 use Milpa\AppRuntime\Support\Routes;
 use Milpa\AppRuntime\Web\ComponentDeclarations;
@@ -349,108 +350,6 @@ final readonly class HouseReport
     /** @return array{configPresent: bool, middlewareCount: int, exposedCount: int, exposedAll: bool, openapi: bool} */
     private static function http(string $root): array
     {
-        $path = $root . '/config/http.php';
-        $present = is_file($path);
-        $config = null;
-        if ($present) {
-            $level = ob_get_level();
-            ob_start();
-            try {
-                $config = @include $path;
-            } catch (\Throwable) {
-                $config = null;
-            } finally {
-                while (ob_get_level() > $level) {
-                    $before = ob_get_level();
-                    $status = ob_get_status();
-                    if ((($status['flags'] ?? 0) & \PHP_OUTPUT_HANDLER_REMOVABLE) === 0) {
-                        break;
-                    }
-                    if (!@ob_end_clean() || ob_get_level() >= $before) {
-                        break;
-                    }
-                }
-            }
-        }
-        if (!\is_array($config)) {
-            return [
-                'configPresent' => $present,
-                'middlewareCount' => 0,
-                'exposedCount' => 0,
-                'exposedAll' => false,
-                'openapi' => false,
-            ];
-        }
-        $middlewareCount = \is_array($config['middleware'] ?? null) ? \count($config['middleware']) : 0;
-        $parsedExpose = self::parseExpose($config['expose'] ?? []);
-        if ($parsedExpose === null) {
-            return [
-                'configPresent' => true,
-                'middlewareCount' => $middlewareCount,
-                'exposedCount' => 0,
-                'exposedAll' => false,
-                'openapi' => false,
-            ];
-        }
-        [$exposedCount, $exposedAll] = $parsedExpose;
-
-        return [
-            'configPresent' => true,
-            'middlewareCount' => $middlewareCount,
-            'exposedCount' => $exposedCount,
-            'exposedAll' => $exposedAll,
-            'openapi' => self::isValidOpenApiPath($config['openapi'] ?? null),
-        ];
-    }
-
-    /**
-     * Validates `config['expose']` fail-closed against the same contract enforced by
-     * {@see \Milpa\AppRuntime\Support\HouseOpenApiSource} and {@see \Milpa\AppRuntime\Operations\HttpExposureOperations}:
-     * must be a list of non-empty unpadded strings, with literal `'*'` denoting wildcard exposure.
-     *
-     * @return array{0: int, 1: bool}|null
-     */
-    private static function parseExpose(mixed $raw): ?array
-    {
-        if (!\is_array($raw) || !array_is_list($raw)) {
-            return null;
-        }
-        $exposedAll = false;
-        $explicit = [];
-        foreach ($raw as $entry) {
-            if (!\is_string($entry) || trim($entry) === '' || $entry !== trim($entry)) {
-                return null;
-            }
-            if ($entry === '*') {
-                $exposedAll = true;
-                continue;
-            }
-            $explicit[$entry] = true;
-        }
-
-        return [\count($explicit), $exposedAll];
-    }
-
-    /** Matches {@see \Milpa\AppRuntime\Operations\HttpExposureOperations::normalizeOpenApiPath()} without autoloading it at boot. */
-    private static function isValidOpenApiPath(mixed $value): bool
-    {
-        if (!\is_string($value)) {
-            return false;
-        }
-        $trimmed = trim($value);
-        if (
-            $trimmed === ''
-            || !str_starts_with($trimmed, '/')
-            || str_contains($trimmed, '?')
-            || str_contains($trimmed, '#')
-            || str_contains($trimmed, '{')
-            || str_contains($trimmed, '}')
-            || str_contains($trimmed, '//')
-            || preg_match('~\A/[A-Za-z0-9._/-]*\z~', $trimmed) !== 1
-        ) {
-            return false;
-        }
-
-        return rtrim($trimmed, '/') !== '';
+        return HttpConfigReader::summary($root);
     }
 }
