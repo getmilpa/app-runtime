@@ -16,6 +16,7 @@ namespace Milpa\AppRuntime\Operations\Agent;
 
 use Milpa\Agent\SessionStore;
 use Milpa\Agent\WorkSnapshot;
+use Milpa\AppRuntime\Agent\OpenTrials;
 use Milpa\AppRuntime\Agent\SessionIdentity;
 use Milpa\AppRuntime\Entity\EntityContract;
 use Milpa\AppRuntime\Entity\EntityName;
@@ -57,12 +58,17 @@ final readonly class SessionFacts
             return ['ok' => false, 'error' => 'the session «' . $session . '» does not exist here'];
         }
         $said = WorkSnapshot::fromEvents($session, $store->stream($session))->toArray();
-        if ($this->closure === null) {
-            return $said;
+        $head = [];
+        if ($this->closure !== null) {
+            $head['closure'] = ($this->closure)()->standing($store, $loaded);
+        }
+        $openTrials = OpenTrials::forSession($store, $session, $this->house->kernel()?->root() ?? $this->house->root());
+        if ($openTrials !== []) {
+            $head['open_trials'] = $openTrials;
         }
 
         // Ahead of the lists: a reader with a small budget is cut at the end.
-        return \array_slice($said, 0, 3) + ['closure' => ($this->closure)()->standing($store, $loaded)] + $said;
+        return $head === [] ? $said : \array_slice($said, 0, 3) + $head + $said;
     }
 
     /**

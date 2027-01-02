@@ -83,7 +83,8 @@ final class StandingAsk
         $types = array_column($events, 'type');
         $changes = array_keys($types, 'session.goal_changed', true);
         $last = end($changes);
-        $slice = $last === false ? $events : \array_slice($events, $last + 1);
+        $offset = $last === false ? 0 : $last + 1;
+        $slice = $last === false ? $events : \array_slice($events, $offset);
         $changedAt = $last === false ? null : $events[$last]->seq;
         $turns = $evidenced = $todos = $evidence = [];
         $closed = false;
@@ -98,10 +99,12 @@ final class StandingAsk
             } elseif ($event->type === 'session.todo_changed') {
                 $todos[] = $event->payload['id'] ?? null;
             } elseif (self::humanTurn($event)) {
+                if (HouseGoesOn::isRecordedContinuation($events, $offset + $index)) {
+                    continue;
+                }
                 $content = $event->payload['content'];
                 $turns[] = $content;
-                $previous = $index > 0 ? $slice[$index - 1] : ($last === false ? null : $events[$last]);
-                if ($closed && self::reopensWork($content, $previous)) {
+                if ($closed && self::reopensWork($content)) {
                     $changedAt = $event->seq;
                     $evidenced = $todos = $evidence = [];
                     $closed = false;
@@ -127,17 +130,9 @@ final class StandingAsk
             || ($event->type === ClosureVerdict::EVENT && ($event->payload['verified'] ?? null) === true);
     }
 
-    private static function reopensWork(string $content, ?Event $previous): bool
+    private static function reopensWork(string $content): bool
     {
-        if (trim($content) === '' || ClosedSessionDoor::isContinuation($content)) {
-            return false;
-        }
-        $after = $previous?->payload['after'] ?? null;
-
-        return !($previous?->type === HouseGoesOn::EVENT
-            && ($previous->payload['by'] ?? null) === 'house'
-            && \in_array($after, HouseGoesOn::AFTER, true)
-            && $content === HouseGoesOn::notice($after));
+        return trim($content) !== '' && !ClosedSessionDoor::isContinuation($content);
     }
 
     private static function humanTurn(Event $event): bool

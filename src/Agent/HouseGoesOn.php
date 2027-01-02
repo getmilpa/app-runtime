@@ -15,6 +15,8 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Agent\AutonomyMode;
+use Milpa\Agent\SessionEvent;
+use Milpa\EventStore\Event;
 use Milpa\Runtime\Config;
 
 /**
@@ -52,6 +54,12 @@ final class HouseGoesOn
     /** The fact a continuation leaves in the session's stream, before the leg that follows. */
     public const EVENT = 'session.leg_continued';
 
+    private const OPEN_TRIALS_PREFIX = "\nOpen trials with unpromoted changes: ";
+
+    private const OPEN_TRIALS_SUFFIX = '; inspect, test, or promote before opening a new trial.';
+
+    private const OPEN_TRIALS_PATTERN = '/\Aw[a-f0-9]{12,32} \((?:1 file|(?:[2-9]|[1-9][0-9]+) files)(?:: [^\r\n()\x{0085}\x{2028}\x{2029}]+)?\)(?:, w[a-f0-9]{12,32} \((?:1 file|(?:[2-9]|[1-9][0-9]+) files)(?:: [^\r\n()\x{0085}\x{2028}\x{2029}]+)?\))*(?:, \+[1-9][0-9]* more)?\z/u';
+
     /**
      * The steps the house gives the leg that follows — or null: it does not go on.
      *
@@ -86,13 +94,97 @@ final class HouseGoesOn
         return \is_string($why) && \in_array($why, self::AFTER, true) ? $why : '';
     }
 
-    /** What the house tells the leg that follows — its own notice, never a turn a reader could take for a person's. */
-    public static function notice(string $why): string
+    /**
+     * What the house tells the leg that follows — its own notice, never a turn a reader could take for a person's.
+     *
+     * @param list<array{workspace: string, files: list<string>}> $openTrials
+     */
+    public static function notice(string $why, array $openTrials = []): string
     {
-        return SeatFrontier::NOTICE_PREFIX . \sprintf(
+        $base = SeatFrontier::NOTICE_PREFIX . \sprintf(
             'The leg before this one paused because it ran out of %s, with the task unfinished. The house goes on with it by itself, under a written cap: continue the task from where it stands.',
             $why === 'context_budget_exhausted' ? 'window' : 'steps',
         );
+        $summary = OpenTrials::describe($openTrials);
+
+        return $summary === '' ? $base : $base . self::OPEN_TRIALS_PREFIX . $summary . self::OPEN_TRIALS_SUFFIX;
+    }
+
+    /**
+     * Whether `$text` is an exact automatic continuation notice emitted by the house for `$after`.
+     *
+     * Fails closed on unknown pause reasons or arbitrary user text appended after the canonical notice.
+     */
+    public static function isNotice(string $text, string $after): bool
+    {
+        if (!\in_array($after, self::AFTER, true)) {
+            return false;
+        }
+        $base = self::notice($after);
+        if ($text === $base) {
+            return true;
+        }
+        $prefix = $base . self::OPEN_TRIALS_PREFIX;
+        if (!str_starts_with($text, $prefix)
+            || !str_ends_with($text, self::OPEN_TRIALS_SUFFIX)
+            || \strlen($text) <= \strlen($prefix) + \strlen(self::OPEN_TRIALS_SUFFIX)) {
+            return false;
+        }
+        $body = substr($text, \strlen($prefix), -\strlen(self::OPEN_TRIALS_SUFFIX));
+
+        return \strlen($body) <= OpenTrials::MAX_SUMMARY_BYTES && preg_match(self::OPEN_TRIALS_PATTERN, $body) === 1;
+    }
+
+    /**
+     * Whether `$stream[$turnIndex]` is an authenticated automatic continuation turn recorded by the house.
+     *
+     * Walks backwards past any `session.compacted` events to find the preceding event, requires it to be
+     * {@see self::EVENT} emitted by `'house'` for one of {@see self::AFTER}, and verifies cryptographic
+     * equality against `notice_sha256` when recorded (falling back to exact plain-notice equality only
+     * for historical events recorded before `notice_sha256` existed).
+     *
+     * @param list<Event> $stream
+     */
+    public static function isRecordedContinuation(array $stream, int $turnIndex): bool
+    {
+        $turn = $stream[$turnIndex] ?? null;
+        if (!$turn instanceof Event
+            || $turn->type !== SessionEvent::Turn->value
+            || ($turn->payload['role'] ?? null) !== 'user'
+            || !\is_string($turn->payload['content'] ?? null)) {
+            return false;
+        }
+
+        $previous = null;
+        for ($i = $turnIndex - 1; $i >= 0; --$i) {
+            if ($stream[$i]->type === 'session.compacted') {
+                continue;
+            }
+            $previous = $stream[$i];
+            break;
+        }
+
+        if (!$previous instanceof Event
+            || $previous->type !== self::EVENT
+            || ($previous->payload['by'] ?? null) !== 'house') {
+            return false;
+        }
+        $after = $previous->payload['after'] ?? null;
+        if (!\is_string($after) || !\in_array($after, self::AFTER, true)) {
+            return false;
+        }
+
+        $content = $turn->payload['content'];
+        if (\array_key_exists('notice_sha256', $previous->payload)) {
+            $digest = $previous->payload['notice_sha256'];
+
+            return \is_string($digest)
+                && preg_match('/\A[a-f0-9]{64}\z/', $digest) === 1
+                && hash_equals($digest, hash('sha256', $content))
+                && self::isNotice($content, $after);
+        }
+
+        return $content === self::notice($after);
     }
 
     /**

@@ -122,6 +122,12 @@ final readonly class AuthoringDiagnostic
         if (!is_string($content) || $content === '') {
             return null;
         }
+        try {
+            CandidateTreeInspector::regularPath($workspace->copy, $subject);
+            CandidateTreeInspector::regularPath($workspace->root, $subject);
+        } catch (\RuntimeException) {
+            return null;
+        }
         if (!is_file($workspace->copy . '/' . $subject) || is_link($workspace->copy . '/' . $subject)
             || hash_file('sha256', $workspace->copy . '/' . $subject) !== $state[$subject]) {
             return null;

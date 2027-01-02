@@ -17,6 +17,7 @@ namespace Milpa\AppRuntime\Operations\Agent;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\HouseGoesOn;
 use Milpa\AppRuntime\Agent\LegWindow;
+use Milpa\AppRuntime\Agent\OpenTrials;
 use Milpa\Command\InvocationContext;
 use Milpa\EventStore\Event;
 use Milpa\ToolRuntime\Contracts\ToolContext;
@@ -65,15 +66,26 @@ final readonly class Invocation
         for ($times = 1; ($left = $this->stepsLeft($result, $input['steps'] ?? null, $spent, $times - 1)) !== null; ++$times) {
             $session = (string) $result['session'];
             $why = HouseGoesOn::pause($result);
+            $store = $this->host->sessionStore();
+            $openTrials = $store === null ? [] : OpenTrials::forSession($store, $session, $this->house->kernel()?->root() ?? $this->house->root());
+            $notice = HouseGoesOn::notice($why, $openTrials);
             $events = $this->host->events();
             $events?->append(new Event(
                 streamId: SessionStore::PREFIX . $session,
                 type: HouseGoesOn::EVENT,
-                payload: ['after' => $why, 'steps_before' => $spent, 'steps_left' => $left, 'time' => $times, 'cap' => HouseGoesOn::cap($this->house->config()), 'by' => 'house'],
+                payload: [
+                    'after' => $why,
+                    'steps_before' => $spent,
+                    'steps_left' => $left,
+                    'time' => $times,
+                    'cap' => HouseGoesOn::cap($this->house->config()),
+                    'by' => 'house',
+                    'notice_sha256' => hash('sha256', $notice),
+                ],
                 seq: $events->nextSeq(),
             ));
             $before = $spent;
-            $result = ($this->leg)(['prompt' => HouseGoesOn::notice($why), 'session' => $session, 'steps' => $left], $caller, $authority);
+            $result = ($this->leg)(['prompt' => $notice, 'session' => $session, 'steps' => $left], $caller, $authority);
             $spent += self::stepsOf($result);
             $result['wentOn'] = ['times' => $times, 'after' => $why, 'stepsBefore' => $before, 'stepsInAll' => $spent];
         }

@@ -134,10 +134,12 @@ final class AJudgesFindingIsNewsWhoeverCalledTest extends TestCase
      *
      * @return array{ProgressReceipt, array<string, mixed>|null, list<int>} the receipt, the stall the guard declared, and the calls' positions
      */
-    private function leg(array $calls, array $scopes): array
+    private function leg(array $calls, array $scopes, bool $withPolicy = true): array
     {
         $inner = new ToolRegistry(new NullLogger());
-        $inner->getPolicyGate()->setCallPolicy(new PluginAuthoringPolicy($this->root));
+        if ($withPolicy) {
+            $inner->getPolicyGate()->setCallPolicy(new PluginAuthoringPolicy($this->root));
+        }
         $operations = [];
         foreach (['implement' => ImplementHandler::class, 'edit' => EditHandler::class] as $name => $handler) {
             $inner->register($name, $name, ['type' => 'object'], static fn (): array => ['reached_the_host' => true]);
@@ -241,12 +243,13 @@ final class AJudgesFindingIsNewsWhoeverCalledTest extends TestCase
         self::assertSame(0, $receipt->newDiagnostics);
     }
 
-    /** A finding counts, and still opens no recorded edit: nothing bound that proposal to a write set, or to a complete body. */
+    /** A finding-only observation (plain edit or a call without an authoring policy) never opens a recorded edit. */
     public function testAFindingAloneIsNotASourceToEditFrom(): void
     {
-        [, , [$implement, $edit]] = $this->leg([self::implement('// RED:Clock'), self::edit('// RED:Mailer')], self::UNRESTRICTED);
+        [, , [$unpoliciedImplement]] = $this->leg([self::implement('// RED:Clock')], self::UNRESTRICTED, withPolicy: false);
+        [, , [$unrestrictedImplement, $edit]] = $this->leg([self::implement('// RED:Clock'), self::edit('// RED:Mailer')], self::UNRESTRICTED);
         $door = new RecordedEdit($this->root, $this->sessions);
-        foreach ([$implement => self::body('// RED:Clock'), $edit => self::body('// RED:Mailer')] as $seq => $content) {
+        foreach ([$unpoliciedImplement => self::body('// RED:Clock'), $edit => self::body('// RED:Mailer')] as $seq => $content) {
             try {
                 $door->prepare(['plugin' => 'Blog', 'class' => 'Posts', 'source' => ['session' => self::SESSION, 'seq' => $seq, 'sha256' => hash('sha256', $content)],
                     'edits' => [['find' => '// RED', 'replace' => '// GREEN']]], new ToolContext(principal: 'resident', channel: 'cli', scopes: self::UNRESTRICTED));
@@ -256,9 +259,13 @@ final class AJudgesFindingIsNewsWhoeverCalledTest extends TestCase
             }
         }
 
-        self::assertStringContainsString('This rejection is not a recorded source', $this->answered($implement), 'and the answer does not send the caller to a door that would refuse it');
+        self::assertStringContainsString('This rejection is not a recorded source', $this->answered($unpoliciedImplement), 'and the answer does not send the caller to a door that would refuse it');
 
-        // The control: the same rejection of a seat, whose trial had a finite write set, is a source.
+        // Controls: both an unrestricted caller with the authoring policy active and a scoped seat produce recorded sources.
+        self::assertStringContainsString('Repair the recorded proposal with edit', $this->answered($unrestrictedImplement));
+        self::assertSame(self::body('// GREEN:Clock'), $door->prepare(['plugin' => 'Blog', 'class' => 'Posts', 'source' => ['session' => self::SESSION, 'seq' => $unrestrictedImplement, 'sha256' => hash('sha256', self::body('// RED:Clock'))],
+            'edits' => [['find' => '// RED', 'replace' => '// GREEN']]], new ToolContext(principal: 'resident', channel: 'cli', scopes: self::UNRESTRICTED))['input']['content']);
+
         [, , [$bound]] = $this->leg([self::implement('// RED:Clock')], self::SEAT);
         self::assertStringContainsString('Repair the recorded proposal with edit', $this->answered($bound));
         self::assertSame(self::body('// GREEN:Clock'), $door->prepare(['plugin' => 'Blog', 'class' => 'Posts', 'source' => ['session' => self::SESSION, 'seq' => $bound, 'sha256' => hash('sha256', self::body('// RED:Clock'))],

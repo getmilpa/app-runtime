@@ -73,6 +73,7 @@ final class TrialFailureSummaryTest extends TestCase
         self::assertStringContainsString('source.sha256=' . $sha, $summary['next']);
         self::assertStringContainsString('exact find/replace edits', $summary['next']);
         self::assertStringContainsString('Do not resubmit the complete file', $summary['next']);
+        self::assertStringContainsString('update the collaborator or the test class in the same trial workspace first, then re-apply', $summary['next']);
     }
 
     /**
@@ -163,6 +164,30 @@ final class TrialFailureSummaryTest extends TestCase
             $next = TrialFailureSummary::from('implement', ['diagnostic' => $diagnostic], '', ['mode' => 'finish'])['next'];
 
             self::assertSame('Read the current host staging state before another attempt.', $next);
+        }
+    }
+
+    /** Non-scaffold behavior refusals include multi-file collaborator/test-class trial guidance in both recorded and resubmit modes. */
+    public function testBehaviorRefusalWithoutScaffoldsAppendsCollaboratorAndTestClassTrialGuidance(): void
+    {
+        $note = 'If the failing test expects the old contract or depends on a collaborator change, '
+            . 'update the collaborator or the test class in the same trial workspace first, then re-apply.';
+        $output = ['diagnostic' => ['phase' => 'behavior', 'submitted_sha256' => str_repeat('a', 64)]];
+
+        $recorded = TrialFailureSummary::from('implement', $output, '', [], recorded: true)['next'];
+        self::assertStringStartsWith('Repair the recorded proposal with edit', $recorded);
+        self::assertStringContainsString($note, $recorded);
+
+        $unrecorded = TrialFailureSummary::from('implement', $output, '', [], recorded: false)['next'];
+        self::assertStringStartsWith('Resubmit the complete corrected file with implement.', $unrecorded);
+        self::assertStringContainsString($note, $unrecorded);
+
+        // Negative controls: scaffolds behavior refusal and non-behavior phases do not append this guidance.
+        $scaffolds = TrialFailureSummary::from('implement', ['diagnostic' => ['phase' => 'behavior', 'scaffolds' => ['CreatePost']]], '', [], recorded: true)['next'];
+        self::assertStringNotContainsString($note, $scaffolds);
+        foreach (['syntax', 'static-analysis', 'container', 'collaborators'] as $otherPhase) {
+            $next = TrialFailureSummary::from('implement', ['diagnostic' => ['phase' => $otherPhase, 'submitted_sha256' => str_repeat('a', 64)]], '', [], recorded: true)['next'];
+            self::assertStringNotContainsString($note, $next, $otherPhase);
         }
     }
 }

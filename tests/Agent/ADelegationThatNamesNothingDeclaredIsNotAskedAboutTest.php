@@ -189,7 +189,9 @@ final class ADelegationThatNamesNothingDeclaredIsNotAskedAboutTest extends TestC
     /** Only the delegation is judged by its names: another tool of the same producer keeps its own question. */
     public function testAnotherToolOfTheSameProducerIsNotJudgedByThem(): void
     {
-        $gate = $this->gate($this->house(['reviewer']));
+        $house = $this->house(['reviewer']);
+        $house->sessions->start('camino.sub-1', 'Sub-task', AutonomyMode::Auto, parentId: 'camino');
+        $gate = $this->gate($house);
 
         self::assertNotNull($gate->refuse('agent_resume', ['sub_session' => 'camino.sub-1', 'role' => 'ghost']));
 

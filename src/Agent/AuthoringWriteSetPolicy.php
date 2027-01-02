@@ -34,8 +34,17 @@ final class AuthoringWriteSetPolicy
     /** The scope `screen:declare` requires — the only authority that may promote the declared screens. */
     private const SCREEN_SCOPE = 'milpa:component:data-table:*';
 
-    /** The plugin state `plugins:write` exports: the registry the boot reads and the lock, by what each one is. */
-    private const PLUGIN_STATE = ['storage/plugins.json' => 'registry', 'milpa.lock' => 'lock'];
+    /** Single-file house paths outside plugin trees, each paired with its required scope and description. */
+    private const PROTECTED_PATHS = [
+        'config/plugins.php' => ['plugins.config:write', 'plugin configuration'],
+        'storage/plugins.json' => ['plugins:write', 'the plugin registry'],
+        'milpa.lock' => ['plugins:write', 'the plugin lock'],
+        ScreenStore::DEFAULT_PATH => [self::SCREEN_SCOPE, 'declared screens'],
+        ComponentWords::PATH => [ComponentWordOperations::SCOPE, "the house's words"],
+        ThemeStore::PATH => [ThemeOperations::SCOPE, "the house's visual theme"],
+        ThemeStore::PREVIOUS_PATH => [ThemeOperations::SCOPE, "the house's visual theme"],
+        HttpExposureOperations::CONFIG_PATH => [HttpExposureOperations::SCOPE, 'HTTP operation exposure'],
+    ];
 
     public function __construct(
         private readonly string $root,
@@ -79,6 +88,41 @@ final class AuthoringWriteSetPolicy
         }
 
         return $paths;
+    }
+
+    /**
+     * Resolve attributable plugin paths for an unrestricted complete inline `implement` call,
+     * or null when the call cannot be bound cleanly to one canonical link-free plugin tree.
+     *
+     * @param array<string, mixed> $executionInput
+     *
+     * @return list<string>|null
+     */
+    public function inlineDiagnosticPaths(ToolContext $context, string $executionName, array $executionInput, TrialWorkspace $workspace): ?array
+    {
+        if (!$context->hasScope('*') || $executionName !== 'implement' || isset($executionInput['mode'])) {
+            return null;
+        }
+        $plugin = $executionInput['plugin'] ?? null;
+        if (!\is_string($plugin) || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) !== 1) {
+            return null;
+        }
+        $bound = TrialRouter::boundPlugin($workspace);
+        if ($bound !== null && $bound !== $plugin) {
+            return null;
+        }
+        try {
+            $this->requirePlugin($context, $plugin);
+            $paths = ['src/Plugins/' . $plugin, 'tests/Plugins/' . $plugin];
+            foreach ($paths as $path) {
+                CandidateTreeInspector::regularPath($this->root, $path);
+                CandidateTreeInspector::regularPath($workspace->copy, $path);
+            }
+
+            return $paths;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**
@@ -172,47 +216,10 @@ final class AuthoringWriteSetPolicy
             if ($context->hasScope('*')) {
                 continue;
             }
-            if ($path === 'config/plugins.php') {
-                if (!$context->hasScope('plugins.config:write')) {
-                    throw new MissingPermission('plugins.config:write', "Missing required permission 'plugins.config:write' for plugin configuration.");
-                }
-
-                continue;
-            }
-            if (isset(self::PLUGIN_STATE[$path])) {
-                if (!$context->hasScope('plugins:write')) {
-                    throw new MissingPermission('plugins:write', "Missing required permission 'plugins:write' for the plugin " . self::PLUGIN_STATE[$path] . '.');
-                }
-
-                continue;
-            }
-            if ($path === ScreenStore::DEFAULT_PATH) {
-                if (!$context->hasScope(self::SCREEN_SCOPE)) {
-                    throw new MissingPermission(self::SCREEN_SCOPE, "Missing required permission '" . self::SCREEN_SCOPE . "' for declared screens.");
-                }
-
-                continue;
-            }
-            if ($path === ComponentWords::PATH) {
-                if (!$context->hasScope(ComponentWordOperations::SCOPE)) {
-                    throw new MissingPermission(ComponentWordOperations::SCOPE, "Missing required permission '" . ComponentWordOperations::SCOPE . "' for the house's words.");
-                }
-
-                continue;
-            }
-            if ($path === ThemeStore::PATH || $path === ThemeStore::PREVIOUS_PATH) {
-                if (!$context->hasScope(ThemeOperations::SCOPE)) {
-                    throw new MissingPermission(ThemeOperations::SCOPE, "Missing required permission '" . ThemeOperations::SCOPE . "' for the house's visual theme.");
-                }
-
-                continue;
-            }
-            if ($path === HttpExposureOperations::CONFIG_PATH) {
-                if (!$context->hasScope(HttpExposureOperations::SCOPE)) {
-                    throw new MissingPermission(
-                        HttpExposureOperations::SCOPE,
-                        "Missing required permission '" . HttpExposureOperations::SCOPE . "' for HTTP operation exposure.",
-                    );
+            if (isset(self::PROTECTED_PATHS[$path])) {
+                [$scope, $label] = self::PROTECTED_PATHS[$path];
+                if (!$context->hasScope($scope)) {
+                    throw new MissingPermission($scope, "Missing required permission '{$scope}' for {$label}.");
                 }
 
                 continue;
@@ -222,6 +229,17 @@ final class AuthoringWriteSetPolicy
             }
             $this->requirePlugin($context, $match[1]);
         }
+    }
+
+    /**
+     * Authorize discarding a trial workspace against the plugin bound in its host record.
+     *
+     * @param array<string, mixed> $arguments
+     */
+    public function checkDiscard(ToolContext $context, array $arguments): void
+    {
+        $record = json_decode((string) @file_get_contents($this->workspace($arguments)->baseDirectory() . '/authoring.json'), true);
+        $this->requirePlugin($context, \is_array($record) ? ($record['plugin'] ?? null) : null);
     }
 
     /**

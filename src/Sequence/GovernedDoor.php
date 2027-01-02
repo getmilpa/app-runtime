@@ -207,6 +207,7 @@ final class GovernedDoor
                 $sessionId,
                 static fn (): array => throw new \LogicException('a gate resolves contracts; it does not run a child'),
                 roles: RoleShelf::at($root),
+                root: $root,
             );
         }
 
