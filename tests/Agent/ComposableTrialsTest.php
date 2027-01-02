@@ -205,7 +205,9 @@ final class ComposableTrialsTest extends TestCase
         $opened = $registry->call('make', ['what' => 'operation', 'plugin' => 'Alpha', 'name' => 'Op', 'workspace' => 'new'], $ctx);
         self::assertTrue($opened->success, (string) $opened->error);
         $ws = (string) $opened->data['workspace'];
-        self::assertSame('Alpha', TrialRouter::boundPlugin($router->workspace($ws)));
+        $openWs = $router->workspace($ws);
+        self::assertNotNull($openWs);
+        self::assertSame('Alpha', TrialRouter::boundPlugin($openWs));
 
         // 4. Cross-plugin reuse is refused by router, policy, and runner alike.
         $cross = $registry->call('make', ['what' => 'operation', 'plugin' => 'Beta', 'name' => 'Other', 'workspace' => $ws], $ctx);
@@ -221,7 +223,7 @@ final class ComposableTrialsTest extends TestCase
         }
 
         try {
-            $runner->run($router->workspace($ws), 'make', ['plugin' => 'Beta'], ['src/Plugins/Beta', 'tests/Plugins/Beta']);
+            $runner->run($openWs, 'make', ['plugin' => 'Beta'], ['src/Plugins/Beta', 'tests/Plugins/Beta']);
             self::fail('TrialRunner::run must refuse cross-plugin writePaths over a bound workspace');
         } catch (\RuntimeException $e) {
             self::assertStringContainsString('bound to plugin «Alpha»', $e->getMessage());
@@ -238,7 +240,7 @@ final class ComposableTrialsTest extends TestCase
         );
         $read = (new SourceReadHandler(new RootResolver($root)))->handle(['path' => 'src/Plugins/Alpha/Operations/Op.php', 'workspace' => $ws]);
         self::assertTrue($read['ok'], (string) ($read['error'] ?? ''));
-        self::assertSame(file_get_contents($router->workspace($ws)->copy . '/src/Plugins/Alpha/Operations/Op.php'), $read['content'] ?? null, 'and they can: a stale trial is closed to writing alone');
+        self::assertSame(file_get_contents($openWs->copy . '/src/Plugins/Alpha/Operations/Op.php'), $read['content'] ?? null, 'and they can: a stale trial is closed to writing alone');
 
         // 6. Already-promoted workspace fails closed with explicit message.
         $promotedId = 'w1111222233334444';
@@ -557,7 +559,9 @@ PHP);
         $opened = $registry->call('make', ['what' => 'operation', 'plugin' => 'Alpha', 'name' => 'Op', 'workspace' => 'new'], $ctx);
         self::assertTrue($opened->success, (string) $opened->error);
         $ws = (string) $opened->data['workspace'];
-        self::assertSame('Alpha', TrialRouter::boundPlugin($router->workspace($ws)));
+        $openWs = $router->workspace($ws);
+        self::assertNotNull($openWs);
+        self::assertSame('Alpha', TrialRouter::boundPlugin($openWs));
 
         $cross = $registry->call('entity_seed', ['entity' => 'Beta/Item', 'rows' => [['name' => 'x']], 'workspace' => $ws], $ctx);
         self::assertFalse($cross->success);
