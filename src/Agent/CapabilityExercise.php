@@ -211,7 +211,9 @@ final class CapabilityExercise
      * fallback pass over only those unanswered operations with parent references cleared so they
      * receive the target's own created entity key. Known limits: a verb requiring both its own
      * suffixed key and a parent suffixed key (e.g. both `task_id` and `project_id`) receives the
-     * same target id on that fallback pass, and three-level parent chains stay `refused_all`.
+     * same target id on that fallback pass, when a read sorts alphabetically before a partial
+     * single-key creator its missing half is not backfilled across passes, and three-level parent
+     * chains stay `refused_all`.
      *
      * @param list<string> $operations
      * @param list<string> $mutatingInSet
@@ -305,7 +307,8 @@ final class CapabilityExercise
     /**
      * Execute one pass of `$targets` inside `$copy`, recording outcomes, refusals, throws and observed identifiers.
      * Returns `[producedId, producedSlug, fromMutating]`, preferring the first answering mutating target operation
-     * over read-only operations while filling any missing half from the first answering operation that supplied it.
+     * over read-only operations and completing any missing half via same-row pairing first, then non-parent unpaired
+     * fallback ({@see completeObservedPair()}).
      *
      * @param list<string>  $targets
      * @param ExerciseState $state
@@ -318,9 +321,9 @@ final class CapabilityExercise
         $mutatingSet = array_flip($mutatingInSet);
         $producedId = null;
         $producedSlug = null;
-        $firstId = null;
-        $firstSlug = null;
         $producedFromMutating = false;
+        /** @var list<array{0: int|string|null, 1: ?string}> $observedPairs */
+        $observedPairs = [];
         foreach ($targets as $name) {
             if (isset($state['stopped'][$name])) {
                 continue;
@@ -334,9 +337,8 @@ final class CapabilityExercise
             if ($answer === 'answered') {
                 $extractedId = ExerciseInput::extractId($run->output);
                 $extractedSlug = ExerciseInput::extractSlug($run->output);
-                $firstId ??= $extractedId;
-                $firstSlug ??= $extractedSlug;
                 if ($extractedId !== null || $extractedSlug !== null) {
+                    $observedPairs[] = [$extractedId, $extractedSlug];
                     $isMutating = isset($mutatingSet[$name]);
                     if (($isMutating && !$producedFromMutating) || ($producedId === null && $producedSlug === null)) {
                         $producedId = $extractedId;
@@ -367,7 +369,51 @@ final class CapabilityExercise
             }
         }
 
-        return [$producedId ?? $firstId, $producedSlug ?? $firstSlug, $producedFromMutating];
+        [$completedId, $completedSlug] = self::completeObservedPair($producedId, $producedSlug, $observedPairs, $state['parentId'], $state['parentSlug']);
+
+        return [$completedId, $completedSlug, $producedFromMutating];
+    }
+
+    /**
+     * Completes a partial `(id, slug)` pair from the same pass: prefers a full `(id, slug)` pair
+     * matching the same row, then falls back to the first unpaired non-parent key.
+     *
+     * @param list<array{0: int|string|null, 1: ?string}> $pairs
+     *
+     * @return array{0: int|string|null, 1: ?string}
+     */
+    private static function completeObservedPair(int|string|null $id, ?string $slug, array $pairs, int|string|null $parentId, ?string $parentSlug): array
+    {
+        if ($id !== null && $slug === null) {
+            foreach ($pairs as [$pid, $pslug]) {
+                if ($pid !== null && $pslug !== null && (string) $pid === (string) $id) {
+                    return [$id, $pslug];
+                }
+            }
+            foreach ($pairs as [$pid, $pslug]) {
+                if ($pid === null && $pslug !== null && $pslug !== $parentSlug) {
+                    return [$id, $pslug];
+                }
+            }
+
+            return [$id, null];
+        }
+        if ($slug !== null && $id === null) {
+            foreach ($pairs as [$pid, $pslug]) {
+                if ($pid !== null && $pslug !== null && $pslug === $slug) {
+                    return [$pid, $slug];
+                }
+            }
+            foreach ($pairs as [$pid, $pslug]) {
+                if ($pslug === null && $pid !== null && ($parentId === null || (string) $pid !== (string) $parentId)) {
+                    return [$pid, $slug];
+                }
+            }
+
+            return [null, $slug];
+        }
+
+        return [$id, $slug];
     }
 
     /**
