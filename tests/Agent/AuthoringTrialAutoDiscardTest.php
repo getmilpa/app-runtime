@@ -20,10 +20,15 @@ use Milpa\AppRuntime\Agent\AuthoringTrialExecutor;
 use Milpa\AppRuntime\Agent\AuthoringWriteSetPolicy;
 use Milpa\AppRuntime\Agent\OpenTrials;
 use Milpa\AppRuntime\Agent\PluginAuthoringPolicy;
+use Milpa\AppRuntime\Agent\SessionToolGate;
 use Milpa\AppRuntime\Agent\TrialRunner;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
 use Milpa\AppRuntime\Tests\Fixtures\AuthoringOperations;
 use Milpa\AppRuntime\Tests\Fixtures\PartialFailureAuthoringOperations;
+use Milpa\DevTools\Operations\DevToolsOperations;
+use Milpa\DevTools\Operations\SourcePageHandler;
+use Milpa\DevTools\Support\RootResolver;
+use Milpa\EventStore\Event;
 use Milpa\EventStore\InMemoryEventStore;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 use PHPUnit\Framework\TestCase;
@@ -241,11 +246,171 @@ final class AuthoringTrialAutoDiscardTest extends TestCase
 
             self::assertFalse($failed['ok']);
             self::assertSame('fixture refused its behavior', $failed['error']);
+            self::assertTrue($failed['ran_in_trial'] ?? false, 'preserved trial must report ran_in_trial');
             self::assertArrayNotHasKey('workspace_discarded', $failed, 'must not claim discarded when directory remains on disk');
             self::assertDirectoryExists($trialsDir . '/' . $failed['workspace']);
             self::assertContains('sandbox:discard', array_column($failed['allowed_next'], 'tool'));
         } finally {
             @chmod($trialsDir, 0o700);
         }
+    }
+
+    public function testRealEditFailuresIntegrateWithSessionProgressRecoveryAcrossNewAutoDiscardHunkAndHomonymCases(): void
+    {
+        if (!(new TrialRunner())->available()) {
+            self::markTestSkipped('Host cannot impose unprivileged bwrap confinement.');
+        }
+
+        mkdir($this->root . '/src/Plugins/Club/Services', 0o700, true);
+        $rulesBody = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\Club\\Services;\n\nfinal class Rules\n{\n"
+            . "    public function alpha(): bool\n    {\n        return true;\n    }\n\n"
+            . "    public function beta(): bool\n    {\n        return true;\n    }\n\n"
+            . "    public function padding(): string\n    {\n        return '" . str_repeat('x', 260) . "';\n    }\n}\n";
+        file_put_contents($this->root . '/src/Plugins/Club/Services/Rules.php', $rulesBody);
+        file_put_contents($this->root . '/composer.json', '{"name":"test/house"}');
+        file_put_contents(
+            $this->root . '/config/boot.php',
+            '<?php $c = new \\Milpa\\Container\\DIContainer(); $c->registerService(\\Milpa\\DevTools\\Support\\RootResolver::class, new \\Milpa\\DevTools\\Support\\RootResolver(\\dirname(__DIR__))); return ["container" => $c, "plugins" => []];',
+        );
+        file_put_contents($this->root . '/config/operations.php', '<?php return [\\' . DevToolsOperations::class . '::class];');
+
+        $devOps = (new DevToolsOperations())->operations();
+        $byName = [];
+        foreach ($devOps as $op) {
+            $byName[$op->name] = $op;
+        }
+        $editOp = $byName['edit'];
+        $sourcePageOp = $byName['source:page'];
+        $clubContext = new ToolContext(principal: 'worker', channel: 'cli', scopes: ['plugins.Club:write']);
+        $policy = new PluginAuthoringPolicy($this->root);
+
+        // Case 1: workspace="new" with bare nested class="Rules" and missing `find` preserves the trial,
+        // emits ran_in_trial: true + file, and unblocks source:page ONLY on that surviving trial.
+        $newFailed = $policy->execute(
+            $editOp,
+            ['plugin' => 'Club', 'class' => 'Rules', 'workspace' => 'new', 'edits' => [['find' => 'nonexistent_token', 'replace' => 'y']]],
+            $clubContext,
+            static fn (): never => self::fail('Host fallback must not run'),
+        );
+        self::assertFalse($newFailed['ok']);
+        self::assertStringContainsString('edit #1 matches nothing', (string) $newFailed['error']);
+        self::assertTrue($newFailed['ran_in_trial'] ?? false);
+        self::assertArrayNotHasKey('workspace_discarded', $newFailed);
+        self::assertSame('src/Plugins/Club/Services/Rules.php', $newFailed['file'] ?? null);
+        $survivingWs = (string) $newFailed['workspace'];
+        self::assertNotNull(TrialWorkspace::open($this->root, $survivingWs));
+
+        $events = new InMemoryEventStore();
+        $sessions = new SessionStore($events);
+        $sessions->start('s-new', 'Fix Club rules.', AutonomyMode::Auto);
+        $session = $sessions->load('s-new');
+        self::assertNotNull($session);
+        $gate = new SessionToolGate($sessions, $session, [$editOp, $sourcePageOp], houseRoot: $this->root);
+        $events->append(new Event(SessionStore::PREFIX . 's-new', SessionToolGate::PROGRESS_STALLED, [], $events->nextSeq()));
+        $gate->recorded(
+            'edit',
+            ['plugin' => 'Club', 'class' => 'Rules', 'workspace' => 'new', 'edits' => [['find' => 'nonexistent_token', 'replace' => 'y']]],
+            (string) json_encode($newFailed, \JSON_THROW_ON_ERROR),
+            false,
+        );
+
+        self::assertSame([], $gate->recoveryHiddenTools(['source_page']));
+        self::assertNull($gate->refuse('source_page', ['workspace' => $survivingWs, 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91]));
+        self::assertStringStartsWith('Progress recovery:', (string) $gate->refuse('source_page', ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91]));
+        $page = (new SourcePageHandler(new RootResolver($this->root)))->handle([
+            'workspace' => $survivingWs,
+            'path' => 'src/Plugins/Club/Services/Rules.php',
+            'offset' => 91,
+            'max_chars' => 512,
+        ]);
+        self::assertTrue($page['ok'] ?? false);
+        self::assertSame('var/trials/' . $survivingWs . '/copy/src/Plugins/Club/Services/Rules.php', $page['path'] ?? null);
+
+        // Case 2: hunk ambiguity ("edit #1 is ambiguous") on surviving trial keeps source:page unblocked.
+        $hunkFailed = $policy->execute(
+            $editOp,
+            ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules', 'workspace' => $survivingWs, 'edits' => [['find' => 'return true;', 'replace' => 'return false;']]],
+            $clubContext,
+            static fn (): never => self::fail('Host fallback must not run'),
+        );
+        self::assertFalse($hunkFailed['ok']);
+        self::assertStringContainsString('edit #1 is ambiguous', (string) $hunkFailed['error']);
+        self::assertTrue($hunkFailed['ran_in_trial'] ?? false);
+        self::assertSame('src/Plugins/Club/Services/Rules.php', $hunkFailed['file'] ?? null);
+
+        $events2 = new InMemoryEventStore();
+        $sessions2 = new SessionStore($events2);
+        $sessions2->start('s-hunk', 'Fix Club rules.', AutonomyMode::Auto);
+        $gate2 = new SessionToolGate($sessions2, $sessions2->load('s-hunk') ?? self::fail('session missing'), [$editOp, $sourcePageOp], houseRoot: $this->root);
+        $events2->append(new Event(SessionStore::PREFIX . 's-hunk', SessionToolGate::PROGRESS_STALLED, [], $events2->nextSeq()));
+        $gate2->recorded(
+            'edit',
+            ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules', 'workspace' => $survivingWs, 'edits' => [['find' => 'return true;', 'replace' => 'return false;']]],
+            (string) json_encode($hunkFailed, \JSON_THROW_ON_ERROR),
+            false,
+        );
+        self::assertSame([], $gate2->recoveryHiddenTools(['source_page']));
+        self::assertNull($gate2->refuse('source_page', ['workspace' => $survivingWs, 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91]));
+
+        // Case 3: omitted workspace with missing `find` auto-discards trial -> dead workspace stays refused, house opens.
+        $discardedFailed = $policy->execute(
+            $editOp,
+            ['plugin' => 'Club', 'class' => 'Rules', 'edits' => [['find' => 'nonexistent_token', 'replace' => 'y']]],
+            $clubContext,
+            static fn (): never => self::fail('Host fallback must not run'),
+        );
+        self::assertFalse($discardedFailed['ok']);
+        self::assertStringContainsString('edit #1 matches nothing', (string) $discardedFailed['error']);
+        self::assertTrue($discardedFailed['workspace_discarded'] ?? false);
+        self::assertArrayNotHasKey('ran_in_trial', $discardedFailed);
+        self::assertSame('src/Plugins/Club/Services/Rules.php', $discardedFailed['file'] ?? null);
+        $deadWs = (string) $discardedFailed['workspace'];
+        self::assertNull(TrialWorkspace::open($this->root, $deadWs));
+
+        $events3 = new InMemoryEventStore();
+        $sessions3 = new SessionStore($events3);
+        $sessions3->start('s-disc', 'Fix Club rules.', AutonomyMode::Auto);
+        $gate3 = new SessionToolGate($sessions3, $sessions3->load('s-disc') ?? self::fail('session missing'), [$editOp, $sourcePageOp], houseRoot: $this->root);
+        $events3->append(new Event(SessionStore::PREFIX . 's-disc', SessionToolGate::PROGRESS_STALLED, [], $events3->nextSeq()));
+        $gate3->recorded(
+            'edit',
+            ['plugin' => 'Club', 'class' => 'Rules', 'edits' => [['find' => 'nonexistent_token', 'replace' => 'y']]],
+            (string) json_encode($discardedFailed, \JSON_THROW_ON_ERROR),
+            false,
+        );
+        self::assertStringStartsWith('Progress recovery:', (string) $gate3->refuse('source_page', ['workspace' => $deadWs, 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91]));
+        self::assertNull($gate3->refuse('source_page', ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91]));
+
+        // Case 4: ambiguous homonyms (Entities\Rules + Services\Rules) emit NO file and keep source:page hidden & refused.
+        mkdir($this->root . '/src/Plugins/Club/Entities', 0o700, true);
+        file_put_contents(
+            $this->root . '/src/Plugins/Club/Entities/Rules.php',
+            "<?php\ndeclare(strict_types=1);\nnamespace App\\Plugins\\Club\\Entities;\nfinal class Rules {}\n",
+        );
+        $ambigFailed = $policy->execute(
+            $editOp,
+            ['plugin' => 'Club', 'class' => 'Rules', 'workspace' => 'new', 'edits' => [['find' => 'return true;', 'replace' => 'return false;']]],
+            $clubContext,
+            static fn (): never => self::fail('Host fallback must not run'),
+        );
+        self::assertFalse($ambigFailed['ok']);
+        self::assertStringContainsString('class «Rules» is ambiguous in plugin «Club»', (string) $ambigFailed['error']);
+        self::assertArrayNotHasKey('file', $ambigFailed);
+        $ambigWs = (string) $ambigFailed['workspace'];
+
+        $events4 = new InMemoryEventStore();
+        $sessions4 = new SessionStore($events4);
+        $sessions4->start('s-ambig', 'Fix Club rules.', AutonomyMode::Auto);
+        $gate4 = new SessionToolGate($sessions4, $sessions4->load('s-ambig') ?? self::fail('session missing'), [$editOp, $sourcePageOp], houseRoot: $this->root);
+        $events4->append(new Event(SessionStore::PREFIX . 's-ambig', SessionToolGate::PROGRESS_STALLED, [], $events4->nextSeq()));
+        $gate4->recorded(
+            'edit',
+            ['plugin' => 'Club', 'class' => 'Rules', 'workspace' => 'new', 'edits' => [['find' => 'return true;', 'replace' => 'return false;']]],
+            (string) json_encode($ambigFailed, \JSON_THROW_ON_ERROR),
+            false,
+        );
+        self::assertSame(['source_page'], $gate4->recoveryHiddenTools(['source_page']));
+        self::assertStringStartsWith('Progress recovery:', (string) $gate4->refuse('source_page', ['workspace' => $ambigWs, 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91]));
+        self::assertStringStartsWith('Progress recovery:', (string) $gate4->refuse('source_page', ['workspace' => $ambigWs, 'path' => 'src/Plugins/Club/Entities/Rules.php', 'offset' => 91]));
     }
 }

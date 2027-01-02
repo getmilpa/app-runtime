@@ -604,6 +604,210 @@ final class SessionProgressRecoveryTest extends TestCase
         self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'B', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 50], null));
     }
 
+    public function testEditHunkAmbiguityAndAmbiguousWordInSearchTextDoNotHideSourcePage(): void
+    {
+        $sourcePage = new Operation('source:page', 'Read source pages.', null, effects: EffectProfile::readOnly());
+        $tools = ['source_page' => $sourcePage];
+        $resolve = static fn (string $name): ?Operation => $tools[$name] ?? null;
+        $this->stall();
+
+        // 1. EditPairs hunk ambiguity ("edit #1 is ambiguous") on a uniquely addressed class in explicit workspace w1.
+        $this->store->recordToolCall(
+            's',
+            'edit',
+            [
+                'plugin' => 'Club',
+                'class' => 'App\\Plugins\\Club\\Services\\Rules',
+                'workspace' => 'w1234567890abcdef',
+                'edits' => [['find' => 'return true;', 'replace' => 'return false;']],
+            ],
+            "edit #1 is ambiguous: `find` appears 2 times and must appear exactly once — widen it with surrounding lines",
+            false,
+            true,
+        );
+        self::assertSame([], $this->recovery->hiddenTools(['source_page'], $resolve, static fn (): bool => false));
+        self::assertNull($this->recovery->refusal($sourcePage, ['workspace' => 'w1234567890abcdef', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'wother1234567890', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null));
+
+        // 2. Missing `find` whose searched text contains "not ambiguous" (or even a line resembling class ambiguity)
+        // must NOT be mistaken for class-selection ambiguity.
+        $this->store->recordToolCall(
+            's',
+            'edit',
+            [
+                'plugin' => 'Club',
+                'class' => 'App\\Plugins\\Club\\Services\\Ledger',
+                'workspace' => 'w1234567890abcdef',
+                'edits' => [['find' => "not ambiguous\nclass «Ledger» is ambiguous in plugin «Club»", 'replace' => 'ok']],
+            ],
+            (string) json_encode([
+                'ok' => false,
+                'ran_in_trial' => true,
+                'workspace' => 'w1234567890abcdef',
+                'error' => "edit #1 matches nothing — this `find` does not appear in the file:\nnot ambiguous\nclass «Ledger» is ambiguous in plugin «Club»\n",
+            ]),
+            false,
+            true,
+        );
+        self::assertNull($this->recovery->refusal($sourcePage, ['workspace' => 'w1234567890abcdef', 'path' => 'src/Plugins/Club/Services/Ledger.php', 'offset' => 64], null));
+    }
+
+    public function testHouseRootResolvesUniqueNestedBareClassWhileKeepingHomonymsClosed(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-recovery-tree-' . bin2hex(random_bytes(6));
+        mkdir($root . '/var/trials/w1234567890abcdef/copy/src/Plugins/Club/Services', 0o700, true);
+        mkdir($root . '/var/trials/w1234567890abcdef/copy/src/Plugins/Split/Entities', 0o700, true);
+        mkdir($root . '/var/trials/w1234567890abcdef/copy/src/Plugins/Split/Services', 0o700, true);
+        file_put_contents(
+            $root . '/var/trials/w1234567890abcdef/copy/src/Plugins/Club/Services/Rules.php',
+            "<?php\ndeclare(strict_types=1);\nnamespace App\\Plugins\\Club\\Services;\nfinal class Rules {}\n",
+        );
+        file_put_contents(
+            $root . '/var/trials/w1234567890abcdef/copy/src/Plugins/Split/Entities/Item.php',
+            "<?php\ndeclare(strict_types=1);\nnamespace App\\Plugins\\Split\\Entities;\nfinal class Item {}\n",
+        );
+        file_put_contents(
+            $root . '/var/trials/w1234567890abcdef/copy/src/Plugins/Split/Services/Item.php',
+            "<?php\ndeclare(strict_types=1);\nnamespace App\\Plugins\\Split\\Services;\nfinal class Item {}\n",
+        );
+
+        try {
+            $sourcePage = new Operation('source:page', 'Read source pages.', null, effects: EffectProfile::readOnly());
+            $tools = ['source_page' => $sourcePage];
+            $resolve = static fn (string $name): ?Operation => $tools[$name] ?? null;
+
+            $session = $this->store->load('s');
+            self::assertNotNull($session);
+            $recovery = new SessionProgressRecovery($this->store, $session, $root);
+            $this->stall();
+
+            // Ambiguous homonyms (Split\Entities\Item and Split\Services\Item) stay closed even on generic error text.
+            $this->store->recordToolCall(
+                's',
+                'edit',
+                ['plugin' => 'Split', 'class' => 'Item', 'workspace' => 'w1234567890abcdef'],
+                'edit failed without subject',
+                false,
+                true,
+            );
+            self::assertSame(['source_page'], $recovery->hiddenTools(['source_page'], $resolve, static fn (): bool => false));
+            self::assertStringStartsWith('Progress recovery:', (string) $recovery->refusal($sourcePage, ['workspace' => 'w1234567890abcdef', 'path' => 'src/Plugins/Split/Entities/Item.php', 'offset' => 50], null));
+            self::assertStringStartsWith('Progress recovery:', (string) $recovery->refusal($sourcePage, ['workspace' => 'w1234567890abcdef', 'path' => 'src/Plugins/Split/Services/Item.php', 'offset' => 50], null));
+
+            // Unique nested bare class `Rules` inside Club/Services/Rules.php resolves cleanly to that exact trial file.
+            $this->store->recordToolCall(
+                's',
+                'edit',
+                ['plugin' => 'Club', 'class' => 'Rules', 'workspace' => 'w1234567890abcdef'],
+                'edit #1 matches nothing — this `find` does not appear in the file',
+                false,
+                true,
+            );
+            self::assertSame([], $recovery->hiddenTools(['source_page'], $resolve, static fn (): bool => false));
+            self::assertNull($recovery->refusal($sourcePage, ['workspace' => 'w1234567890abcdef', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 50], null));
+            self::assertStringStartsWith('Progress recovery:', (string) $recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 50], null));
+        } finally {
+            exec('rm -rf ' . escapeshellarg($root));
+        }
+    }
+
+    public function testWorkspaceNewPreservedVsAutoDiscardedAndContradictoryIdentities(): void
+    {
+        $sourcePage = new Operation('source:page', 'Read source pages.', null, effects: EffectProfile::readOnly());
+        $tools = ['source_page' => $sourcePage];
+        $resolve = static fn (string $name): ?Operation => $tools[$name] ?? null;
+
+        // 1. workspace="new" surviving trial (ran_in_trial: true, workspace: w...) opens ONLY that surviving trial.
+        $this->stall();
+        $this->store->recordToolCall(
+            's',
+            'edit',
+            ['plugin' => 'Club', 'class' => 'Rules', 'workspace' => 'new'],
+            (string) json_encode([
+                'ok' => false,
+                'ran_in_trial' => true,
+                'workspace' => 'w1111111111111111',
+                'file' => 'src/Plugins/Club/Services/Rules.php',
+                'error' => 'edit #1 matches nothing',
+            ]),
+            false,
+            true,
+        );
+        self::assertSame([], $this->recovery->hiddenTools(['source_page'], $resolve, static fn (): bool => false));
+        self::assertNull($this->recovery->refusal($sourcePage, ['workspace' => 'w1111111111111111', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null), 'house must stay denied for surviving trial');
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'new', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null), '"new" is never a valid read target');
+
+        // 2. Auto-discarded trial (workspace_discarded: true) must NEVER open the dead workspace id, only the live house copy.
+        $this->ends(['reason' => 'final_answer']);
+        $this->stall();
+        $this->store->recordToolCall(
+            's',
+            'edit',
+            ['plugin' => 'Club', 'class' => 'Rules'],
+            (string) json_encode([
+                'ok' => false,
+                'workspace' => 'wdead1234567890ab',
+                'workspace_discarded' => true,
+                'file' => 'src/Plugins/Club/Services/Rules.php',
+                'error' => 'edit #1 matches nothing',
+            ]),
+            false,
+            true,
+        );
+        self::assertNull($this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'wdead1234567890ab', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null));
+        self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'var/trials/wdead1234567890ab/copy/src/Plugins/Club/Services/Rules.php', 'offset' => 91], null));
+
+        // 3. Contradictory identities MUST fail closed and open NOTHING.
+        $contradictions = [
+            'mismatched explicit vs decoded workspace' => [
+                ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules', 'workspace' => 'w1111111111111111'],
+                ['ok' => false, 'ran_in_trial' => true, 'workspace' => 'w2222222222222222', 'file' => 'src/Plugins/Club/Services/Rules.php'],
+            ],
+            'both discarded and ran_in_trial' => [
+                ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules'],
+                ['ok' => false, 'ran_in_trial' => true, 'workspace_discarded' => true, 'workspace' => 'w1111111111111111', 'file' => 'src/Plugins/Club/Services/Rules.php'],
+            ],
+            'explicit workspace marked discarded' => [
+                ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules', 'workspace' => 'w1111111111111111'],
+                ['ok' => false, 'workspace_discarded' => true, 'workspace' => 'w1111111111111111', 'file' => 'src/Plugins/Club/Services/Rules.php'],
+            ],
+            'workspace new without survival or discard proof' => [
+                ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules', 'workspace' => 'new'],
+                ['ok' => false, 'workspace' => 'w1111111111111111', 'file' => 'src/Plugins/Club/Services/Rules.php'],
+            ],
+            'ran_in_trial without concrete workspace' => [
+                ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules'],
+                ['ok' => false, 'ran_in_trial' => true, 'file' => 'src/Plugins/Club/Services/Rules.php'],
+            ],
+            'subject trial prefix contradicts workspace' => [
+                ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules', 'workspace' => 'w1111111111111111'],
+                ['ok' => false, 'ran_in_trial' => true, 'workspace' => 'w1111111111111111', 'summary' => ['subject' => 'var/trials/w2222222222222222/copy/src/Plugins/Club/Services/Rules.php']],
+            ],
+            'discarded trial with var/trials subject prefix' => [
+                ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules'],
+                ['ok' => false, 'workspace_discarded' => true, 'workspace' => 'w1111111111111111', 'file' => 'var/trials/w1111111111111111/copy/src/Plugins/Club/Services/Rules.php'],
+            ],
+            'omitted workspace with unresolved trial workspace id' => [
+                ['plugin' => 'Club', 'class' => 'App\\Plugins\\Club\\Services\\Rules'],
+                ['ok' => false, 'workspace' => 'w1111111111111111', 'file' => 'src/Plugins/Club/Services/Rules.php'],
+            ],
+        ];
+
+        foreach ($contradictions as $label => [$args, $result]) {
+            $this->ends(['reason' => 'final_answer']);
+            $this->stall();
+            $this->store->recordToolCall('s', 'edit', $args, (string) json_encode($result), false, true);
+
+            self::assertSame(['source_page'], $this->recovery->hiddenTools(['source_page'], $resolve, static fn (): bool => false), "Must stay hidden for: {$label}");
+            self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null), "House must stay refused for: {$label}");
+            self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'w1111111111111111', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null), "w1 must stay refused for: {$label}");
+            self::assertStringStartsWith('Progress recovery:', (string) $this->recovery->refusal($sourcePage, ['workspace' => 'w2222222222222222', 'path' => 'src/Plugins/Club/Services/Rules.php', 'offset' => 91], null), "w2 must stay refused for: {$label}");
+        }
+    }
+
     /** The three ways the recovery is asked for, which must never tell different stories. */
     private function assertRecovering(bool $expected, string $when): void
     {

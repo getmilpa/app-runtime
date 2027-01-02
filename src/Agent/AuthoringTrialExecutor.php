@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\AppRuntime\Agent;
 
 use Milpa\Command\Operation;
+use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 
 /**
@@ -91,15 +92,61 @@ final class AuthoringTrialExecutor
                 'changed' => TrialCallOutcome::stepDelta([], $run->report)] + $state->project(TrialRouter::composes($operation, $input));
         }
 
+        $resolvedFile = self::resolvedTargetFile($operation->name, $executionInput, $plan->workspace->copy, $run->output);
         $discarded = !TrialRouter::hasExplicitWorkspace($operation, $input)
             && $state->name === 'clean_ready'
             && $run->report === []
             && self::discardIfUnchanged($plan->workspace, $this->root);
 
-        return $data + ['ok' => false, 'error' => $run->output['error'] ?? ($run->stderr !== '' ? $run->stderr : 'the trial did not succeed')]
+        return $data
+            + ($resolvedFile !== null ? ['file' => $resolvedFile] : [])
+            + ['ok' => false, 'error' => $run->output['error'] ?? ($run->stderr !== '' ? $run->stderr : 'the trial did not succeed')]
             + ($discarded
                 ? ['workspace_discarded' => true, 'staging_state' => $state->name, 'allowed_next' => []]
-                : $state->feedback());
+                : ['ran_in_trial' => true] + $state->feedback());
+    }
+
+    /**
+     * Resolves the single relative file path targeted by a failed `edit`/`implement` call when the
+     * handler output did not already record one and `(plugin, class)` unambiguously names one scaffold.
+     * Returns `null` on ambiguous or missing scaffolds so no unverified path is ever emitted.
+     *
+     * @param array<string, mixed>      $executionInput
+     * @param array<string, mixed>|null $output
+     */
+    private static function resolvedTargetFile(string $operationName, array $executionInput, string $copyRoot, ?array $output): ?string
+    {
+        if (!\in_array($operationName, ['edit', 'implement'], true) || !\is_array($output)) {
+            return null;
+        }
+        if (
+            (\is_string($output['file'] ?? null) && trim($output['file']) !== '')
+            || (\is_array($output['diagnostic'] ?? null) && \is_string($output['diagnostic']['subject'] ?? null) && trim($output['diagnostic']['subject']) !== '')
+        ) {
+            return null;
+        }
+
+        $plugin = $executionInput['plugin'] ?? null;
+        $class = $executionInput['class'] ?? null;
+        if (!\is_string($plugin) || !\is_string($class) || !class_exists(ImplementHandler::class)) {
+            return null;
+        }
+
+        $realCopy = realpath($copyRoot);
+        if ($realCopy === false) {
+            return null;
+        }
+
+        $resolved = ImplementHandler::resolveScaffold($realCopy, trim($plugin), trim($class));
+        if ($resolved['ambiguous'] !== [] || !\is_string($resolved['file']) || is_link($resolved['file'])) {
+            return null;
+        }
+
+        $prefix = rtrim($realCopy, '/') . '/';
+
+        return str_starts_with($resolved['file'], $prefix)
+            ? substr($resolved['file'], \strlen($prefix))
+            : null;
     }
 
     /**

@@ -381,7 +381,7 @@ final readonly class CapabilityInstaller
 
         return $result + [
             'command' => $command, 'registered' => $operations, 'plugins_declared' => $plugins,
-            'hint' => CapabilityInstallHint::for($fresh, $door, $wired, $originsOnly, $operations, $plugins, $arrived, $package, $manifest, $delivery, $vendorDir),
+            'hint' => CapabilityInstallHint::for($fresh, $door, $wired, $originsOnly, $operations, $plugins, $arrived, $package, $manifest, $delivery, $vendorDir, $this->root),
         ] + $delivery + $boot['said'] + array_filter([
             'relying_party' => $party, 'arrived_with_it' => $arrived, 'wired_with_it' => $wired, 'phpstan_extensions_wired' => $extensions,
         ]) + ($fresh ? $this->compare($package, $manifest) : []);

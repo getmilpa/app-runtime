@@ -51,6 +51,7 @@ final class CapabilityInstallHint
         array $manifest,
         array $delivery,
         ?string $vendorDir,
+        ?string $root = null,
     ): string {
         $door = $door || CapabilityRelyingParty::wiresTheDoor($wired);
         $cli = Capabilities::cli();
@@ -67,7 +68,10 @@ final class CapabilityInstallHint
             return 'run `' . implode('` or `', $commands) . '` to use it';
         }
         if ($fresh && !$hasNewDeclarations) {
-            $library = self::libraryHint($package, $manifest, $unlocked, $vendorDir);
+            $houseRoot = $root !== null && $root !== ''
+                ? $root
+                : ($vendorDir !== null && $vendorDir !== '' ? \dirname(rtrim($vendorDir, '/\\')) : '');
+            $library = self::libraryHint($package, $manifest, $unlocked, $vendorDir, $houseRoot);
             if ($library !== null) {
                 return $library;
             }
@@ -87,9 +91,9 @@ final class CapabilityInstallHint
      * @param array<string, mixed> $manifest
      * @param array<mixed>         $unlocked
      */
-    private static function libraryHint(string $package, array $manifest, array $unlocked, ?string $vendorDir): ?string
+    private static function libraryHint(string $package, array $manifest, array $unlocked, ?string $vendorDir, string $root): ?string
     {
-        $skill = self::detectSkillName($package, $vendorDir);
+        $skill = self::detectSkillName($package, $vendorDir, $root);
         $classes = self::unlockedClasses($unlocked);
         $hasBriefing = \is_string($manifest['briefing'] ?? null) && trim($manifest['briefing']) !== '';
 
@@ -109,7 +113,12 @@ final class CapabilityInstallHint
             : 'Composer library installed (no new CLI operations declared). It is autoloaded now — see its capability briefing for usage guidance.';
     }
 
-    private static function detectSkillName(string $package, ?string $vendorDir): ?string
+    /**
+     * Checks effective skill discovery via {@see SkillRegistry::forVendor()} so `skill:load` is
+     * recommended only when `SkillShelf::load()` will actually find and admit this package's skill
+     * for the model (honoring Composer `type: milpa-capability` filtering and house override precedence).
+     */
+    private static function detectSkillName(string $package, ?string $vendorDir, string $root): ?string
     {
         if (
             $vendorDir === null
@@ -120,41 +129,18 @@ final class CapabilityInstallHint
             return null;
         }
 
-        $pkgDir = rtrim($vendorDir, '/\\') . '/' . $package;
-        $files = array_merge(
-            glob($pkgDir . '/skills/*/SKILL.md') ?: [],
-            glob($pkgDir . '/resources/skills/*/SKILL.md') ?: [],
-        );
-        sort($files, \SORT_STRING);
-
-        foreach ($files as $file) {
-            $name = self::readSkillName($file, $package);
-            if ($name !== null) {
-                return $name;
+        foreach (SkillRegistry::forVendor($root, $vendorDir)->all() as $skill) {
+            if (
+                $skill->origin === $package
+                && $skill->modelInvocable
+                && $skill->body !== ''
+                && preg_match(self::SKILL_NAME_PATTERN, $skill->name) === 1
+            ) {
+                return $skill->name;
             }
         }
 
         return null;
-    }
-
-    /**
-     * Parses a candidate `SKILL.md` with {@see SkillRegistry::parse()} so `skill:load` is recommended
-     * only when `SkillShelf::load()` will actually resolve and admit the skill for the model.
-     */
-    private static function readSkillName(string $file, string $package): ?string
-    {
-        $content = @file_get_contents($file);
-        if (!\is_string($content)) {
-            return null;
-        }
-
-        $dir = \dirname($file);
-        $skill = SkillRegistry::parse($content, basename($dir), $dir, $package);
-        if ($skill === null || !$skill->modelInvocable || $skill->body === '') {
-            return null;
-        }
-
-        return preg_match(self::SKILL_NAME_PATTERN, $skill->name) === 1 ? $skill->name : null;
     }
 
     /**
