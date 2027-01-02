@@ -23,8 +23,11 @@ use Milpa\AppRuntime\Agent\ClosureVerdict;
 use Milpa\AppRuntime\Agent\HouseGoesOn;
 use Milpa\AppRuntime\Agent\OpenTrials;
 use Milpa\AppRuntime\Agent\StandingAsk;
+use Milpa\AppRuntime\Agent\SubAgentSpawner;
 use Milpa\AppRuntime\Agent\TrialWorkspace;
+use Milpa\AppRuntime\Operations\AgentOperations;
 use Milpa\AppRuntime\Tests\Fixtures\AgentHouse;
+use Milpa\Console\Rendering\JsonCliRenderer;
 use Milpa\EventStore\Event;
 use Milpa\EventStore\EventStoreInterface;
 use Milpa\EventStore\InMemoryEventStore;
@@ -150,7 +153,7 @@ final class OpenTrialsSurfacingTest extends TestCase
         self::assertNotSame('', $bounded);
         self::assertLessThanOrEqual(OpenTrials::MAX_SUMMARY_BYTES, \strlen($bounded));
         self::assertTrue(mb_check_encoding($bounded, 'UTF-8'));
-        self::assertIsString(json_encode($bounded, \JSON_THROW_ON_ERROR));
+        self::assertSame($bounded, json_decode(json_encode($bounded, \JSON_THROW_ON_ERROR), true));
         self::assertTrue(HouseGoesOn::isNotice(HouseGoesOn::notice('steps_exhausted', $huge), 'steps_exhausted'));
 
         // Even with a huge custom $maxFiles argument, describe() stays <= MAX_SUMMARY_BYTES.
@@ -165,7 +168,7 @@ final class OpenTrialsSurfacingTest extends TestCase
         ]];
         $cleanSummary = OpenTrials::describe($nonUtf8);
         self::assertTrue(mb_check_encoding($cleanSummary, 'UTF-8'));
-        self::assertIsString(json_encode($cleanSummary, \JSON_THROW_ON_ERROR));
+        self::assertSame($cleanSummary, json_decode(json_encode($cleanSummary, \JSON_THROW_ON_ERROR), true));
         self::assertStringNotContainsString("\n", $cleanSummary);
         self::assertStringNotContainsString("\x00", $cleanSummary);
         self::assertTrue(HouseGoesOn::isNotice(HouseGoesOn::notice('steps_exhausted', $nonUtf8), 'steps_exhausted'));
@@ -367,13 +370,149 @@ final class OpenTrialsSurfacingTest extends TestCase
         self::assertFalse(StandingAsk::in($stream)->hasPlan(['t1']));
     }
 
-    /** @param array<string, string> $files */
+    public function testNonUtf8TrialPathsEncodeCleanlyInWorkSnapshotJsonRendererAndResumeRefusal(): void
+    {
+        $house = $this->houses[] = new AgentHouse();
+        $house->container->registerService(SessionStore::class, $house->sessions);
+        $house->sessions->start('main', 'Build Blog plugin', AutonomyMode::Auto);
+        $house->sessions->start('main.sub-utf8', 'Build Blog child', AutonomyMode::Auto, parentId: 'main');
+
+        $ws = $this->openTrial($house->root, 'w6666666666666666', [
+            'src/Plugins/Blog/Énero.php' => "<?php\n",
+            "src/Plugins/Blog/En\xFFero.php" => "<?php\n",
+            "src/Plugins/Blog/En\xFEero.php" => "<?php\n",
+        ]);
+        $this->recordTrialRun($house->sessions, 'main', $ws->id);
+        $this->recordTrialRun($house->sessions, 'main.sub-utf8', $ws->id);
+        $house->sessions->end('main.sub-utf8', 'budget exhausted');
+
+        $operation = $this->workSnapshotOperation($house);
+        self::assertArrayHasKey('open_trials', $operation->outputSchema['properties'] ?? []);
+
+        $handler = $operation->handler;
+        self::assertIsCallable($handler);
+        /** @var array<string, mixed> $snapshot */
+        $snapshot = $handler(['session' => 'main']);
+        $rendered = (new JsonCliRenderer())->present($snapshot);
+        self::assertCount(1, $rendered);
+        $decoded = json_decode($rendered[0], true, 512, \JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+        self::assertTrue($decoded['ok'] ?? false, $rendered[0]);
+        self::assertSame([[
+            'workspace' => $ws->id,
+            'files' => [
+                'src/Plugins/Blog/En\xFEero.php',
+                'src/Plugins/Blog/En\xFFero.php',
+                'src/Plugins/Blog/Énero.php',
+            ],
+        ]], $decoded['result']['open_trials'] ?? null);
+
+        $spawner = new SubAgentSpawner(
+            $house->sessions,
+            'main',
+            static fn (): array => self::fail('runner must not run'),
+            root: $house->root,
+        );
+        $resumed = $spawner->resume(['sub_session' => 'main.sub-utf8']);
+        self::assertFalse($resumed['ok']);
+        $resumedDecoded = json_decode(json_encode($resumed, \JSON_THROW_ON_ERROR), true, 512, \JSON_THROW_ON_ERROR);
+        self::assertIsArray($resumedDecoded);
+        self::assertSame([[
+            'workspace' => $ws->id,
+            'files' => [
+                'src/Plugins/Blog/En\xFEero.php',
+                'src/Plugins/Blog/En\xFFero.php',
+                'src/Plugins/Blog/Énero.php',
+            ],
+        ]], $resumedDecoded['trials'] ?? null);
+    }
+
+    public function testNumericRootFilenamesControlOnlyNamesAndUnicodeLineSeparatorsArePreservedSingleLine(): void
+    {
+        $house = $this->houses[] = new AgentHouse();
+        $house->container->registerService(SessionStore::class, $house->sessions);
+        $house->sessions->start('main', 'Build Blog plugin', AutonomyMode::Auto);
+
+        $numericWs = $this->openTrial($house->root, 'w7777777777777777', [
+            '42' => "forty-two\n",
+            '0' => "zero\n",
+        ]);
+        $tabWs = $this->openTrial($house->root, 'w8888888888888888', [
+            "\t" => "tab-only\n",
+        ]);
+        $sepWs = $this->openTrial($house->root, 'w9999999999999999', [
+            "src/Plugins/Blog/a\u{2028}b\u{2029}c\u{0085}d.php" => "<?php\n",
+        ]);
+        $this->recordTrialRun($house->sessions, 'main', $numericWs->id);
+        $this->recordTrialRun($house->sessions, 'main', $tabWs->id);
+        $this->recordTrialRun($house->sessions, 'main', $sepWs->id);
+
+        $operation = $this->workSnapshotOperation($house);
+        $handler = $operation->handler;
+        self::assertIsCallable($handler);
+        /** @var array<string, mixed> $snapshot */
+        $snapshot = $handler(['session' => 'main']);
+        $rendered = (new JsonCliRenderer())->present($snapshot);
+        $decoded = json_decode($rendered[0], true, 512, \JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+        self::assertTrue($decoded['ok'] ?? false, $rendered[0]);
+
+        $openTrials = $snapshot['open_trials'] ?? null;
+        self::assertIsArray($openTrials);
+        self::assertSame([
+            ['workspace' => $numericWs->id, 'files' => ['0', '42']],
+            ['workspace' => $tabWs->id, 'files' => ["\t"]],
+            ['workspace' => $sepWs->id, 'files' => ["src/Plugins/Blog/a\u{2028}b\u{2029}c\u{0085}d.php"]],
+        ], $openTrials);
+
+        $summary = OpenTrials::describe($openTrials);
+        self::assertSame(
+            'w7777777777777777 (2 files: 0, 42), w8888888888888888 (1 file), w9999999999999999 (1 file: src/Plugins/Blog/a b c d.php)',
+            $summary,
+        );
+        self::assertSame(0, preg_match('/[\r\n\x{0085}\x{2028}\x{2029}]/u', $summary));
+        self::assertSame('w7777777777777777 (2 files: 42, 0)', OpenTrials::describe([['workspace' => $numericWs->id, 'files' => [42, 0]]]));
+        self::assertSame('w8888888888888888 (2 files)', OpenTrials::describe([['workspace' => $tabWs->id, 'files' => ["\t", "\n"]]]));
+
+        $notice = HouseGoesOn::notice('steps_exhausted', $openTrials);
+        self::assertTrue(HouseGoesOn::isNotice($notice, 'steps_exhausted'));
+        $house->events->append(new Event(SessionStore::PREFIX . 'main', HouseGoesOn::EVENT, [
+            'by' => 'house',
+            'after' => 'steps_exhausted',
+            'notice_sha256' => hash('sha256', $notice),
+        ], $house->events->nextSeq()));
+        $house->sessions->recordTurn('main', 'user', $notice);
+        $stream = $house->sessions->stream('main');
+        self::assertTrue(HouseGoesOn::isRecordedContinuation($stream, \count($stream) - 1));
+
+        // Negative controls for count-only and Unicode line separator rejection in isNotice().
+        $prefix = HouseGoesOn::notice('steps_exhausted') . "\nOpen trials with unpromoted changes: ";
+        $suffix = '; inspect, test, or promote before opening a new trial.';
+        self::assertFalse(HouseGoesOn::isNotice($prefix . 'w8888888888888888 (0 files)' . $suffix, 'steps_exhausted'));
+        self::assertFalse(HouseGoesOn::isNotice($prefix . 'w8888888888888888 (1 file: )' . $suffix, 'steps_exhausted'));
+        self::assertFalse(HouseGoesOn::isNotice($prefix . "w9999999999999999 (1 file: a\u{2028}b)" . $suffix, 'steps_exhausted'));
+        self::assertFalse(HouseGoesOn::isNotice($prefix . "w9999999999999999 (1 file: a\u{2029}b)" . $suffix, 'steps_exhausted'));
+        self::assertFalse(HouseGoesOn::isNotice($prefix . "w9999999999999999 (1 file: a\u{0085}b)" . $suffix, 'steps_exhausted'));
+    }
+
+    private function workSnapshotOperation(AgentHouse $house): \Milpa\Command\Operation
+    {
+        foreach ((new AgentOperations($house->container))->operations() as $operation) {
+            if ($operation->name === 'work:snapshot') {
+                return $operation;
+            }
+        }
+        self::fail('work:snapshot operation is not offered');
+    }
+
+    /** @param array<int|string, string> $files */
     private function openTrial(string $root, string $id, array $files): TrialWorkspace
     {
         $ws = TrialWorkspace::materialize($root, $id, \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
         foreach ($files as $rel => $bytes) {
-            @mkdir(\dirname($ws->copy . '/' . $rel), 0o777, true);
-            file_put_contents($ws->copy . '/' . $rel, $bytes);
+            $path = (string) $rel;
+            @mkdir(\dirname($ws->copy . '/' . $path), 0o777, true);
+            file_put_contents($ws->copy . '/' . $path, $bytes);
         }
 
         return $ws;

@@ -101,25 +101,37 @@ final class OpenTrials
         if (!\is_string($workspace) || preg_match(TrialRouter::WORKSPACE_PATTERN, $workspace) !== 1 || !\is_array($rawFiles)) {
             return null;
         }
+        $totalFiles = 0;
         $files = [];
         foreach ($rawFiles as $file) {
-            $clean = \is_string($file) ? self::sanitizePath($file) : null;
+            if (!\is_string($file) && !\is_int($file)) {
+                continue;
+            }
+            $raw = (string) $file;
+            if ($raw === '') {
+                continue;
+            }
+            ++$totalFiles;
+            $clean = self::sanitizePath($raw);
             if ($clean !== null) {
                 $files[] = $clean;
             }
         }
-        if ($files === []) {
+        if ($totalFiles === 0) {
             return null;
         }
-        $count = \count($files);
+        $unit = $totalFiles === 1 ? 'file' : 'files';
+        if ($files === []) {
+            return \sprintf('%s (%d %s)', $workspace, $totalFiles, $unit);
+        }
         $limit = max(1, $maxFiles);
-        $prefix = \sprintf('%s (%d %s: ', $workspace, $count, $count === 1 ? 'file' : 'files');
+        $prefix = \sprintf('%s (%d %s: ', $workspace, $totalFiles, $unit);
         $entryCap = self::MAX_SUMMARY_BYTES - 32;
         $shown = [];
         $used = \strlen($prefix) + 1; // closing ")"
         foreach (\array_slice($files, 0, $limit) as $index => $file) {
             $sep = $shown === [] ? 0 : 2;
-            $rem = $count - ($index + 1);
+            $rem = $totalFiles - ($index + 1);
             $tail = $rem > 0 ? \strlen(', +' . $rem . ' more') : 0;
             if ($shown !== [] && $used + $sep + \strlen($file) + $tail > $entryCap) {
                 break;
@@ -127,7 +139,7 @@ final class OpenTrials
             $shown[] = $file;
             $used += $sep + \strlen($file);
         }
-        $omitted = $count - \count($shown);
+        $omitted = $totalFiles - \count($shown);
         $listed = implode(', ', $shown) . ($omitted > 0 ? ', +' . $omitted . ' more' : '');
 
         return $prefix . $listed . ')';
@@ -135,9 +147,9 @@ final class OpenTrials
 
     private static function sanitizePath(string $raw): ?string
     {
-        $clean = mb_check_encoding($raw, 'UTF-8') ? $raw : mb_scrub($raw, 'UTF-8');
+        $clean = self::normalizePath($raw);
         $clean = strtr($clean, ["\r" => ' ', "\n" => ' ', '(' => '[', ')' => ']']);
-        $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $clean));
+        $clean = trim((string) preg_replace('/[\p{C}\x{0085}\x{2028}\x{2029}]+/u', ' ', $clean));
         if ($clean === '') {
             return null;
         }
@@ -146,6 +158,39 @@ final class OpenTrials
         }
 
         return $clean;
+    }
+
+    /**
+     * Preserve valid UTF-8 paths intact and deterministically escape each invalid byte as `\xHH`
+     * so structured JSON results and summaries never fail encoding or drop non-UTF-8 filenames.
+     */
+    private static function normalizePath(string $raw): string
+    {
+        if (mb_check_encoding($raw, 'UTF-8')) {
+            return $raw;
+        }
+        $out = '';
+        $len = \strlen($raw);
+        for ($i = 0; $i < $len;) {
+            $byte = \ord($raw[$i]);
+            $width = match (true) {
+                $byte < 0x80 => 1,
+                $byte >= 0xC2 && $byte <= 0xDF => 2,
+                $byte >= 0xE0 && $byte <= 0xEF => 3,
+                $byte >= 0xF0 && $byte <= 0xF4 => 4,
+                default => 0,
+            };
+            $chunk = $width > 0 && $i + $width <= $len ? substr($raw, $i, $width) : '';
+            if ($chunk !== '' && mb_check_encoding($chunk, 'UTF-8')) {
+                $out .= $chunk;
+                $i += $width;
+            } else {
+                $out .= \sprintf('\\x%02X', $byte);
+                ++$i;
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -267,7 +312,10 @@ final class OpenTrials
             if ($diff === []) {
                 return null;
             }
-            $files = array_keys($diff);
+            $files = array_map(
+                static fn (int|string $path): string => self::normalizePath((string) $path),
+                array_keys($diff),
+            );
             sort($files, \SORT_STRING);
 
             return $files;

@@ -145,7 +145,7 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
 
     /**
      * A delegation that names an undeclared role/artifact or a resume targeting a missing, invalid,
-     * waiting, or ended sub-session cannot run: refuse it before anyone is asked (greenhouse decisions/0571).
+     * waiting, or ended sub-session cannot run: refuse it before anyone is asked or a confirmation token is issued.
      */
     public function foreknownRefusal(string $tool, array $arguments): ?string
     {

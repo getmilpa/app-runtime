@@ -32,7 +32,6 @@ use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
 use Milpa\DevTools\Operations\EditHandler;
 use Milpa\DevTools\Operations\ImplementHandler;
-use Milpa\EventStore\Event;
 use Milpa\EventStore\InMemoryEventStore;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 use Milpa\ToolRuntime\ToolRegistry;
@@ -499,7 +498,7 @@ final class UnrestrictedRecordedEditTest extends TestCase
         $witness = null;
         $producer = null;
         foreach (\array_slice($house['sessions']->stream(self::SESSION), $beforeCount) as $event) {
-            if ($event instanceof Event && $event->type === 'session.effect_observed') {
+            if ($event->type === 'session.effect_observed') {
                 $witness = $event->seq;
                 $producer = \is_string($event->payload['observation']['producer'] ?? null)
                     ? $event->payload['observation']['producer']

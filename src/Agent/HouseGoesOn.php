@@ -58,7 +58,7 @@ final class HouseGoesOn
 
     private const OPEN_TRIALS_SUFFIX = '; inspect, test, or promote before opening a new trial.';
 
-    private const OPEN_TRIALS_PATTERN = '/\Aw[a-f0-9]{12,32} \((?:1 file|(?:[2-9]|[1-9][0-9]+) files): [^\r\n()]+\)(?:, w[a-f0-9]{12,32} \((?:1 file|(?:[2-9]|[1-9][0-9]+) files): [^\r\n()]+\))*(?:, \+[1-9][0-9]* more)?\z/';
+    private const OPEN_TRIALS_PATTERN = '/\Aw[a-f0-9]{12,32} \((?:1 file|(?:[2-9]|[1-9][0-9]+) files)(?:: [^\r\n()\x{0085}\x{2028}\x{2029}]+)?\)(?:, w[a-f0-9]{12,32} \((?:1 file|(?:[2-9]|[1-9][0-9]+) files)(?:: [^\r\n()\x{0085}\x{2028}\x{2029}]+)?\))*(?:, \+[1-9][0-9]* more)?\z/u';
 
     /**
      * The steps the house gives the leg that follows — or null: it does not go on.
