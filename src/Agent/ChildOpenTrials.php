@@ -88,7 +88,19 @@ final class ChildOpenTrials
 
             return;
         }
-        if ($event->type !== SessionEvent::ToolCalled->value || ($payload['awaitingConfirmation'] ?? false) === true) {
+        if ($event->type === SessionEvent::ToolCalled->value) {
+            self::foldToolCall($payload, $touched, $closed);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @param array<string, true>  $touched
+     * @param array<string, true>  $closed
+     */
+    private static function foldToolCall(array $payload, array &$touched, array &$closed): void
+    {
+        if (($payload['mutating'] ?? null) !== true || ($payload['awaitingConfirmation'] ?? false) === true) {
             return;
         }
 
@@ -96,7 +108,9 @@ final class ChildOpenTrials
         if (!\is_array($decoded)) {
             return;
         }
-        if (($decoded['ran_in_trial'] ?? null) === true && ($decoded['applied'] ?? false) !== true) {
+        if (($payload['ok'] ?? null) !== false
+            && ($decoded['ran_in_trial'] ?? null) === true
+            && ($decoded['applied'] ?? false) !== true) {
             self::mark($touched, $decoded['workspace'] ?? null);
         }
         $tool = $payload['tool'] ?? null;
@@ -111,7 +125,7 @@ final class ChildOpenTrials
     /** @param array<string, true> $set */
     private static function mark(array &$set, mixed $workspace): void
     {
-        if (\is_string($workspace) && $workspace !== '') {
+        if (\is_string($workspace) && preg_match(TrialRouter::WORKSPACE_PATTERN, $workspace) === 1) {
             $set[$workspace] = true;
         }
     }

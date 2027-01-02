@@ -373,7 +373,12 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
             return ['ok' => false, 'error' => "«{$childId}» no es un sub-agente de esta sesión"];
         }
         if ($child->question !== null) {
-            return ['ok' => false, 'error' => "el sub-agente sigue esperando una respuesta: {$child->question->question}", 'sub_session' => $childId, 'next' => self::WAITS_FOR_A_PERSON];
+            return ChildOpenTrials::attach($this->sessions, $childId, $this->root, [
+                'ok' => false,
+                'error' => "el sub-agente sigue esperando una respuesta: {$child->question->question}",
+                'sub_session' => $childId,
+                'next' => self::WAITS_FOR_A_PERSON,
+            ]);
         }
         if ($child->endedBecause !== null) {
             return ['ok' => false, 'error' => "el sub-agente ya terminó: {$child->endedBecause}", 'sub_session' => $childId];
@@ -472,6 +477,27 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
 
         try {
             $run = ($this->runChild)($brief, $childId, $history, $runFirst, $declaredWindow);
+
+            if (self::authoredByTheModel($run)) {
+                $this->sessions->recordTurn($childId, 'assistant', $run['answer']);
+            }
+
+            // SE DESCUENTA LO QUE GASTÓ, no lo que se le autorizó: un hijo que terminó en dos pasos deja
+            // los otros diez para sus hermanos. Reservar por adelantado acotaría el árbol al número de
+            // delegaciones y no a su costo, que es lo que importa.
+            $this->budget?->anota($run['steps']);
+
+            $report = [
+                'ok' => true,
+                'report' => $run['answer'],
+                'sub_session' => $childId,
+                'steps' => $run['steps'],
+            ];
+
+            $question = $this->sessions->load($childId)?->question?->question;
+            if ($contract !== null && $question === null) {
+                [$report, $run, $question] = $this->settleArtifact($childId, $contract, $run, $report);
+            }
         } catch (RunInterrupted $e) {
             // La interrupción del humano NO se traga: para el árbol completo. Convertirla en un
             // reporte de fallo dejaría al padre seguir trabajando después de que el humano dijo alto.
@@ -488,27 +514,6 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
                 'error' => 'el sub-agente falló: ' . $e->getMessage(),
                 'sub_session' => $childId,
             ]);
-        }
-
-        if (self::authoredByTheModel($run)) {
-            $this->sessions->recordTurn($childId, 'assistant', $run['answer']);
-        }
-
-        // SE DESCUENTA LO QUE GASTÓ, no lo que se le autorizó: un hijo que terminó en dos pasos deja
-        // los otros diez para sus hermanos. Reservar por adelantado acotaría el árbol al número de
-        // delegaciones y no a su costo, que es lo que importa.
-        $this->budget?->anota($run['steps']);
-
-        $report = [
-            'ok' => true,
-            'report' => $run['answer'],
-            'sub_session' => $childId,
-            'steps' => $run['steps'],
-        ];
-
-        $question = $this->sessions->load($childId)?->question?->question;
-        if ($contract !== null && $question === null) {
-            [$report, $run, $question] = $this->settleArtifact($childId, $contract, $run, $report);
         }
 
         return ChildOpenTrials::attach(
