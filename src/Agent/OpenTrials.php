@@ -150,16 +150,21 @@ final class OpenTrials
 
     private static function sanitizePath(string $raw): ?string
     {
-        $clean = self::normalizePath($raw);
-        $clean = strtr($clean, ["\r" => ' ', "\n" => ' ', '(' => '[', ')' => ']']);
+        $normalized = self::normalizePath($raw);
+        if (preg_match('#^/raw-hex/(?:[0-9a-f]{2})+$#D', $normalized) === 1) {
+            return \strlen($normalized) <= self::MAX_PATH_BYTES
+                ? $normalized
+                : substr($normalized, 0, self::MAX_PATH_BYTES - 12) . '~' . substr(hash('sha256', $normalized), 0, 8);
+        }
+        $clean = strtr($normalized, ["\r" => ' ', "\n" => ' ', '(' => '[', ')' => ']']);
         $clean = trim((string) preg_replace('/[\p{C}\x{0085}\x{2028}\x{2029}]+/u', ' ', $clean));
         if ($clean === '') {
             return null;
         }
+        if (str_starts_with($clean, self::RAW_HEX_PREFIX)) {
+            $clean = './' . $clean;
+        }
         if (\strlen($clean) > self::MAX_PATH_BYTES) {
-            if (str_starts_with($clean, self::RAW_HEX_PREFIX)) {
-                return substr($clean, 0, self::MAX_PATH_BYTES - 12) . '~' . substr(hash('sha256', $clean), 0, 8);
-            }
             $clean = rtrim(mb_strcut($clean, 0, self::MAX_PATH_BYTES - 3, 'UTF-8')) . '...';
         }
 
@@ -168,7 +173,8 @@ final class OpenTrials
 
     /**
      * Preserve valid UTF-8 relative paths intact and bijectively encode non-UTF-8 paths under `/raw-hex/<hex>`
-     * so structured JSON results and summaries are reversible, collision-free, and always JSON-encodable.
+     * so structured JSON results returned by {@see self::forSession()} are reversible, collision-free, and always
+     * JSON-encodable (byte-capped summaries from {@see self::describe()} remain single-line display labels).
      */
     private static function normalizePath(string $raw): string
     {

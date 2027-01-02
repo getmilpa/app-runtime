@@ -495,6 +495,78 @@ final class OpenTrialsSurfacingTest extends TestCase
         self::assertTrue(HouseGoesOn::isNotice(HouseGoesOn::notice('steps_exhausted', [
             ['workspace' => 'w66666666666666aa', 'files' => [$longA, $longB]],
         ]), 'steps_exhausted'));
+
+        // 4. Valid UTF-8 paths with leading space/tab before `/raw-hex/` and multibyte characters never slice UTF-8
+        //    mid-codepoint and never visually collide with real `/raw-hex/<hex>` entries inside describe().
+        $house->sessions->start('lead-utf8', 'Leading whitespace raw-hex lookalike', AutonomyMode::Auto);
+        $house->sessions->start('lead-utf8.sub', 'Child with lookalike paths', AutonomyMode::Auto, parentId: 'lead-utf8');
+        $spaceMulti = ' /raw-hex/' . str_repeat('é', 40) . '.php';
+        $tabMulti = "\t/raw-hex/" . str_repeat('é', 40) . '.php';
+        $leadWs = $this->openTrial($house->root, 'w66666666666666bb', [
+            $spaceMulti => "<?php\n",
+            $tabMulti => "<?php\n",
+        ]);
+        $this->recordTrialRun($house->sessions, 'lead-utf8', $leadWs->id);
+        $this->recordTrialRun($house->sessions, 'lead-utf8.sub', $leadWs->id);
+        $house->sessions->end('lead-utf8.sub', 'budget exhausted');
+
+        /** @var array<string, mixed> $leadSnap */
+        $leadSnap = $handler(['session' => 'lead-utf8']);
+        /** @var list<array{workspace: string, files: list<string>}> $leadOpen */
+        $leadOpen = $leadSnap['open_trials'] ?? [];
+        self::assertCount(1, $leadOpen);
+        $leadSummary = OpenTrials::describe($leadOpen);
+        self::assertTrue(mb_check_encoding($leadSummary, 'UTF-8'));
+        self::assertSame($leadSummary, json_decode(json_encode($leadSummary, \JSON_THROW_ON_ERROR), true));
+        self::assertStringContainsString('./', $leadSummary);
+
+        $leadSpawner = new SubAgentSpawner(
+            $house->sessions,
+            'lead-utf8',
+            static fn (): array => self::fail('runner must not run'),
+            root: $house->root,
+        );
+        $refusal = $leadSpawner->foreknownRefusal('agent_resume', ['sub_session' => 'lead-utf8.sub']);
+        self::assertNotNull($refusal);
+        self::assertTrue(mb_check_encoding($refusal, 'UTF-8'));
+        self::assertSame($refusal, json_decode(json_encode($refusal, \JSON_THROW_ON_ERROR), true));
+
+        $leadNotice = HouseGoesOn::notice('steps_exhausted', $leadOpen);
+        self::assertTrue(mb_check_encoding($leadNotice, 'UTF-8'));
+        self::assertSame($leadNotice, json_decode(json_encode($leadNotice, \JSON_THROW_ON_ERROR), true));
+        self::assertTrue(HouseGoesOn::isNotice($leadNotice, 'steps_exhausted'));
+        $house->events->append(new Event(SessionStore::PREFIX . 'lead-utf8', HouseGoesOn::EVENT, [
+            'by' => 'house',
+            'after' => 'steps_exhausted',
+            'notice_sha256' => hash('sha256', $leadNotice),
+        ], $house->events->nextSeq()));
+        $house->sessions->recordTurn('lead-utf8', 'user', $leadNotice);
+        $leadStream = $house->sessions->stream('lead-utf8');
+        self::assertTrue(HouseGoesOn::isRecordedContinuation($leadStream, \count($leadStream) - 1));
+
+        // 5. Short leading-space `/raw-hex/<hex>` coexisting with the corresponding non-UTF-8 path stays visually distinct.
+        $house->sessions->start('lead-short', 'Short lookalike collision check', AutonomyMode::Auto);
+        $shortLookalike = ' /raw-hex/' . bin2hex($rawFf);
+        $shortWs = $this->openTrial($house->root, 'w66666666666666cc', [
+            $rawFf => "<?php\n",
+            $shortLookalike => "<?php\n",
+        ]);
+        $this->recordTrialRun($house->sessions, 'lead-short', $shortWs->id);
+        /** @var array<string, mixed> $shortSnap */
+        $shortSnap = $handler(['session' => 'lead-short']);
+        /** @var list<array{workspace: string, files: list<string>}> $shortOpen */
+        $shortOpen = $shortSnap['open_trials'] ?? [];
+        self::assertCount(1, $shortOpen);
+        $shortSummary = OpenTrials::describe($shortOpen);
+        $realHexLabel = '/raw-hex/' . bin2hex($rawFf);
+        $escapedLookalikeLabel = './' . $realHexLabel;
+        self::assertStringContainsString($realHexLabel, $shortSummary);
+        self::assertStringContainsString($escapedLookalikeLabel, $shortSummary);
+        self::assertSame(
+            'w66666666666666cc (2 files: ' . $escapedLookalikeLabel . ', ' . $realHexLabel . ')',
+            $shortSummary,
+        );
+        self::assertTrue(HouseGoesOn::isNotice(HouseGoesOn::notice('steps_exhausted', $shortOpen), 'steps_exhausted'));
     }
 
     public function testNumericRootFilenamesControlOnlyNamesAndUnicodeLineSeparatorsArePreservedSingleLine(): void
