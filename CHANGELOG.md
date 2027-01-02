@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.259.8](https://github.com/getmilpa/app-runtime/compare/v0.259.7...v0.259.8) (2027-01-02)
+
+
+### Bug Fixes
+
+* **agent:** composable entity:seed, sub-agent trial handoff, closure guard, and mode=discard ([#1079](https://github.com/getmilpa/app-runtime/issues/1079)) ([c03f8bc](https://github.com/getmilpa/app-runtime/commit/c03f8bc8f8fc09e41dce03d1041876559711994e))
+
 ## [0.259.7](https://github.com/getmilpa/app-runtime/compare/v0.259.6...v0.259.7) (2027-01-02)
 
 
