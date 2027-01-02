@@ -107,6 +107,8 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
         // passes it; empty, a child loses exactly what its delegation and its lineage withdraw.
         /** @var array<string, string> */
         private readonly array $parentActs = [],
+        // THE HOUSE ROOT, when known: read-only inspection of open trials left behind by this child.
+        private readonly ?string $root = null,
     ) {
         $this->descriptors = new SubAgentDescriptors(
             $this->roles,
@@ -481,11 +483,11 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
             // falló: …» there was read back by a resumed child as its own previous answer — the same
             // defect the parent loop stopped committing (greenhouse evidence/0996). A child whose run
             // reached ask() also carries its typed session.run_terminated fact.
-            return [
+            return ChildOpenTrials::attach($this->sessions, $childId, $this->root, [
                 'ok' => false,
                 'error' => 'el sub-agente falló: ' . $e->getMessage(),
                 'sub_session' => $childId,
-            ];
+            ]);
         }
 
         if (self::authoredByTheModel($run)) {
@@ -509,7 +511,12 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
             [$report, $run, $question] = $this->settleArtifact($childId, $contract, $run, $report);
         }
 
-        return self::finalizeReport($report, $run, $question, $contract);
+        return ChildOpenTrials::attach(
+            $this->sessions,
+            $childId,
+            $this->root,
+            self::finalizeReport($report, $run, $question, $contract),
+        );
     }
 
     /**
