@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.259.9](https://github.com/getmilpa/app-runtime/compare/v0.259.8...v0.259.9) (2027-01-02)
+
+
+### Bug Fixes
+
+* **agent:** enable unrestricted recorded edit, open-trial continuity, and pre-confirm resume gate ([#1081](https://github.com/getmilpa/app-runtime/issues/1081)) ([3e6c215](https://github.com/getmilpa/app-runtime/commit/3e6c215d6e60b97e8567524048c25041e279653b))
+* **agent:** resolve protected authoring paths lazily to preserve boot footprint ([#1083](https://github.com/getmilpa/app-runtime/issues/1083)) ([aeff243](https://github.com/getmilpa/app-runtime/commit/aeff243fff2b409ec9bb9cc75f07578c6c13266b))
+
 ## [0.259.8](https://github.com/getmilpa/app-runtime/compare/v0.259.7...v0.259.8) (2027-01-02)
 
 
