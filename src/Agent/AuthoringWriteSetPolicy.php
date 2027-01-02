@@ -34,18 +34,6 @@ final class AuthoringWriteSetPolicy
     /** The scope `screen:declare` requires — the only authority that may promote the declared screens. */
     private const SCREEN_SCOPE = 'milpa:component:data-table:*';
 
-    /** Single-file house paths outside plugin trees, each paired with its required scope and description. */
-    private const PROTECTED_PATHS = [
-        'config/plugins.php' => ['plugins.config:write', 'plugin configuration'],
-        'storage/plugins.json' => ['plugins:write', 'the plugin registry'],
-        'milpa.lock' => ['plugins:write', 'the plugin lock'],
-        ScreenStore::DEFAULT_PATH => [self::SCREEN_SCOPE, 'declared screens'],
-        ComponentWords::PATH => [ComponentWordOperations::SCOPE, "the house's words"],
-        ThemeStore::PATH => [ThemeOperations::SCOPE, "the house's visual theme"],
-        ThemeStore::PREVIOUS_PATH => [ThemeOperations::SCOPE, "the house's visual theme"],
-        HttpExposureOperations::CONFIG_PATH => [HttpExposureOperations::SCOPE, 'HTTP operation exposure'],
-    ];
-
     public function __construct(
         private readonly string $root,
     ) {
@@ -210,14 +198,16 @@ final class AuthoringWriteSetPolicy
      */
     public function authorizePaths(ToolContext $context, array $paths, string $source): void
     {
+        $protected = null;
         foreach ($paths as $path) {
             CandidateTreeInspector::regularPath($this->root, $path);
             CandidateTreeInspector::regularPath($source, $path);
             if ($context->hasScope('*')) {
                 continue;
             }
-            if (isset(self::PROTECTED_PATHS[$path])) {
-                [$scope, $label] = self::PROTECTED_PATHS[$path];
+            $protected ??= self::protectedPaths();
+            if (isset($protected[$path])) {
+                [$scope, $label] = $protected[$path];
                 if (!$context->hasScope($scope)) {
                     throw new MissingPermission($scope, "Missing required permission '{$scope}' for {$label}.");
                 }
@@ -229,6 +219,26 @@ final class AuthoringWriteSetPolicy
             }
             $this->requirePlugin($context, $match[1]);
         }
+    }
+
+    /**
+     * Single-file house paths outside plugin trees, resolved lazily so instantiating this policy at boot
+     * does not autoload optional web and HTTP exposure classes on unrelated requests.
+     *
+     * @return array<string, array{0: string, 1: string}>
+     */
+    private static function protectedPaths(): array
+    {
+        return [
+            'config/plugins.php' => ['plugins.config:write', 'plugin configuration'],
+            'storage/plugins.json' => ['plugins:write', 'the plugin registry'],
+            'milpa.lock' => ['plugins:write', 'the plugin lock'],
+            ScreenStore::DEFAULT_PATH => [self::SCREEN_SCOPE, 'declared screens'],
+            ComponentWords::PATH => [ComponentWordOperations::SCOPE, "the house's words"],
+            ThemeStore::PATH => [ThemeOperations::SCOPE, "the house's visual theme"],
+            ThemeStore::PREVIOUS_PATH => [ThemeOperations::SCOPE, "the house's visual theme"],
+            HttpExposureOperations::CONFIG_PATH => [HttpExposureOperations::SCOPE, 'HTTP operation exposure'],
+        ];
     }
 
     /**

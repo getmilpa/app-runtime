@@ -123,4 +123,25 @@ final class AuthoringPolicyCollaboratorsUnitTest extends TestCase
             $gate->crossing($context, $operation, [], static fn (): string => 'crossed', static fn (string $v): string => $v),
         );
     }
+
+    public function testInstantiatingWriteSetPolicyDoesNotEagerlyAutoloadOptionalPathProviders(): void
+    {
+        $autoload = \dirname(__DIR__, 2) . '/vendor/autoload.php';
+        $script = <<<'PHP'
+require $argv[1];
+new \Milpa\AppRuntime\Agent\AuthoringWriteSetPolicy('/tmp');
+$classes = [
+    \Milpa\AppRuntime\Web\ScreenStore::class,
+    \Milpa\AppRuntime\Web\ComponentWords::class,
+    \Milpa\AppRuntime\Web\ComponentWordOperations::class,
+    \Milpa\AppRuntime\Web\ThemeStore::class,
+    \Milpa\AppRuntime\Web\ThemeOperations::class,
+    \Milpa\AppRuntime\Operations\HttpExposureOperations::class,
+];
+echo json_encode(array_values(array_filter($classes, static fn (string $class): bool => class_exists($class, false))));
+PHP;
+        $command = \sprintf('%s -r %s %s', escapeshellarg(\PHP_BINARY), escapeshellarg($script), escapeshellarg($autoload));
+        $output = shell_exec($command);
+        self::assertSame('[]', $output);
+    }
 }
