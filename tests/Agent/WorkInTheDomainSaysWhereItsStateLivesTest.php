@@ -762,6 +762,74 @@ PHP);
         ], $plan->directories);
     }
 
+    public function testPhpAttributesAndInterpolatedBracesPreserveArrayDriverScopeAndNamedArguments(): void
+    {
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', <<<'PHP'
+<?php
+declare(strict_types=1);
+namespace App\Plugins\Prestamos;
+final class Prestamos
+{
+    public function boot(): void
+    {
+        $root = '/house';
+        // Nested file outer + sqlite inner with attribute before path (driver before path).
+        $nestedBefore = [
+            'driver' => 'file',
+            'backup' => [
+                'driver' => 'sqlite',
+                'map' => static fn (#[\SensitiveParameter] string $v): string => trim($v),
+                'path' => $root . '/var/attr_main/main.sqlite',
+            ],
+        ];
+        // Nested file outer + sqlite inner with interpolated path before attribute and driver after path.
+        $nestedAfter = [
+            'driver' => 'file',
+            'backup' => [
+                'path' => "{$root}/var/attr_interp/main.sqlite",
+                'map' => static fn (#[\SensitiveParameter] #[\CustomAttr([1, 2], label: "{$root}")] string $v): string => trim($v),
+                'driver' => 'sqlite',
+            ],
+        ];
+        // Flat driver => file arrays containing attributes must keep file scope (no bare-var asks, no var/files mount).
+        $flatFileBare = [
+            'driver' => 'file',
+            'map' => static fn (#[\SensitiveParameter] string $v): string => trim($v),
+            'path' => $root . '/var/app.sqlite',
+        ];
+        $flatFileDirAfter = [
+            'path' => $root . '/var/files/notes.db',
+            'map' => static fn (#[\SensitiveParameter] string $v): string => trim($v),
+            'driver' => 'file',
+        ];
+        // Named SqliteRepository argument following a closure parameter carrying an attribute.
+        $repoWithAttr = new \Milpa\Data\SqliteRepository(
+            entityClass: static fn (#[\SensitiveParameter] string $v): string => $v,
+            dbPath: $root . '/var/attr_repo/app.sqlite',
+        );
+    }
+}
+PHP);
+
+        $plan = $this->work()->planFor(self::operation('herramientas.agregar'));
+
+        self::assertNotNull($plan);
+        self::assertNull($plan->refused);
+        self::assertNull($plan->asks, 'attributes inside file-driver array must not drop driver scope and trigger bare-var asks');
+        self::assertTrue($plan->confined);
+        self::assertSame([
+            'var/attr_interp',
+            'var/attr_main',
+            'var/attr_repo',
+            'var/herramientas.json',
+        ], $plan->state);
+        self::assertSame([
+            'var/attr_interp',
+            'var/attr_main',
+            'var/attr_repo',
+        ], $plan->directories);
+    }
+
     /** The house's work layer over a fixture plugin that provides the two domain operations. */
     private function work(?object $plugin = null, mixed $storage = null, ?TrialRunner $runner = null): HouseWork
     {

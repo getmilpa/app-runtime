@@ -473,7 +473,7 @@ final class PluginStoreExpression
     private static function depthDelta(array|string $tok): int
     {
         if (\is_array($tok)) {
-            return $tok[0] === \T_CURLY_OPEN || $tok[0] === \T_DOLLAR_OPEN_CURLY_BRACES ? 1 : 0;
+            return \in_array($tok[0], [\T_ATTRIBUTE, \T_CURLY_OPEN, \T_DOLLAR_OPEN_CURLY_BRACES], true) ? 1 : 0;
         }
 
         return match ($tok) {
