@@ -342,19 +342,17 @@ final class TrialRouter
         if (!$this->isComposable($operation)) {
             return null;
         }
-        if (!array_key_exists('workspace', $arguments)) {
-            if ($operation->name === 'make' && $targetPlugin !== null) {
-                $openRefusal = OpenPluginTrials::refusalForOmittedWorkspace($this->root, $targetPlugin, $sessions, $sessionId);
-                if ($openRefusal !== null) {
-                    return $openRefusal;
-                }
-            }
-            if (!self::composes($operation, $arguments)) {
-                return null;
+        $hasKey = array_key_exists('workspace', $arguments);
+        if (!$hasKey) {
+            $openRefusal = $operation->name === 'make' && $targetPlugin !== null
+                ? OpenPluginTrials::refusalForOmittedWorkspace($this->root, $targetPlugin, $sessions, $sessionId)
+                : null;
+            if ($openRefusal !== null || !self::composes($operation, $arguments)) {
+                return $openRefusal;
             }
         }
 
-        $raw = array_key_exists('workspace', $arguments) ? $arguments['workspace'] : 'new';
+        $raw = $hasKey ? $arguments['workspace'] : 'new';
 
         return match (true) {
             !\is_string($raw) || trim($raw) === '' => 'Invalid workspace: pass "new" to open a composable trial or an open workspace id (w...). Nothing ran.',
@@ -391,21 +389,15 @@ final class TrialRouter
      */
     public function planFor(Operation $operation, array $arguments): ?TrialPlan
     {
-        if (!$this->routesToTrial($operation)) {
+        if (!$this->routesToTrial($operation) || $this->workspaceError($operation, $arguments, self::targetPlugin($operation, $arguments)) !== null) {
             return null;
         }
 
-        if ($this->workspaceError($operation, $arguments, self::targetPlugin($operation, $arguments)) !== null) {
-            return null;
-        }
+        $requested = self::composes($operation, $arguments) ? ($arguments['workspace'] ?? 'new') : null;
+        if (\is_string($requested) && $requested !== 'new') {
+            $workspace = $this->workspace($requested);
 
-        if (self::composes($operation, $arguments)) {
-            $requested = $arguments['workspace'] ?? 'new';
-            if (\is_string($requested) && $requested !== 'new') {
-                $workspace = $this->workspace($requested);
-
-                return $workspace === null ? null : self::plan($operation, $workspace, self::digest($arguments), true);
-            }
+            return $workspace === null ? null : self::plan($operation, $workspace, self::digest($arguments), true);
         }
 
         return $this->freshPlan($operation, self::digest($arguments));

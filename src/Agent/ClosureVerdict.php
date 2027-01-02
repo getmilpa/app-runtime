@@ -143,22 +143,14 @@ final class ClosureVerdict
         $house = $ask !== null
             ? HouseObservedClosure::of($stream, $facts, static fn (string $subject): bool => $ask->namesSubject($subject), $lasting, $ask->explicitRoutes())
             : null;
-        // A PAGE THE HOUSE SAW AND THAT DOES NOT LIST IS SAID IN EVERY FORM (greenhouse decisions/0576 §2). Measured
-        // (evidence/1110): a session with todos whose house observation does not derive is judged by its record alone
-        // (§3 of 0509, below), so closing the todos made the house's finding vanish and an empty page closed verified.
-        $notListing = $house['unlisted'] ?? [];
-        // AND SO IS WHAT THE HOUSE LAST SAW THROW AND HAS NOT LOOKED AT AGAIN (decided by Rod, 2026-10-09). A landing
-        // takes back the receipt that said a capability threw; when the house's observation then does not stand, the
-        // record below judged alone — and closed over it. It is the house's own debt, and it holds every form.
-        $owed = $house['owed'] ?? [];
         $observation = self::resolveHouseObservation($house, $ask, $verified, $planned, $hasTodos, $reasons);
-
         $promoted = PromotedVerifications::of($stream);
         $artifacts = $promoted->beside(array_values(array_filter($facts->workState()['artifacts'] ?? [], 'is_array')));
-        array_push($reasons, ...self::artifactObligationReasons($artifacts, $promoted, $house, $observation, $summary, $hasEvidence, $ask, $verified !== [], $stream));
-        // What the HOUSE saw, apart from what the session's own record lacks: it is said first (below).
-        $seen = self::houseSeenReasons($session, $house, $observation, $ask, $hasTodos, $open, $plannedIds, $notListing, $stream);
-        array_push($reasons, ...$seen);
+        array_push(
+            $reasons,
+            ...self::artifactObligationReasons($artifacts, $promoted, $house, $observation, $summary, $hasEvidence, $ask, $verified !== [], $stream),
+            ...($seen = self::houseSeenReasons($session, $house, $observation, $ask, $hasTodos, $open, $plannedIds, $house['unlisted'] ?? [], $stream)),
+        );
         // THE WORK THE HOUSE EXECUTED (greenhouse decisions/0599): its own receipts are evidence, and what they leave
         // halfway is said.
         $worked = $stream !== null && $admitted !== null ? HouseExecutedWork::of($stream, $admitted) : null;
@@ -169,24 +161,13 @@ final class ClosureVerdict
         if (!$hasEvidence && $observation === null && !$workedCurrent) {
             $reasons[] = 'no positive verification evidence recorded';
         }
-
-        // THE HOUSE DOES NOT CLOSE ON WHAT IT LAST SAW THROW. Whether anything ELSE holds the closure is said beside it:
-        // only then is there nothing for the house to run — it looks again when its look is all that is missing.
+        // THE HOUSE DOES NOT CLOSE ON WHAT IT LAST SAW THROW; what it saw is said first (decisions/0605).
+        $owed = $house['owed'] ?? [];
         [$owes, $houseOwes] = self::houseOwesPayload($owed, $reasons === []);
-
-        // WHAT THE HOUSE SAW IS THE FIRST THING SAID (greenhouse decisions/0605). A session that does not close is told
-        // of every class it wrote that no call verified, and the house's own finding came after those lines. Measured
-        // on houses a build run left (evidence/1171): of ten reasons, the one that names the operations that threw
-        // was the ninth; and since the verdict says sixteen facts and counts the rest, with enough classes it was
-        // counted and not said. What a session can act on comes before what no call of its can satisfy.
         $reasons = [...$owes, ...array_intersect($reasons, $seen), ...array_diff($reasons, $seen)];
         $objectives = $reasons === [] || !$summarized ? []
             : ['objectives' => $summary->objectives($session, $artifacts, $stream, $lasting, $worked['verbs'] ?? [], $owed, $reasons)];
 
-        // WHAT WAS REHEARSED AND NOT APPLIED IS SAID BESIDE THE VERDICT (greenhouse decisions/0605, R2 — decided by Rod
-        // on 2026-10-09). A refusal the house answered in a rehearsal no longer holds the closure, so a builder that
-        // tried its own verbs closes as one that tried nothing does — and whoever reads «verified» is told the
-        // difference: so many calls were answered in a copy, and nothing of them is in the house.
         return ['verified' => $reasons === [], 'reasons' => $summary->bounded($reasons)]
             + self::verdictForm($session, $house, $observation, $workedCurrent ? $worked : null)
             + $houseOwes
@@ -433,40 +414,42 @@ final class ClosureVerdict
         ?array $stream,
     ): array {
         $failedMake = FailedMakeZeroEffect::fromStream($stream);
-        $reasons = [];
-        foreach (array_filter($artifacts, static fn (array $entry): bool => ($entry['promoted']['state'] ?? null) !== 'current') as $key => $entry) {
-            if ($promoted->discardedOnly($entry)) {
-                continue;
-            }
-            $verification = $entry['verification'] ?? null;
-            $artifact = \is_array($entry['artifact'] ?? null) && \is_string($entry['artifact']['value'] ?? null)
-                ? $entry['artifact']['value']
-                : '?';
-            $current = ($entry['state'] ?? null) === 'verified';
-            $verifiedSeq = \is_array($verification) && \is_int($verification['seq'] ?? null) ? $verification['seq'] : null;
-            $hasEvidence = $hasEvidence
-                || ($current && ($ask === null || ($verifiedSeq !== null && $ask->accepts($verifiedSeq, $hasVerifiedTodos))));
-            if (\is_array($verification) && ($verification['verified'] ?? null) === false) {
-                $judge = \is_string($verification['operation'] ?? null) ? $verification['operation'] : '?';
-                $reasons[] = $summary->lacks('artifact', $key, "judge {$judge} recorded red for {$artifact}");
-                continue;
-            }
-            $attempts = $entry['attempts'] ?? [];
-            // WHAT NEVER LANDED DOES NOT BIND THE HOUSE (greenhouse decisions/0494 §5). When the house derived its
-            // closure, an artifact every mutating attempt of which was a rehearsal or a call that failed is a fact
-            // about a copy: the house changed only through what landed, and it observed that served after. Measured
-            // (evidence/1024): a blog written in trials and promoted kept five such obligations no call could meet.
-            if ($house !== null && $observation !== null && $verification === null
-                && array_intersect(array_column($attempts, 'seq'), $house['landed']) === []) {
-                continue;
-            }
-            $touched = array_filter($attempts, static fn (mixed $attempt): bool => self::isUnprovenMutation($attempt, $failedMake));
-            if (!$current && ($touched !== [] || $verification !== null)) {
-                $reasons[] = $summary->unverified($key, $artifact);
-            }
+        $landed = $house !== null && $observation !== null ? $house['landed'] : null;
+        $pending = array_filter($artifacts, static fn (array $entry): bool => ($entry['promoted']['state'] ?? null) !== 'current' && !$promoted->discardedOnly($entry));
+
+        return array_values(array_filter(array_map(
+            static function (array $entry, int $key) use ($landed, $failedMake, $summary, &$hasEvidence, $ask, $hasVerifiedTodos): ?string {
+                return self::artifactEntryReason($key, $entry, $landed, $failedMake, $summary, $hasEvidence, $ask, $hasVerifiedTodos);
+            },
+            $pending,
+            array_keys($pending),
+        ), 'is_string'));
+    }
+
+    /**
+     * Evaluates one artifact's verification obligation, updating `$hasEvidence` when verified under the current ask.
+     *
+     * @param array<string, mixed> $entry
+     * @param list<int>|null       $landed
+     */
+    private static function artifactEntryReason(int $key, array $entry, ?array $landed, FailedMakeZeroEffect $failedMake, ClosureSummary $summary, bool &$hasEvidence, ?StandingAsk $ask, bool $hasVerifiedTodos): ?string
+    {
+        $verification = \is_array($entry['verification'] ?? null) ? $entry['verification'] : null;
+        $artifact = \is_array($entry['artifact'] ?? null) && \is_string($entry['artifact']['value'] ?? null) ? $entry['artifact']['value'] : '?';
+        $current = ($entry['state'] ?? null) === 'verified';
+        $verifiedSeq = \is_int($verification['seq'] ?? null) ? $verification['seq'] : null;
+        $hasEvidence = $hasEvidence || ($current && ($ask === null || ($verifiedSeq !== null && $ask->accepts($verifiedSeq, $hasVerifiedTodos))));
+        if ($verification !== null && ($verification['verified'] ?? null) === false) {
+            return $summary->lacks('artifact', $key, 'judge ' . (\is_string($verification['operation'] ?? null) ? $verification['operation'] : '?') . " recorded red for {$artifact}");
+        }
+        $attempts = $entry['attempts'] ?? [];
+        if ($landed !== null && $verification === null && array_intersect(array_column($attempts, 'seq'), $landed) === []) {
+            return null;
         }
 
-        return $reasons;
+        return !$current && ($verification !== null || array_filter($attempts, static fn (mixed $a): bool => self::isUnprovenMutation($a, $failedMake)) !== [])
+            ? $summary->unverified($key, $artifact)
+            : null;
     }
 
     private static function isUnprovenMutation(mixed $attempt, FailedMakeZeroEffect $failedMake): bool
@@ -499,18 +482,17 @@ final class ClosureVerdict
      */
     private static function houseOwesPayload(array $owed, bool $holdsAlone): array
     {
-        $owes = array_column($owed, 'why');
-        $capabilities = array_map(static function (array $one): array {
-            unset($one['why']);
+        return [
+            array_column($owed, 'why'),
+            $owed === [] ? [] : ['houseOwes' => [
+                'capabilities' => array_map(static function (array $one): array {
+                    unset($one['why']);
 
-            return $one;
-        }, $owed);
-        $houseOwes = $owed === [] ? [] : ['houseOwes' => [
-            'capabilities' => $capabilities,
-            'holdsAlone' => $holdsAlone,
-        ]];
-
-        return [$owes, $houseOwes];
+                    return $one;
+                }, $owed),
+                'holdsAlone' => $holdsAlone,
+            ]],
+        ];
     }
 
     /**
