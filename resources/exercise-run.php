@@ -56,7 +56,9 @@ try {
     $hint = isset($argv[2]) && \is_string($argv[2]) ? json_decode($argv[2], true) : null;
     $observedId = \is_array($hint) && (\is_int($hint['observed_id'] ?? null) || (\is_string($hint['observed_id'] ?? null) && $hint['observed_id'] !== ''))
         ? $hint['observed_id'] : null;
-    $answer = (new Milpa\Console\OperationRunner($kernel->container()))->run($operation, Milpa\AppRuntime\Agent\CapabilityExercise::inputFor($operation, $observedId), 'trial');
+    $observedValues = \is_array($hint) && \is_string($hint['observed_slug'] ?? null) && trim($hint['observed_slug']) !== ''
+        ? ['slug' => $hint['observed_slug']] : [];
+    $answer = (new Milpa\Console\OperationRunner($kernel->container()))->run($operation, Milpa\AppRuntime\Agent\CapabilityExercise::inputFor($operation, $observedId, $observedValues), 'trial');
 } catch (Throwable $e) {
     $say(['ok' => false, 'error' => \get_class($e) . ': ' . $e->getMessage(), 'thrown' => ['class' => \get_class($e), 'engine' => $e instanceof Error]], 1);
 }

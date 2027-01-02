@@ -189,6 +189,43 @@ final class SessionClosureTest extends TestCase
         self::assertContains('the work of this session changed nothing the house keeps: 3 acts, all refused by the domain', $standing['reasons']);
     }
 
+    public function testSiblingMutatingGathersOtherBuiltAndStreamPromotedCapabilitiesExcludingTarget(): void
+    {
+        $root = $this->root();
+        $bootedSibling = $this->capability($root, 'Academias', [
+            new \Milpa\Command\Operation(name: 'academias:create', description: 'Create', handler: static fn (): array => ['ok' => true], mutating: true),
+            new \Milpa\Command\Operation(name: 'academias:list', description: 'List', handler: static fn (): array => ['ok' => true], mutating: false),
+        ]);
+        $target = $this->capability($root, 'Atletas', [
+            new \Milpa\Command\Operation(name: 'atletas:create', description: 'Create', handler: static fn (): array => ['ok' => true], mutating: true),
+        ]);
+        $house = $this->house(kernel: false);
+        $kernel = $this->kernel($root, [$bootedSibling, $target], container: $house->container);
+        $house->container->registerService(Kernel::class, $kernel);
+        $house->sessions->start('s', 'Build multi-plugin academy', AutonomyMode::Auto);
+
+        $promotePayload = json_encode([
+            'ok' => true,
+            'workspace' => 'w1111111111111111',
+            'promoted' => ['src/Plugins/Sedes/Sedes.php'],
+            'capabilities' => [[
+                'predicate' => 'declared',
+                'subject' => 'Sedes',
+                'environment' => ['kind' => 'house'],
+                'operations' => [
+                    ['name' => 'sedes:create', 'mutating' => true],
+                    ['name' => 'sedes:list', 'mutating' => false],
+                ],
+            ]],
+        ], \JSON_THROW_ON_ERROR);
+        $house->sessions->recordToolCall('s', 'sandbox_promote', [], $promotePayload, true, true, \strlen($promotePayload), false);
+
+        $gather = new \ReflectionMethod(SessionClosure::class, 'siblingMutating');
+        $siblings = $gather->invoke(null, $kernel, $house->sessions->stream('s'), 'Atletas', ['atletas:create', 'atletas:update']);
+
+        self::assertSame(['academias:create', 'sedes:create'], $siblings);
+    }
+
     /**
      * @param array<string, \Closure> $seams
      *

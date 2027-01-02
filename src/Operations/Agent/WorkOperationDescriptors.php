@@ -128,7 +128,6 @@ final readonly class WorkOperationDescriptors
                         'ok' => ['type' => 'boolean'],
                         'session' => ['type' => 'string'],
                         'objective' => ['type' => 'string', 'description' => 'The plan of record — the criterion the rest is judged by'],
-                        'closure' => ['type' => 'object', 'description' => 'The verdict the house would record if the leg ended now: verified, reasons, scope and — while it does not close — objectives, one row per todo, verb or artifact with its last change, where that change is (admission), its current verification and what it is missing'],
                         'open_trials' => [
                             'type' => 'array',
                             'description' => 'Live trial workspaces touched by this session that still have unpromoted file diffs on disk (omitted when none exist)',
@@ -147,6 +146,7 @@ final readonly class WorkOperationDescriptors
                         'unclosable' => ['type' => 'array', 'items' => ['type' => 'object'], 'description' => 'Todos whose weakest named artifact is not verified — the completion gate would reject the claim'],
                         'nextExecutableActions' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'What recovery may act on: artifacts still needing work and open todos'],
                         'houseDebt' => ['type' => 'array', 'items' => ['type' => 'object'], 'description' => 'Framework gaps the house itself signalled this session'],
+                        'closure' => ['type' => 'object', 'description' => 'The verdict the house would record if the leg ended now: verified, reasons, scope and — while it does not close — objectives, one row per todo, verb or artifact with its last change, where that change is (admission), its current verification and what it is missing'],
                         'error' => ['type' => 'string'],
                     ],
                     'required' => ['ok'],

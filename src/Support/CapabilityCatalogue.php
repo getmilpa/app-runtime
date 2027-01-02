@@ -39,18 +39,23 @@ final class CapabilityCatalogue
         $facts = self::origin($index);
         $date = $facts['derived_at'] ?? null;
 
+        $installedRows = array_map(
+            static fn (string $package, array $cap): array => self::installed($root, $package, $cap) + self::published($indexed[$package] ?? null),
+            array_keys($installed),
+            array_values($installed),
+        );
+        $unwired = array_values(array_filter($installedRows, static fn (array $row): bool => ($row['wired'] ?? false) === false));
+        $wired = array_values(array_filter($installedRows, static fn (array $row): bool => ($row['wired'] ?? false) !== false));
+
         return [
-            'installed' => array_map(
-                static fn (string $package, array $cap): array => self::installed($root, $package, $cap) + self::published($indexed[$package] ?? null),
-                array_keys($installed),
-                array_values($installed),
-            ),
             'available' => self::offers(array_diff_key($indexed, $installed), array_diff_key(Capabilities::knownOptIns(), $installed)),
             'ports' => Capabilities::ports($vendor),
             'source' => self::source($facts),
             'complete' => $date !== null,
             ...($date === null ? ['grow' => Capabilities::cli() . 'capabilities:refresh --sign'] : []),
-        ] + $facts;
+        ] + $facts + [
+            'installed' => [...$unwired, ...$wired],
+        ];
     }
 
     /**
@@ -203,7 +208,7 @@ final class CapabilityCatalogue
         $state = self::state($vendor, CapabilityIndex::read($vendor === null ? null : \dirname($vendor)));
         $hint = Capabilities::hintFor($state['available'], $state['installed']);
 
-        return ['ok' => true, ...$state] + ($hint === null ? [] : ['hint' => $hint]);
+        return ['ok' => true] + ($hint === null ? [] : ['hint' => $hint]) + $state;
     }
 
     /**

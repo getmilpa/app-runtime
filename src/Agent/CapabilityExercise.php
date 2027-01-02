@@ -62,7 +62,7 @@ use Milpa\EventStore\EventStoreInterface;
  *
  * @phpstan-type ThrownEntry array{operation: string, class: string, kind: 'engine'|'app'|'fatal'|'timeout', line: string, pass: int}
  * @phpstan-type RefusalEntry array{operation: string, line: string}
- * @phpstan-type ExerciseState array{answers: array<string, list<string>>, thrown: array<string, ThrownEntry>, refusals: array<string, RefusalEntry>, stopped: array<string, true|null>, missing: ?string, calls: int, observedId: int|string|null}
+ * @phpstan-type ExerciseState array{answers: array<string, list<string>>, thrown: array<string, ThrownEntry>, refusals: array<string, RefusalEntry>, stopped: array<string, true|null>, missing: ?string, calls: int, observedId: int|string|null, observedSlug: ?string}
  */
 final class CapabilityExercise
 {
@@ -75,6 +75,9 @@ final class CapabilityExercise
     /** The seconds one call may take before the house stops it. */
     public const CEILING = 10;
 
+    /** Maximum number of sibling mutating primers run when a multi-verb capability refuses every call on an empty store. */
+    public const int MAX_SIBLING_PRIMERS = 8;
+
     /** Past this many characters the first line of what was thrown is cut. */
     private const LINE = 200;
 
@@ -84,15 +87,18 @@ final class CapabilityExercise
     /**
      * Run a capability once, in a trial that is discarded.
      *
-     * @param list<string> $operations the operations it declares, by the name each one declares
-     * @param string       $runnerPath the script a call runs with, from the copy it is placed in (`exercise-run.php`)
-     * @param list<string> $mutating   optional subset of `$operations` that mutate state: when a multi-verb mutating
-     *                                 capability (`count >= 2`) has 100 % of its mutating operations refuse on both
-     *                                 passes on a clean store, it reports `exercised: 'refused_all'` (greenhouse evidence/1287)
+     * @param list<string> $operations      the operations it declares, by the name each one declares
+     * @param string       $runnerPath      the script a call runs with, from the copy it is placed in (`exercise-run.php`)
+     * @param list<string> $mutating        optional subset of `$operations` that mutate state: when a multi-verb mutating
+     *                                      capability (`count >= 2`) has 100 % of its mutating operations refuse on both
+     *                                      passes on a clean store, it reports `exercised: 'refused_all'` (greenhouse evidence/1287)
+     * @param list<string> $siblingMutating optional mutating operations from OTHER promoted capabilities in the house:
+     *                                      used only as best-effort prerequisite primers inside the same disposable copy
+     *                                      when `$mutating` refuses 100 % on an empty store
      *
-     * @return array{exercised: 'ran'|'threw'|'unjudged'|'refused_all', why?: string, operations: int, calls: int, answered?: int, refused?: int, threw?: int, answers?: array<string, list<string>>, thrown?: list<array{operation: string, class: string, kind: 'engine'|'app'|'fatal'|'timeout', line: string, pass: int}>, refusals?: list<array{operation: string, line: string}>, seconds?: float, bounds?: array<string, string>}
+     * @return array{exercised: 'ran'|'threw'|'unjudged'|'refused_all', why?: string, operations: int, calls: int, answered?: int, refused?: int, threw?: int, answers?: array<string, list<string>>, thrown?: list<ThrownEntry>, refusals?: list<RefusalEntry>, seconds?: float, bounds?: array<string, string>}
      */
-    public static function of(string $root, string $capability, array $operations, TrialRunner $runner, string $runnerPath, int $ceiling = self::CEILING, array $mutating = []): array
+    public static function of(string $root, string $capability, array $operations, TrialRunner $runner, string $runnerPath, int $ceiling = self::CEILING, array $mutating = [], array $siblingMutating = []): array
     {
         $operations = array_values(array_unique($operations));
         sort($operations);
@@ -111,10 +117,24 @@ final class CapabilityExercise
             return $unjudged('the house could not make the copy to run it in: ' . self::kept($e->getMessage(), $root));
         }
         $runner = $runner->within($ceiling);
-        $state = ['answers' => [], 'thrown' => [], 'refusals' => [], 'stopped' => [], 'missing' => null, 'calls' => 0, 'observedId' => null];
+        $state = ['answers' => [], 'thrown' => [], 'refusals' => [], 'stopped' => [], 'missing' => null, 'calls' => 0, 'observedId' => null, 'observedSlug' => null];
+        $mutatingInSet = array_values(array_intersect($operations, $mutating));
         try {
             for ($pass = 1; $pass <= self::PASSES; ++$pass) {
                 self::runPass($copy, $root, $operations, $runner, $ceiling, $pass, $state);
+            }
+            if ($state['thrown'] === [] && $state['missing'] === null && $siblingMutating !== [] && self::allMutatingRefused($mutatingInSet, $state['answers'])) {
+                [$state['observedId'], $state['observedSlug']] = SiblingPriming::run(
+                    $copy,
+                    $operations,
+                    $siblingMutating,
+                    $runner,
+                    $ceiling,
+                    $state['observedId'],
+                    $state['observedSlug'],
+                    self::read(...),
+                );
+                self::runPass($copy, $root, $mutatingInSet, $runner, $ceiling, self::PASSES + 1, $state);
             }
         } catch (\Throwable $e) {
             return $unjudged('the house could not run it: ' . self::kept($e->getMessage(), $root, $copy->copy), $state['calls']);
@@ -140,11 +160,12 @@ final class CapabilityExercise
                 continue;
             }
             ++$state['calls'];
-            $hint = $pass > 1 && $state['observedId'] !== null ? ['observed_id' => $state['observedId']] : [];
+            $hint = $pass > 1 ? SiblingPriming::hint($state['observedId'], $state['observedSlug']) : [];
             $run = $runner->run($copy, $name, $hint);
             [$answer, $what] = self::read($run, $ceiling);
-            if ($answer === 'answered' && $state['observedId'] === null) {
-                $state['observedId'] = ExerciseInput::extractId($run->output);
+            if ($answer === 'answered') {
+                $state['observedId'] ??= ExerciseInput::extractId($run->output);
+                $state['observedSlug'] ??= ExerciseInput::extractSlug($run->output);
             }
             if ($answer === 'refused' && ! isset($state['refusals'][$name])) {
                 $err = \is_array($run->output) && \is_string($run->output['error'] ?? null) ? $run->output['error'] : '';
@@ -269,17 +290,41 @@ final class CapabilityExercise
     }
 
     /**
-     * The input the house calls an operation with: one value of its declared type per REQUIRED input — the first of
-     * its `enum` when it has one — and nothing else. When pass 1 produced an entity identifier (`$observedId`), pass 2
-     * substitutes it into required identifier fields (`id`, `*_id`, `*Id`) matching the declared scalar type so mutating
-     * operations exercise a live stored row instead of stopping at "not found". Read where the call is made, from the
+     * Extract a non-empty string slug produced by an answering operation so sibling priming and pass 2 can forward
+     * real slugs (such as `org_slug`) alongside entity identifiers.
+     */
+    public static function extractSlug(mixed $output): ?string
+    {
+        return ExerciseInput::extractSlug($output);
+    }
+
+    /**
+     * The input the house calls an operation with: one value of its declared type per REQUIRED input — honoring
+     * `enum`, `format`, length and numeric bounds — and nothing else. When pass 1 or sibling priming produced an
+     * entity identifier (`$observedId`) or reference values (`$observedValues`, such as `['slug' => 'acme-1']`),
+     * subsequent passes substitute them into matching required fields. Read where the call is made, from the
      * declaration as it is there (`resources/exercise-run.php`): an object is the array a handler is handed for one.
+     *
+     * @param array<string, int|string> $observedValues
      *
      * @return array<string, mixed>
      */
-    public static function inputFor(Operation $operation, int|string|null $observedId = null): array
+    public static function inputFor(Operation $operation, int|string|null $observedId = null, array $observedValues = []): array
     {
-        return ExerciseInput::forOperation($operation, $observedId);
+        return ExerciseInput::forOperation($operation, $observedId, $observedValues);
+    }
+
+    /**
+     * Mutating operations declared by OTHER capabilities in prior promotion receipts of `$stream`,
+     * keeping the latest promotion per sibling capability.
+     *
+     * @param list<Event> $stream
+     *
+     * @return list<string>
+     */
+    public static function siblingMutatingIn(array $stream, string $capability): array
+    {
+        return SiblingPriming::mutatingInStream($stream, $capability);
     }
 
     /**

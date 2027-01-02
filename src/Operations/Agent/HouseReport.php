@@ -308,7 +308,6 @@ final readonly class HouseReport
             'routes' => Routes::summary(Routes::registered($kernel->router())),
             'surfaces' => Surfaces::declared(ScreenStore::fromConfig(\is_array($live) ? $live : [], $root)),
             'events' => Events::summary($this->house->container),
-            'capabilities' => Capabilities::answer(),
             'operations' => ['count' => \count($names), 'names' => $names],
             'sessionTools' => $sessionTools(),
             'skills' => ['count' => \count($skills), 'names' => $skills],
@@ -326,6 +325,7 @@ final readonly class HouseReport
                 'controllers' => 'src/Plugins/<Name>/Controllers',
                 'config' => 'config/',
             ],
+            'capabilities' => Capabilities::answer(),
         ];
     }
 
@@ -346,15 +346,31 @@ final readonly class HouseReport
         return $readings instanceof HouseReadings ? array_map(static fn (array $r): string => $r['name'], $readings->catalogue()) : [];
     }
 
-    /** @return array{configPresent: bool, middlewareCount: int} */
+    /** @return array{configPresent: bool, middlewareCount: int, exposedCount: int, openapi: bool} */
     private static function http(string $root): array
     {
         $path = $root . '/config/http.php';
-        $config = is_file($path) ? @include $path : null;
+        $present = is_file($path);
+        try {
+            $config = $present ? @include $path : null;
+        } catch (\Throwable) {
+            $config = null;
+        }
+        if (!\is_array($config)) {
+            return [
+                'configPresent' => $present,
+                'middlewareCount' => 0,
+                'exposedCount' => 0,
+                'openapi' => false,
+            ];
+        }
+        $openapi = $config['openapi'] ?? false;
 
         return [
-            'configPresent' => is_file($path),
-            'middlewareCount' => \is_array($config) && \is_array($config['middleware'] ?? null) ? \count($config['middleware']) : 0,
+            'configPresent' => true,
+            'middlewareCount' => \is_array($config['middleware'] ?? null) ? \count($config['middleware']) : 0,
+            'exposedCount' => \is_array($config['expose'] ?? null) ? \count($config['expose']) : 0,
+            'openapi' => $openapi === true || (\is_string($openapi) && str_starts_with(trim($openapi), '/') && trim($openapi) !== '/'),
         ];
     }
 }

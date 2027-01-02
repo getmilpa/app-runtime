@@ -64,7 +64,6 @@ final class HouseContextReadTest extends TestCase
         'routes',
         'surfaces',
         'events',
-        'capabilities',
         'operations',
         'sessionTools',
         'skills',
@@ -74,6 +73,7 @@ final class HouseContextReadTest extends TestCase
         'tooling',
         'proposals',
         'conventions',
+        'capabilities',
     ];
 
     private string $root;
@@ -190,6 +190,12 @@ final class HouseContextReadTest extends TestCase
         // sessionTools — the notebook's names: this fixture stores sessions, so the three exist.
         self::assertSame(['plan', 'todo', 'work:claim-verified', 'HouseDebt', 'HouseDebtRead'], $answer['sessionTools']);
 
+        // http — fails closed when config/http.php is absent.
+        self::assertSame(
+            ['configPresent' => false, 'middlewareCount' => 0, 'exposedCount' => 0, 'openapi' => false],
+            $answer['http'],
+        );
+
         // conventions — the layout the generators actually write to, verbatim.
         self::assertSame(
             [
@@ -200,6 +206,75 @@ final class HouseContextReadTest extends TestCase
             ],
             $answer['conventions'],
         );
+    }
+
+    public function testHttpSummaryReportsExposedCountAndOpenApiAndFailsClosedOnInvalidConfig(): void
+    {
+        $ops = $this->booted();
+
+        // Missing config/http.php -> 0 / false.
+        self::assertSame(
+            ['configPresent' => false, 'middlewareCount' => 0, 'exposedCount' => 0, 'openapi' => false],
+            $ops->houseContext()['http'],
+        );
+
+        // Non-array config/http.php -> fails closed to 0 / false while still reporting configPresent: true.
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn 'not-an-array';\n");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'openapi' => false],
+            $ops->houseContext()['http'],
+        );
+
+        // Explicit arrays with openapi disabled.
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['middleware' => ['A', 'B'], 'expose' => ['demo:list', 'demo:create', 'demo:show'], 'openapi' => false];\n");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 2, 'exposedCount' => 3, 'openapi' => false],
+            $ops->houseContext()['http'],
+        );
+
+        // Boolean openapi => true.
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => ['demo:list'], 'openapi' => true];\n");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 1, 'openapi' => true],
+            $ops->houseContext()['http'],
+        );
+
+        // Path-mounted openapi => '/openapi.json' (as written by http:openapi).
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['expose' => ['demo:list'], 'openapi' => '/openapi.json'];\n");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 1, 'openapi' => true],
+            $ops->houseContext()['http'],
+        );
+
+        // Malformed expose/middleware/openapi values fail closed to 0 / false.
+        file_put_contents($this->root . '/config/http.php', "<?php\nreturn ['middleware' => 'bad', 'expose' => 'bad', 'openapi' => '/'];\n");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'openapi' => false],
+            $ops->houseContext()['http'],
+        );
+
+        // Broken config/http.php that throws fails closed without crashing house:context.
+        file_put_contents($this->root . '/config/http.php', "<?php\nthrow new \\RuntimeException('broken');\n");
+        self::assertSame(
+            ['configPresent' => true, 'middlewareCount' => 0, 'exposedCount' => 0, 'openapi' => false],
+            $ops->houseContext()['http'],
+        );
+    }
+
+    public function testBoundedWindowPlacesCompactSectionsAheadOfCapabilitiesInsideFirst8000Bytes(): void
+    {
+        $answer = $this->booted()->houseContext();
+        $json = json_encode($answer, \JSON_THROW_ON_ERROR);
+
+        $capPos = strpos($json, '"capabilities":');
+        self::assertIsInt($capPos);
+        foreach (['"surfaces":', '"skills":', '"components":', '"http":', '"conventions":'] as $section) {
+            $pos = strpos($json, $section);
+            self::assertIsInt($pos, "Missing {$section}");
+            self::assertLessThan($capPos, $pos, "{$section} must appear ahead of capabilities");
+            self::assertLessThan(8000, $pos, "{$section} must fit inside the first 8,000 bytes");
+        }
+        self::assertLessThan(8000, $capPos, 'capabilities opening (hint + available) should begin within the first 8,000 bytes');
     }
 
     /** H-GATE-1: an app with no kernel says so instead of assembling a plausible house. */

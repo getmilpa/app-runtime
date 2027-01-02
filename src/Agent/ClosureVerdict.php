@@ -277,7 +277,8 @@ final class ClosureVerdict
 
     /**
      * Holds closure when a multi-objective ask has no todo plan (with a single house observation)
-     * or only 1 closed todo backed solely by one narrow plugin test or route/screen.
+     * or every closed todo covers only narrow plugin tests / routes totalling fewer distinct
+     * targets than the standing ask's objectives.
      *
      * @param array{subject: string, seq: int, ...}|null $observation
      * @param list<string>                               $plannedIds
@@ -302,12 +303,34 @@ final class ClosureVerdict
                     . (isset($observation['capability']) ? 'declared' : 'served') . " (seq {$observation['seq']}) "
                     . 'with no todos covering the remaining objectives — track open deliverables with todos or declare a delivery scope';
         }
-        $evidence = $open === 0 && \count($plannedIds) === 1 ? $ask->evidenceFor($session, $plannedIds[0]) : [];
-        $covered = $evidence === [] ? null : NarrowCoverage::of($evidence, $observation, $stream);
-
-        return $covered === null ? null
-            : "the standing ask lists {$objectives} objectives, and only 1 todo ({$plannedIds[0]}) covering {$covered[1]} "
+        if ($open !== 0 || $plannedIds === []) {
+            return null;
+        }
+        $coveredByKey = [];
+        foreach ($plannedIds as $todoId) {
+            $evidence = $ask->evidenceFor($session, $todoId);
+            $covered = $evidence === [] ? null : NarrowCoverage::of($evidence, $observation, $stream);
+            if ($covered === null) {
+                return null;
+            }
+            $coveredByKey[$covered[0]] ??= $covered[1];
+        }
+        if (\count($coveredByKey) >= $objectives) {
+            return null;
+        }
+        $labels = array_values($coveredByKey);
+        $count = \count($plannedIds);
+        if ($count === 1) {
+            return "the standing ask lists {$objectives} objectives, and only 1 todo ({$plannedIds[0]}) covering {$labels[0]} "
                 . 'was closed — track remaining deliverables with todos or declare a delivery scope';
+        }
+        $summary = implode(', ', $labels);
+
+        return $count < $objectives
+            ? "the standing ask lists {$objectives} objectives, and only {$count} todos (" . implode(', ', $plannedIds) . ") covering {$summary} "
+                . 'were closed — track remaining deliverables with todos or declare a delivery scope'
+            : "the standing ask lists {$objectives} objectives, and {$count} todos (" . implode(', ', $plannedIds) . ") covering only {$summary} "
+                . 'were closed — track remaining deliverables with todos or declare a delivery scope';
     }
 
     /**

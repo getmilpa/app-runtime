@@ -58,17 +58,14 @@ final readonly class SessionFacts
             return ['ok' => false, 'error' => 'the session «' . $session . '» does not exist here'];
         }
         $said = WorkSnapshot::fromEvents($session, $store->stream($session))->toArray();
-        $head = [];
-        if ($this->closure !== null) {
-            $head['closure'] = ($this->closure)()->standing($store, $loaded);
-        }
         $openTrials = OpenTrials::forSession($store, $session, $this->house->kernel()?->root() ?? $this->house->root());
-        if ($openTrials !== []) {
-            $head['open_trials'] = $openTrials;
+        // Ahead of the lists, with `closure` last so bulky `closure.objectives` never crowd out compact snapshot fields under bounded windows.
+        $out = $openTrials === [] ? $said : \array_slice($said, 0, 3) + ['open_trials' => $openTrials] + $said;
+        if ($this->closure !== null) {
+            $out['closure'] = ($this->closure)()->standing($store, $loaded);
         }
 
-        // Ahead of the lists: a reader with a small budget is cut at the end.
-        return $head === [] ? $said : \array_slice($said, 0, 3) + $head + $said;
+        return $out;
     }
 
     /**
