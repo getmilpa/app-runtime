@@ -375,8 +375,10 @@ final class CapabilityExercise
     }
 
     /**
-     * Completes a partial `(id, slug)` pair from the same pass: prefers a full `(id, slug)` pair
-     * matching the same row, then falls back to the first unpaired non-parent key.
+     * Completes a partial `(id, slug)` pair from the same pass:
+     * 1. First prefers a matching full `(id, slug)` pair distinct from the primer's `(parentId, parentSlug)`.
+     * 2. Otherwise falls back to the first observed non-parent complementary key (unpaired or pre-seeded row).
+     * 3. Only if no non-parent match exists, accepts a matching full parent pair.
      *
      * @param list<array{0: int|string|null, 1: ?string}> $pairs
      *
@@ -384,33 +386,44 @@ final class CapabilityExercise
      */
     private static function completeObservedPair(int|string|null $id, ?string $slug, array $pairs, int|string|null $parentId, ?string $parentSlug): array
     {
+        $isParentPair = static fn (int|string $pid, string $pslug): bool => $parentId !== null
+            && $parentSlug !== null
+            && (string) $pid === (string) $parentId
+            && $pslug === $parentSlug;
+
         if ($id !== null && $slug === null) {
+            $nonParentSlug = null;
+            $parentMatchSlug = null;
             foreach ($pairs as [$pid, $pslug]) {
                 if ($pid !== null && $pslug !== null && (string) $pid === (string) $id) {
-                    return [$id, $pslug];
+                    if (!$isParentPair($pid, $pslug)) {
+                        return [$id, $pslug];
+                    }
+                    $parentMatchSlug ??= $pslug;
                 }
-            }
-            foreach ($pairs as [$pid, $pslug]) {
-                if ($pid === null && $pslug !== null && $pslug !== $parentSlug) {
-                    return [$id, $pslug];
+                if ($pslug !== null && $pslug !== $parentSlug) {
+                    $nonParentSlug ??= $pslug;
                 }
             }
 
-            return [$id, null];
+            return [$id, $nonParentSlug ?? $parentMatchSlug];
         }
         if ($slug !== null && $id === null) {
+            $nonParentId = null;
+            $parentMatchId = null;
             foreach ($pairs as [$pid, $pslug]) {
                 if ($pid !== null && $pslug !== null && $pslug === $slug) {
-                    return [$pid, $slug];
+                    if (!$isParentPair($pid, $pslug)) {
+                        return [$pid, $slug];
+                    }
+                    $parentMatchId ??= $pid;
                 }
-            }
-            foreach ($pairs as [$pid, $pslug]) {
-                if ($pslug === null && $pid !== null && ($parentId === null || (string) $pid !== (string) $parentId)) {
-                    return [$pid, $slug];
+                if ($pid !== null && ($parentId === null || (string) $pid !== (string) $parentId)) {
+                    $nonParentId ??= $pid;
                 }
             }
 
-            return [null, $slug];
+            return [$nonParentId ?? $parentMatchId, $slug];
         }
 
         return [$id, $slug];
