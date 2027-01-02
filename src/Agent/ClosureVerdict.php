@@ -276,7 +276,8 @@ final class ClosureVerdict
     }
 
     /**
-     * Holds closure when a multi-objective ask has no todo plan or only 1 closed todo backed solely by the observed route/screen.
+     * Holds closure when a multi-objective ask has no todo plan (with a single house observation)
+     * or only 1 closed todo backed solely by one narrow plugin test or route/screen.
      *
      * @param array{subject: string, seq: int, ...}|null $observation
      * @param list<string>                               $plannedIds
@@ -289,28 +290,58 @@ final class ClosureVerdict
         int $open,
         array $plannedIds,
     ): ?string {
-        if ($observation === null || $ask === null || !$ask->hasMultipleObjectives()) {
+        if ($ask === null || !$ask->hasMultipleObjectives()) {
             return null;
         }
         $objectives = \count($ask->objectives());
         if (!$hasTodos) {
-            $verb = isset($observation['capability']) ? 'declared' : 'served';
+            return $observation === null ? null
+                : "the standing ask lists {$objectives} objectives, and the house observed only «{$observation['subject']}» "
+                    . (isset($observation['capability']) ? 'declared' : 'served') . " (seq {$observation['seq']}) "
+                    . 'with no todos covering the remaining objectives — track open deliverables with todos or declare a delivery scope';
+        }
+        $evidence = $open === 0 && \count($plannedIds) === 1 ? $ask->evidenceFor($session, $plannedIds[0]) : [];
+        $covered = $evidence === [] ? null : self::narrowCoverage($evidence, $observation);
 
-            return "the standing ask lists {$objectives} objectives, and the house observed only «{$observation['subject']}» {$verb} (seq {$observation['seq']}) "
-                . 'with no todos covering the remaining objectives — track open deliverables with todos or declare a delivery scope';
-        }
-        if ($open > 0 || \count($plannedIds) !== 1 || isset($observation['capability'])) {
-            return null;
-        }
-        $evidence = $ask->evidenceFor($session, $plannedIds[0]);
-        $subjectKey = strtolower(trim($observation['subject'], '/'));
-        if ($evidence === [] || array_filter($evidence, static fn ($e): bool => $e->kind !== EvidenceKind::ScreenServed || strtolower(trim($e->reference, '/')) !== $subjectKey) !== []) {
-            return null;
-        }
-        $kind = str_starts_with($observation['subject'], '/') ? 'route' : 'screen';
+        return $covered === null ? null
+            : "the standing ask lists {$objectives} objectives, and only 1 todo ({$plannedIds[0]}) covering {$covered} "
+                . 'was closed — track remaining deliverables with todos or declare a delivery scope';
+    }
 
-        return "the standing ask lists {$objectives} objectives, and only 1 todo ({$plannedIds[0]}) covering the observed {$kind} «{$observation['subject']}» (seq {$observation['seq']}) "
-            . 'was closed — track remaining deliverables with todos or declare a delivery scope';
+    /**
+     * Returns a label when every receipt on a lone todo covers only one observed route/screen
+     * or one narrow plugin test / route; otherwise null.
+     *
+     * @param non-empty-list<\Milpa\Agent\Evidence>      $evidence
+     * @param array{subject: string, seq: int, ...}|null $observation
+     */
+    private static function narrowCoverage(array $evidence, ?array $observation): ?string
+    {
+        if ($observation !== null && !isset($observation['capability'])) {
+            $subjectKey = strtolower(trim($observation['subject'], '/'));
+
+            return array_filter($evidence, static fn ($e): bool => $e->kind !== EvidenceKind::ScreenServed || strtolower(trim($e->reference, '/')) !== $subjectKey) !== []
+                ? null
+                : 'the observed ' . (str_starts_with($observation['subject'], '/') ? 'route' : 'screen') . " «{$observation['subject']}» (seq {$observation['seq']})";
+        }
+        $key = $label = null;
+        foreach ($evidence as $entry) {
+            $ref = trim($entry->reference);
+            $current = match ($entry->kind) {
+                EvidenceKind::ScreenServed => $ref === '' ? null
+                    : ['screen:' . strtolower(trim($ref, '/')), (str_starts_with($ref, '/') ? 'route' : 'screen') . " «{$ref}»"],
+                EvidenceKind::TestPassed => preg_match('~^(?:(?:vendor/bin/)?phpunit\s+)?\.?/?tests/Plugins/([A-Za-z_][A-Za-z0-9_]*)(?:/[^\s]*)?$~D', $ref, $match) === 1
+                    ? ['plugin:' . strtolower($match[1]), "plugin «{$match[1]}» ({$ref})"]
+                    : null,
+                default => null,
+            };
+            if ($current === null || ($key !== null && $key !== $current[0])) {
+                return null;
+            }
+            [$key, $label] = $current;
+        }
+
+        return $label;
     }
 
     /**

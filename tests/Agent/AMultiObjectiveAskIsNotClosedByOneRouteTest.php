@@ -374,6 +374,117 @@ final class AMultiObjectiveAskIsNotClosedByOneRouteTest extends ClosureHistoryTe
         self::assertArrayNotHasKey('epilogue', $this->step($probe, 0) ?? []);
     }
 
+    public function testSingleNarrowPluginTestTodoWithoutObservationHoldsMultiObjectiveClosureAndBlocksEpilogue(): void
+    {
+        $goal = "Build the academy platform:\n"
+            . "1. Academies CRUD plugin with entities and tests.\n"
+            . "2. Athletes CRUD plugin with entities and tests.\n"
+            . '3. Training sessions CRUD plugin plus live dashboard at /panel.';
+        $this->store->start('s', $goal, AutonomyMode::Auto);
+        $this->store->recordTurn('s', 'user', $goal);
+        $probe = new SessionProgressProbe($this->events, 's');
+
+        // Module 1 promoted with no house route observation ($observation === null) and 1 narrow plugin test todo.
+        $this->store->recordToolCall('s', 'sandbox_promote', ['workspace' => 'w1'], (string) json_encode([
+            'ok' => true,
+            'promoted' => ['src/Plugins/Academies/Academies.php', 'tests/Plugins/Academies/AcademiesTest.php'],
+            'evidence' => ['predicate' => 'promoted', 'subject' => 'w1', 'environment' => ['kind' => 'house'], 'from' => ['kind' => 'trial', 'workspace' => 'w1']],
+            'observed' => [],
+        ]), mutating: true);
+        $this->store->setTodo('s', new Todo('t1', 'Implement Academies module', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Academies/AcademiesTest.php'));
+
+        $verdict = $this->verdict();
+        self::assertFalse($verdict['verified']);
+        self::assertSame('recorded_work', $verdict['scope']);
+        self::assertStringContainsString('lists 3 objectives', $verdict['reasons'][0]);
+        self::assertStringContainsString('only 1 todo (t1) covering plugin «Academies» (tests/Plugins/Academies/AcademiesTest.php)', $verdict['reasons'][0]);
+
+        $between = $this->betweenSteps();
+        self::assertNotNull($between);
+        self::assertFalse($between['verified']);
+        self::assertArrayNotHasKey('epilogue', $this->step($probe, 0) ?? []);
+        self::assertSame([], $this->facts(SessionProgressProbe::EPILOGUE_OPENED));
+
+        // Second receipt for the SAME plugin still holds closure.
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e2', 'tests/Plugins/Academies/AcademyServiceTest.php'));
+        self::assertFalse($this->verdict()['verified']);
+        self::assertFalse($this->betweenSteps()['verified'] ?? true);
+
+        // Positive control 1: completing a second todo closes cleanly and opens the epilogue.
+        $this->store->setTodo('s', new Todo('t2', 'Implement Athletes and Training modules', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't2', Evidence::testPassed('e3', 'tests/Plugins/Athletes/AthletesTest.php'));
+        $closed = $this->verdict();
+        self::assertTrue($closed['verified'], implode('; ', $closed['reasons']));
+        self::assertTrue($this->betweenSteps()['verified'] ?? false);
+        self::assertSame(SessionProgressProbe::EPILOGUE_CALLS, $this->step($probe, 1)['epilogue'] ?? null);
+    }
+
+    public function testSingleNarrowTodoWithoutObservationPreservesBroaderSingleObjectiveAndDeliveryScopeControls(): void
+    {
+        $multiGoal = "Build:\n1. Academies module.\n2. Athletes module.\n3. Training module.";
+
+        // Control A: 1 todo backed by full-suite test evidence closes cleanly.
+        $this->store->start('s', $multiGoal, AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('t1', 'Verify full suite', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'vendor/bin/phpunit'));
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+        self::assertTrue($this->betweenSteps()['verified'] ?? false);
+
+        // Control B: 1 todo backed by tests across multiple plugins closes cleanly.
+        $this->setUp();
+        $this->store->start('s', $multiGoal, AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('t1', 'Verify all plugins', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Academies/AcademiesTest.php'));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e2', 'tests/Plugins/Athletes/AthletesTest.php'));
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+
+        // Control C: 1 todo backed by operation_ok closes cleanly.
+        $this->setUp();
+        $this->store->start('s', $multiGoal, AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('t1', 'Deliver modules', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::operationOk('e1', 'sandbox_promote'));
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+
+        // Control D: single-objective ask with 1 narrow plugin test todo closes cleanly.
+        $this->setUp();
+        $this->store->start('s', 'Build the Academies plugin with tests.', AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('t1', 'Implement Academies', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', Evidence::testPassed('e1', 'tests/Plugins/Academies/AcademiesTest.php'));
+        self::assertTrue($this->verdict()['verified'], implode('; ', $this->verdict()['reasons']));
+
+        // Control E: reopened todo after goal change ignores historical broad receipt and holds on narrow plugin test.
+        $this->setUp();
+        $this->store->start('s', 'Build initial plugin', AutonomyMode::Auto);
+        $this->notebookCall('todo', ['text' => 'Deliver plugin']);
+        $this->store->recordToolCall('s', 'sandbox_promote', ['workspace' => 'w0'], '{"ok":true}', mutating: true);
+        self::assertTrue($this->notebookCall('work:claim-verified', ['todo' => 't1', 'kind' => 'operation-ok', 'reference' => 'sandbox_promote'])['ok'] ?? false);
+        self::assertTrue($this->verdict()['verified']);
+
+        $this->store->setGoal('s', $multiGoal);
+        $this->notebookCall('todo', ['id' => 't1', 'status' => 'in_progress']);
+        $this->store->recordToolCall('s', 'test', ['path' => 'tests/Plugins/Academies/AcademiesTest.php'], (string) json_encode([
+            'ran_in_trial' => true, 'applied' => false, 'workspace' => 'w1', 'changed' => [],
+            'output' => ['ok' => true, 'ran' => true, 'tests' => 2, 'assertions' => 4, 'failures' => 0, 'errors' => 0],
+        ]), mutating: true);
+        self::assertTrue($this->notebookCall('work:claim-verified', ['todo' => 't1', 'kind' => 'test-passed', 'reference' => 'tests/Plugins/Academies/AcademiesTest.php'])['ok'] ?? false);
+        self::assertFalse($this->verdict()['verified']);
+        self::assertFalse($this->betweenSteps()['verified'] ?? true);
+        self::assertStringContainsString('only 1 todo (t1) covering plugin «Academies»', $this->verdict()['reasons'][0]);
+
+        // Control F: single narrow screen-served todo without house observation also holds on multi-objective ask.
+        $this->setUp();
+        $this->store->start('s', $multiGoal, AutonomyMode::Auto);
+        $this->store->setTodo('s', new Todo('t1', 'Serve panel', TodoStatus::Pending));
+        $this->store->completeTodo('s', 't1', new Evidence('e1', EvidenceKind::ScreenServed, '/panel'));
+        self::assertFalse($this->verdict()['verified']);
+        self::assertStringContainsString('only 1 todo (t1) covering route «/panel»', $this->verdict()['reasons'][0]);
+
+        // Control G: declared DeliveryScope stays governed by DeliveryClosure (betweenSteps returns null).
+        DeliveryScope::record($this->events, 's', DeliveryScopeTest::scope(), ObservedExecutor::unknown());
+        self::assertNull($this->betweenSteps());
+    }
+
     /**
      * @param array<string, mixed> $input
      *
