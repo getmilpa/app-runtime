@@ -390,10 +390,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
                     throw new OperationRefusedException('Plugin authoring requires an available write-confined trial; the host cannot execute this call directly.');
                 }
             } elseif ($name === 'sandbox_discard') {
-                $workspace = $this->writeSet->workspace($arguments);
-                $record = json_decode((string) @file_get_contents($workspace->baseDirectory() . '/authoring.json'), true);
-                $plugin = \is_array($record) ? ($record['plugin'] ?? null) : null;
-                $this->writeSet->requirePlugin($context, $plugin);
+                $this->writeSet->checkDiscard($context, $arguments);
             } elseif ($permissioned !== null) {
                 return $this->judgePermission($permissioned, $context, $arguments, $accident);
             } elseif ($tool->mutating && $tool->scopes === []) {
@@ -583,8 +580,7 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
             } elseif ($tool === 'sandbox_promote' || $tool === 'sandbox_undo') {
                 $this->writeSet->checkExport($context, $tool, $arguments);
             } elseif ($tool === 'sandbox_discard') {
-                $record = json_decode((string) @file_get_contents($this->writeSet->workspace($arguments)->baseDirectory() . '/authoring.json'), true);
-                $this->writeSet->requirePlugin($context, \is_array($record) ? ($record['plugin'] ?? null) : null);
+                $this->writeSet->checkDiscard($context, $arguments);
             }
         } catch (MissingPermission $missing) {
             return $missing;
