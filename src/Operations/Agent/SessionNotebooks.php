@@ -27,7 +27,7 @@ use Milpa\AppRuntime\Agent\SessionHouseDebt;
 final readonly class SessionNotebooks
 {
     /** Hold the seams that say where the log is, and the memo a run shares its debt producers through. */
-    public function __construct(private AgentHost $host, private TurnMemo $memo)
+    public function __construct(private AgentHost $host, private TurnMemo $memo, private ?HouseAccess $house = null)
     {
     }
 
@@ -47,6 +47,6 @@ final readonly class SessionNotebooks
             $this->memo->debtProducers[$key] = $debt;
         }
 
-        return new SessionBookkeeping($store, $sessionId, $events, $lasting, $root, $debt);
+        return new SessionBookkeeping($store, $sessionId, $events, $lasting, $root, $debt, $this->house?->admittedWorkResolver($this->memo));
     }
 }

@@ -72,7 +72,7 @@ final class ConfinedWork
                 }
                 $before[$path] = self::digest($root . '/' . $path);
                 if ($before[$path] === null) {
-                    $this->make($root . '/' . $path);
+                    $this->make($root . '/' . $path, \in_array($path, $plan->directories, true));
                     $made[] = $path;
                 } elseif ($plan->preImage) {
                     self::copy($root . '/' . $path, $base . '/pre/' . $path);
@@ -131,11 +131,11 @@ final class ConfinedWork
         return 'sha256:' . hash('sha256', (string) json_encode($entries, \JSON_UNESCAPED_SLASHES));
     }
 
-    /** Make a path that is not there yet, so it can be mounted: a file when its name has an extension. */
-    private function make(string $path): void
+    /** Make a path that is not there yet, so it can be mounted: a directory when declared as one or lacking an extension, otherwise a file. */
+    private function make(string $path, bool $directory = false): void
     {
         // The failure is handled right below, with a sentence of the house's; PHP's own warning adds nothing.
-        $made = pathinfo($path, \PATHINFO_EXTENSION) === ''
+        $made = ($directory || pathinfo($path, \PATHINFO_EXTENSION) === '')
             ? (@mkdir($path, 0o775, true) || is_dir($path))
             : ((is_dir(\dirname($path)) || @mkdir(\dirname($path), 0o775, true)) && @touch($path));
         if (! $made) {

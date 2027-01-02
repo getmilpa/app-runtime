@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\AppRuntime\Agent;
 
+use Milpa\Agent\Evidence;
 use Milpa\Agent\Session;
 use Milpa\EventStore\Event;
 
@@ -55,9 +56,10 @@ final class StandingAsk
     private readonly string $text;
 
     /**
-     * @param list<string> $sources   Goal followed by the current human turns, each with its own list indentation.
-     * @param list<string> $updated   IDs changed under the current goal.
-     * @param list<string> $evidenced IDs receiving evidence under this goal.
+     * @param list<string>   $sources   Goal followed by the current human turns, each with its own list indentation.
+     * @param list<string>   $updated   IDs changed under the current goal.
+     * @param list<string>   $evidenced IDs receiving evidence under this goal.
+     * @param list<Evidence> $evidence  Evidence records recorded under the current goal or post-closure turn.
      */
     private function __construct(
         private readonly array $sources,
@@ -66,6 +68,7 @@ final class StandingAsk
         private readonly array $evidenced = [],
         private readonly ?string $initial = null,
         private readonly bool $goalChanged = false,
+        private readonly array $evidence = [],
     ) {
         $this->text = implode("\n", $sources);
     }
@@ -82,7 +85,7 @@ final class StandingAsk
         $last = end($changes);
         $slice = $last === false ? $events : \array_slice($events, $last + 1);
         $changedAt = $last === false ? null : $events[$last]->seq;
-        $turns = $evidenced = $todos = [];
+        $turns = $evidenced = $todos = $evidence = [];
         $closed = false;
         foreach ($slice as $index => $event) {
             if (self::closesWork($event)) {
@@ -91,6 +94,7 @@ final class StandingAsk
                 $closed = false;
             } elseif ($event->type === 'session.evidence_recorded') {
                 $evidenced[] = $event->payload['todo'] ?? null;
+                $evidence[] = Evidence::fromArray($event->payload);
             } elseif ($event->type === 'session.todo_changed') {
                 $todos[] = $event->payload['id'] ?? null;
             } elseif (self::humanTurn($event)) {
@@ -99,7 +103,7 @@ final class StandingAsk
                 $previous = $index > 0 ? $slice[$index - 1] : ($last === false ? null : $events[$last]);
                 if ($closed && self::reopensWork($content, $previous)) {
                     $changedAt = $event->seq;
-                    $evidenced = $todos = [];
+                    $evidenced = $todos = $evidence = [];
                     $closed = false;
                 }
             }
@@ -112,6 +116,7 @@ final class StandingAsk
             array_values(array_filter($evidenced, 'is_string')),
             \count($changes) === 1 ? self::preloaded($events, $types) : null,
             $last !== false,
+            $evidence,
         );
     }
 
@@ -152,13 +157,40 @@ final class StandingAsk
     }
 
     /**
+     * Verified todo ids that belong to the current goal (all verified todos when the goal never changed).
+     *
+     * @param list<string> $verified
+     *
+     * @return list<string>
+     */
+    public function planned(array $verified): array
+    {
+        return $this->changedAt === null ? $verified : array_values(array_intersect($verified, $this->updated, $this->evidenced));
+    }
+
+    /**
+     * Verifiable evidence recorded for `$todoId` under the current goal or post-closure turn.
+     *
+     * @return list<Evidence>
+     */
+    public function evidenceFor(Session $session, string $todoId): array
+    {
+        return $this->changedAt === null
+            ? $session->evidenceFor($todoId)
+            : array_values(array_filter(
+                $this->evidence,
+                static fn (Evidence $entry): bool => $entry->todo === $todoId && $entry->isVerifiable(),
+            ));
+    }
+
+    /**
      * A completed plan needs evidence under this goal. Old completions remain in the ledger.
      *
      * @param list<string> $verified
      */
     public function hasPlan(array $verified): bool
     {
-        return $this->changedAt === null ? $verified !== [] : array_intersect($verified, $this->updated, $this->evidenced) !== [];
+        return $this->planned($verified) !== [];
     }
 
     /** A current open card belongs to the plan before it can supply evidence (0509). */

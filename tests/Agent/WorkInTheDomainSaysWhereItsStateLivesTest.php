@@ -524,6 +524,312 @@ PHP);
         self::assertSame(['var/herramientas.json'], $this->work()->planFor(self::operation('herramientas.agregar'))?->state);
     }
 
+    public function testDiscoversPluginDeclaredSqliteStoreDirectoriesWithoutExecutingPluginClass(): void
+    {
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', <<<'PHP'
+<?php
+declare(strict_types=1);
+namespace App\Plugins\Prestamos;
+throw new \RuntimeException('plugin class must never be executed during sqlite store discovery');
+// ['dsn' => 'sqlite:var/from_comment/app.sqlite']
+final class Prestamos
+{
+    private string $root = '';
+    public function boot(): void
+    {
+        $root = (new \Milpa\Runtime\Support\RootResolver())->resolve();
+        $a = ['driver' => 'sqlite', 'path' => $root . '/var/db/app.sqlite'];
+        $b = ['path' => 'var/db/second.sqlite3'];
+        $c = ['dsn' => 'sqlite:' . $root . '/var/dsn_concat/app.sqlite'];
+        $d = ['dsn' => 'sqlite:' . ($root . '/var/dsn_paren/app.db')];
+        $e = ['dsn' => 'sqlite:var/dsn_rel/app.SQLITE'];
+        $f = ['dsn' => "sqlite:{$root}/var/dsn_interp/app.sqlite"];
+        $g = ['dsn' => "sqlite:$this->root/var/dsn_prop/app.sqlite3"];
+        $h = ['dsn' => 'sqlite:' . __DIR__ . '/../../../var/dsn_dir/app.db'];
+        $i = ['dsn' => 'sqlite:' . \dirname(__DIR__, 3) . '/var/dsn_dirname/app.sqlite'];
+        $j = new SqliteRepository($root . '/var/repo_pos/app.sqlite', \stdClass::class);
+        $k = new \Milpa\Data\SqliteRepository(entityClass: \stdClass::class, dbPath: $root . '/var/repo_dbpath/app.sqlite');
+        $l = new Custom\SqliteRepository(entityClass: \stdClass::class, path: 'var/repo_path/app.db');
+        $m = new Custom\SqliteRepository(entityClass: \stdClass::class, dsn: 'sqlite:' . $root . '/var/repo_dsn/app.sqlite3');
+        $n = new Custom\SqliteRepository(entityClass: \stdClass::class, file: 'var/repo_file/app.sqlite');
+    }
+}
+PHP);
+
+        $plan = $this->work()->planFor(self::operation('herramientas.agregar'));
+
+        self::assertNotNull($plan);
+        self::assertNull($plan->refused);
+        self::assertNull($plan->asks);
+        self::assertTrue($plan->confined);
+        self::assertSame([
+            'var/db',
+            'var/dsn_concat',
+            'var/dsn_dir',
+            'var/dsn_dirname',
+            'var/dsn_interp',
+            'var/dsn_paren',
+            'var/dsn_prop',
+            'var/dsn_rel',
+            'var/herramientas.json',
+            'var/repo_dbpath',
+            'var/repo_dsn',
+            'var/repo_file',
+            'var/repo_path',
+            'var/repo_pos',
+        ], $plan->state);
+
+        // Zero-entity plugin declaring only a dedicated SQLite store still resolves cleanly to its directory.
+        unlink($this->root . '/src/Plugins/Prestamos/Entities/Herramienta.php');
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', "<?php\n\$r = new \\Milpa\\Data\\SqliteRepository(dbPath: \$root . '/var/db/only.sqlite', entityClass: \\stdClass::class);\n");
+        $onlySqlite = $this->work()->planFor(self::operation('herramientas.agregar'));
+        self::assertNotNull($onlySqlite);
+        self::assertNull($onlySqlite->refused);
+        self::assertNull($onlySqlite->asks);
+        self::assertTrue($onlySqlite->confined);
+        self::assertSame(['var/db'], $onlySqlite->state);
+    }
+
+    public function testPluginDeclaredBareVarSqliteDatabaseNeverMountsVarAndAsksAPerson(): void
+    {
+        foreach ([
+            "['driver' => 'sqlite', 'path' => \$root . '/var/app.sqlite']",
+            "['dsn' => 'sqlite:' . \$root . '/var/app.sqlite']",
+            "new \\Milpa\\Data\\SqliteRepository(\$root . '/var/app.db', \\stdClass::class)",
+        ] as $declaration) {
+            file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', "<?php\n\$cfg = {$declaration};\n");
+            $plan = $this->work()->planFor(self::operation('herramientas.agregar'));
+
+            self::assertNotNull($plan, $declaration);
+            self::assertFalse($plan->confined, "bare var/ SQLite must never mount var/ writable: {$declaration}");
+            self::assertSame([], $plan->state, $declaration);
+            self::assertStringContainsString('a directory of its own', (string) $plan->asks, $declaration);
+        }
+    }
+
+    public function testSqliteStoreDiscoveryRejectsUnsafePathsSymlinksWrongPositionsAndBadParentDirsFailClosed(): void
+    {
+        mkdir($this->root . '/var/safe', 0o755, true);
+        file_put_contents($this->root . '/config/secret.sqlite', '');
+        symlink($this->root . '/config', $this->root . '/var/linkdb');
+        symlink($this->root . '/config/secret.sqlite', $this->root . '/var/safe/linkfile.sqlite');
+        file_put_contents($this->root . '/var/regular_file', 'not a directory');
+        $longExpr = '$a' . str_repeat(' . $b', 40) . " . '/var/too_long/app.sqlite'";
+
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace App\Plugins\Prestamos;
+final class Prestamos
+{
+    public function boot(): void
+    {
+        \$root = '/house';
+        // Non-store positions must never grant write access.
+        file_get_contents('var/db/other.sqlite');
+        \$err = new \RuntimeException('var/db/other.sqlite');
+        \$ignored = ['other' => 'var/db/not_path.sqlite'];
+        // Wrong repository/position kinds.
+        \$wrong1 = new FileRepository('var/wrong_file_repo/app.sqlite');
+        \$wrong2 = new SqliteRepository('var/wrong_sqlite_repo/app.json');
+        \$wrong3 = ['dsn' => 'sqlite:var/wrong_dsn_ext/app.json'];
+        \$wrong4 = ['dsn' => 'var/missing_prefix/app.sqlite'];
+        \$wrong5 = ['dsn' => 'mysql:host=127.0.0.1;dbname=var/mysql/app.sqlite'];
+        \$wrong6 = ['dsn' => 'sqlite::memory:'];
+        \$wrong7 = ['dsn' => "sqlite:/tmp{\$root}/var/prefixed/app.sqlite"];
+        \$wrong8 = ['dsn' => 'sqlite:' . '/tmp' . '/var/litconcat/app.sqlite'];
+        \$wrong9 = ['dsn' => 'sqlite:' . dirname(__DIR__, 2) . '/var/baddepth/app.sqlite'];
+        \$wrong10 = ['dsn' => 'sqlite:' . __DIR__ . '/../../var/baddir/app.sqlite'];
+        \$wrong11 = ['path' => 'sqlite:var/dsn_in_path/app.sqlite'];
+        \$tooLong = ['path' => {$longExpr}];
+        \$entries = [
+            ['path' => 'var/db/valid.sqlite'],
+            ['path' => 'var/agent/app.sqlite'],
+            ['path' => 'var/Agent/app.sqlite'],
+            ['path' => 'var/work/app.sqlite'],
+            ['path' => 'var/Work/app.sqlite'],
+            ['path' => 'var/trials/w1/app.sqlite'],
+            ['path' => 'var/passkey/app.sqlite'],
+            ['path' => 'var/agent-runs/app.sqlite'],
+            ['path' => 'var/exercises/app.sqlite'],
+            ['path' => 'var/boot-candidates/app.sqlite'],
+            ['path' => 'var/screen-review/a.sqlite'],
+            ['path' => 'var/Screen-Review/a.sqlite'],
+            ['path' => 'var/screen-drafts/a.sqlite'],
+            ['path' => 'var/seeds/a.sqlite'],
+            ['path' => 'var/db.php/app.sqlite'],
+            ['path' => 'var/live-nonces.json/app.sqlite'],
+            ['path' => 'var/auth.json/app.sqlite'],
+            ['path' => 'var/regular_file/app.sqlite'],
+            ['path' => 'var/linkdb/app.sqlite'],
+            ['path' => 'var/safe/linkfile.sqlite'],
+            ['path' => 'var/.env/app.sqlite'],
+            ['path' => 'var/.git/app.sqlite'],
+            ['path' => 'var/db/.hidden.sqlite'],
+            ['path' => 'storage/db/app.sqlite'],
+            ['path' => 'config/app.sqlite'],
+            ['path' => '../outside/app.sqlite'],
+            ['path' => 'var/../config/app.sqlite'],
+            ['path' => '/var/db/abs.sqlite'],
+        ];
+    }
+}
+PHP);
+
+        $plan = $this->work()->planFor(self::operation('herramientas.agregar'));
+
+        self::assertNotNull($plan);
+        self::assertNull($plan->refused);
+        self::assertNull($plan->asks);
+        self::assertSame(['var/db', 'var/herramientas.json'], $plan->state);
+        self::assertSame(['var/db'], $plan->directories);
+    }
+
+    public function testArrayDriverScopeConstrainsPathExpressionsWithoutLeakingAcrossSiblingOrNestedArrays(): void
+    {
+        // Exact 64 significant tokens (accepted) vs 65 significant tokens (rejected).
+        $expr64 = 'foo($a)' . str_repeat(' . $b', 29) . " . '/var/tok64/app.sqlite'";
+        $expr65 = '$a' . str_repeat(' . $b', 31) . " . '/var/tok65/app.sqlite'";
+
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace App\Plugins\Prestamos;
+final class Prestamos
+{
+    public function boot(): void
+    {
+        \$root = '/house';
+        \$cfgDriver = 'sqlite';
+        // driver => file must never treat .sqlite/.db paths as SQLite or trigger bare-var asks.
+        \$fileBare = ['driver' => 'file', 'path' => \$root . '/var/app.sqlite'];
+        \$fileAfter = ['path' => \$root . '/var/app_after.sqlite', 'driver' => 'FILE'];
+        \$fileDb = ['driver' => 'file', 'path' => \$root . '/var/files/notes.db'];
+        \$fileLong = array('driver' => 'file', 'path' => \$root . '/var/long_files/notes.db');
+        \$fileDsn = ['driver' => 'file', 'dsn' => 'sqlite:' . \$root . '/var/file_dsn/app.sqlite'];
+        \$fileJson = ['driver' => 'file', 'path' => \$root . '/var/valid_file.json'];
+        // Other non-file/non-sqlite drivers must not be auto-mounted.
+        \$mysql = ['driver' => 'mysql', 'path' => \$root . '/var/mysql_dir/app.sqlite'];
+        \$memory = ['driver' => 'memory', 'path' => 'var/mem_ignored.json'];
+        // driver => sqlite is SQLite-only (ignores .json).
+        \$sqliteJson = ['driver' => 'sqlite', 'path' => 'var/sqlite_not_json.json'];
+        // Last duplicate driver key wins.
+        \$dupLastFile = ['driver' => 'sqlite', 'path' => 'var/last_wins_file/app.db', 'driver' => 'file'];
+        // Sibling and nested arrays must not cross-contaminate driver scope.
+        \$siblings = [
+            ['driver' => 'file', 'path' => 'var/sibling_file/notes.db'],
+            ['driver' => 'sqlite', 'path' => 'var/sibling_sqlite/app.sqlite'],
+        ];
+        \$outerFileInnerBare = [
+            'driver' => 'file',
+            'nested' => ['path' => 'var/nested_inner/app.sqlite'],
+        ];
+        \$outerBareInnerFile = [
+            'meta' => ['driver' => 'file'],
+            'path' => 'var/nested_outer/app.sqlite',
+        ];
+        \$dynamicDriver = ['driver' => \$cfgDriver, 'path' => 'var/dynamic_dir/app.sqlite'];
+        \$dottedDir = ['driver' => 'sqlite', 'path' => \$root . '/var/db.v1/app.sqlite'];
+        \$boundary64 = ['path' => {$expr64}];
+        \$boundary65 = ['path' => {$expr65}];
+    }
+}
+PHP);
+
+        $plan = $this->work()->planFor(self::operation('herramientas.agregar'));
+
+        self::assertNotNull($plan);
+        self::assertNull($plan->refused);
+        self::assertNull($plan->asks, 'file driver with var/app.sqlite must never trigger bare-var SQLite asks');
+        self::assertTrue($plan->confined);
+        self::assertSame([
+            'var/db.v1',
+            'var/dynamic_dir',
+            'var/herramientas.json',
+            'var/nested_inner',
+            'var/nested_outer',
+            'var/sibling_sqlite',
+            'var/tok64',
+            'var/valid_file.json',
+        ], $plan->state);
+        self::assertSame([
+            'var/db.v1',
+            'var/dynamic_dir',
+            'var/nested_inner',
+            'var/nested_outer',
+            'var/sibling_sqlite',
+            'var/tok64',
+        ], $plan->directories);
+    }
+
+    public function testPhpAttributesAndInterpolatedBracesPreserveArrayDriverScopeAndNamedArguments(): void
+    {
+        file_put_contents($this->root . '/src/Plugins/Prestamos/Prestamos.php', <<<'PHP'
+<?php
+declare(strict_types=1);
+namespace App\Plugins\Prestamos;
+final class Prestamos
+{
+    public function boot(): void
+    {
+        $root = '/house';
+        // Nested file outer + sqlite inner with attribute before path (driver before path).
+        $nestedBefore = [
+            'driver' => 'file',
+            'backup' => [
+                'driver' => 'sqlite',
+                'map' => static fn (#[\SensitiveParameter] string $v): string => trim($v),
+                'path' => $root . '/var/attr_main/main.sqlite',
+            ],
+        ];
+        // Nested file outer + sqlite inner with interpolated path before attribute and driver after path.
+        $nestedAfter = [
+            'driver' => 'file',
+            'backup' => [
+                'path' => "{$root}/var/attr_interp/main.sqlite",
+                'map' => static fn (#[\SensitiveParameter] #[\CustomAttr([1, 2], label: "{$root}")] string $v): string => trim($v),
+                'driver' => 'sqlite',
+            ],
+        ];
+        // Flat driver => file arrays containing attributes must keep file scope (no bare-var asks, no var/files mount).
+        $flatFileBare = [
+            'driver' => 'file',
+            'map' => static fn (#[\SensitiveParameter] string $v): string => trim($v),
+            'path' => $root . '/var/app.sqlite',
+        ];
+        $flatFileDirAfter = [
+            'path' => $root . '/var/files/notes.db',
+            'map' => static fn (#[\SensitiveParameter] string $v): string => trim($v),
+            'driver' => 'file',
+        ];
+        // Named SqliteRepository argument following a closure parameter carrying an attribute.
+        $repoWithAttr = new \Milpa\Data\SqliteRepository(
+            entityClass: static fn (#[\SensitiveParameter] string $v): string => $v,
+            dbPath: $root . '/var/attr_repo/app.sqlite',
+        );
+    }
+}
+PHP);
+
+        $plan = $this->work()->planFor(self::operation('herramientas.agregar'));
+
+        self::assertNotNull($plan);
+        self::assertNull($plan->refused);
+        self::assertNull($plan->asks, 'attributes inside file-driver array must not drop driver scope and trigger bare-var asks');
+        self::assertTrue($plan->confined);
+        self::assertSame([
+            'var/attr_interp',
+            'var/attr_main',
+            'var/attr_repo',
+            'var/herramientas.json',
+        ], $plan->state);
+        self::assertSame([
+            'var/attr_interp',
+            'var/attr_main',
+            'var/attr_repo',
+        ], $plan->directories);
+    }
+
     /** The house's work layer over a fixture plugin that provides the two domain operations. */
     private function work(?object $plugin = null, mixed $storage = null, ?TrialRunner $runner = null): HouseWork
     {

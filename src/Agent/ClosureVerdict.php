@@ -75,10 +75,14 @@ final class ClosureVerdict
      * carries `asked: "unjudged"`: the house saw what was done, not whether that was what was asked. It needs the
      * house's reading of what was admitted (`$admitted`); without it nothing is derived from work, as before.
      *
-     * @param list<Event>|null                                     $stream   the session's stream, or `null` to judge the recorded work alone
-     * @param (\Closure(string, array<string, mixed>): ?bool)|null $lasting  the house's reading of which calls last; null reads the recorded flag
-     * @param (\Closure(string, ?string): ?bool)|null              $admitted whether a person's admission covers an operation for a principal; null
-     *                                                                       when it is no verb of a built capability; no closure, no work is read
+     * @param list<Event>|null                                     $stream     the session's stream, or `null` to judge the recorded work alone
+     * @param (\Closure(string, array<string, mixed>): ?bool)|null $lasting    the house's reading of which calls last; null reads the recorded flag
+     * @param (\Closure(string, ?string): ?bool)|null              $admitted   whether a person's admission covers an operation for a principal; null
+     *                                                                         when it is no verb of a built capability; no closure, no work is read
+     * @param bool                                                 $summarized whether to attach the per-objective summary beside an unverified verdict
+     * @param bool                                                 $workCloses whether successful admitted house work may positively close the session;
+     *                                                                         false between steps so multi-act work waits for natural end while failed/refused
+     *                                                                         house work reasons still hold closure
      *
      * WHAT THE HOUSE OWES (`houseOwes`, decided 2026-10-09): the capabilities it last saw throw and has not seen run
      * since ({@see HouseObservedClosure}), which hold the closure in every form above, and whether they are ALL that
@@ -101,12 +105,13 @@ final class ClosureVerdict
      *
      * @return array{verified: bool, reasons: list<string>, scope: string, objectives?: list<array<string, mixed>>, derivedFrom?: array<string, mixed>, houseOwes?: array{capabilities: list<array{subject: string, seq: int, threwAt: int, changedAt: ?int, tried: bool}>, holdsAlone: bool}, rehearsed?: array{calls: int, of_verbs_that_change_state: int, applied: false}}
      */
-    public static function derive(Session $session, SessionFacts $facts, ?array $stream = null, ?\Closure $lasting = null, ?\Closure $admitted = null, bool $summarized = true): array
+    public static function derive(Session $session, SessionFacts $facts, ?array $stream = null, ?\Closure $lasting = null, ?\Closure $admitted = null, bool $summarized = true, bool $workCloses = true): array
     {
         $summary = new ClosureSummary();
         $verified = array_column(array_filter($session->todos, static fn ($todo): bool => $session->isDoneVerified($todo->id)), 'id');
         $ask = $stream !== null ? StandingAsk::in($stream) : null;
-        $hasEvidence = $planned = $ask?->hasPlan($verified) ?? ($verified !== []);
+        $plannedIds = $ask !== null ? $ask->planned($verified) : $verified;
+        $hasEvidence = $planned = $plannedIds !== [];
         $hasTodos = $ask?->hasTodos($session, $planned) ?? ($session->todos !== []);
         $reasons = array_map(static fn ($todo): string => $summary->lacks('todo', $todo->id, "todo {$todo->id} done without evidence"), $session->unverifiedDones());
 
@@ -152,13 +157,7 @@ final class ClosureVerdict
         $artifacts = $promoted->beside(array_values(array_filter($facts->workState()['artifacts'] ?? [], 'is_array')));
         array_push($reasons, ...self::artifactObligationReasons($artifacts, $promoted, $house, $observation, $summary, $hasEvidence, $ask, $verified !== [], $stream));
         // What the HOUSE saw, apart from what the session's own record lacks: it is said first (below).
-        $seen = self::houseSeenReasons($house, $observation, $ask, $hasTodos, $open, $notListing);
-        if ($stream !== null) {
-            $staleTest = StaleHouseTestRun::reason($stream, $house['lastChangeSeq'], $house['landed']);
-            if ($staleTest !== null) {
-                $seen[] = $staleTest;
-            }
-        }
+        $seen = self::houseSeenReasons($session, $house, $observation, $ask, $hasTodos, $open, $plannedIds, $notListing, $stream);
         array_push($reasons, ...$seen);
         // THE WORK THE HOUSE EXECUTED (greenhouse decisions/0599): its own receipts are evidence, and what they leave
         // halfway is said.
@@ -166,7 +165,7 @@ final class ClosureVerdict
         if ($worked !== null && !$worked['derived']) {
             array_push($reasons, ...$worked['reasons']);
         }
-        $workedCurrent = $worked !== null && $worked['derived'] && self::workAccepted($worked['verbs'], $ask, $verified !== []);
+        $workedCurrent = $workCloses && $worked !== null && $worked['derived'] && self::workAccepted($worked['verbs'], $ask, $verified !== []);
         if (!$hasEvidence && $observation === null && !$workedCurrent) {
             $reasons[] = 'no positive verification evidence recorded';
         }
@@ -254,17 +253,22 @@ final class ClosureVerdict
      *
      * @param array<string, mixed>|null                  $house
      * @param array{subject: string, seq: int, ...}|null $observation
+     * @param list<string>                               $plannedIds
      * @param list<string>                               $notListing
+     * @param list<Event>|null                           $stream
      *
      * @return list<string>
      */
     private static function houseSeenReasons(
+        Session $session,
         ?array $house,
         ?array $observation,
         ?StandingAsk $ask,
         bool $hasTodos,
         int $open,
+        array $plannedIds,
         array $notListing,
+        ?array $stream,
     ): array {
         $requiresExplicitRoute = $ask !== null && $ask->explicitRoutes() !== [] && $open === 0;
         $seen = (!$hasTodos || $requiresExplicitRoute)
@@ -276,20 +280,56 @@ final class ClosureVerdict
                 ? $notListing
                 : array_values(array_unique([$house['reason'], ...$notListing])))
             : $notListing;
-        if ($observation !== null && !$hasTodos && $ask !== null && $ask->hasMultipleObjectives()) {
-            $seen[] = self::missingPlan($ask, $observation);
+        $planGap = self::multiObjectivePlanGap($session, $ask, $observation, $hasTodos, $open, $plannedIds);
+        if ($planGap !== null) {
+            $seen[] = $planGap;
+        }
+        if ($stream !== null && $house !== null) {
+            $staleTest = StaleHouseTestRun::reason($stream, $house['lastChangeSeq'], $house['landed']);
+            if ($staleTest !== null) {
+                $seen[] = $staleTest;
+            }
         }
 
         return $seen;
     }
 
-    /** @param array{subject: string, seq: int, ...} $observation */
-    private static function missingPlan(StandingAsk $ask, array $observation): string
-    {
-        $verb = isset($observation['capability']) ? 'declared' : 'served';
+    /**
+     * Holds closure when a multi-objective ask has no todo plan or only 1 closed todo backed solely by the observed route/screen.
+     *
+     * @param array{subject: string, seq: int, ...}|null $observation
+     * @param list<string>                               $plannedIds
+     */
+    private static function multiObjectivePlanGap(
+        Session $session,
+        ?StandingAsk $ask,
+        ?array $observation,
+        bool $hasTodos,
+        int $open,
+        array $plannedIds,
+    ): ?string {
+        if ($observation === null || $ask === null || !$ask->hasMultipleObjectives()) {
+            return null;
+        }
+        $objectives = \count($ask->objectives());
+        if (!$hasTodos) {
+            $verb = isset($observation['capability']) ? 'declared' : 'served';
 
-        return 'the standing ask lists ' . \count($ask->objectives()) . " objectives, and the house observed only «{$observation['subject']}» {$verb} (seq {$observation['seq']}) "
-            . 'with no todos covering the remaining objectives — track open deliverables with todos or declare a delivery scope';
+            return "the standing ask lists {$objectives} objectives, and the house observed only «{$observation['subject']}» {$verb} (seq {$observation['seq']}) "
+                . 'with no todos covering the remaining objectives — track open deliverables with todos or declare a delivery scope';
+        }
+        if ($open > 0 || \count($plannedIds) !== 1 || isset($observation['capability'])) {
+            return null;
+        }
+        $evidence = $ask->evidenceFor($session, $plannedIds[0]);
+        $subjectKey = strtolower(trim($observation['subject'], '/'));
+        if ($evidence === [] || array_filter($evidence, static fn ($e): bool => $e->kind !== EvidenceKind::ScreenServed || strtolower(trim($e->reference, '/')) !== $subjectKey) !== []) {
+            return null;
+        }
+        $kind = str_starts_with($observation['subject'], '/') ? 'route' : 'screen';
+
+        return "the standing ask lists {$objectives} objectives, and only 1 todo ({$plannedIds[0]}) covering the observed {$kind} «{$observation['subject']}» (seq {$observation['seq']}) "
+            . 'was closed — track remaining deliverables with todos or declare a delivery scope';
     }
 
     /**
@@ -411,25 +451,30 @@ final class ClosureVerdict
                 $reasons[] = $summary->lacks('artifact', $key, "judge {$judge} recorded red for {$artifact}");
                 continue;
             }
-            $touched = array_filter($entry['attempts'] ?? [], static fn ($attempt): bool =>
-                \is_array($attempt)
-                && ($attempt['mutating'] ?? false) === true
-                && ($attempt['awaitingConfirmation'] ?? null) !== true
-                && !$failedMake->provesZeroEffect($attempt));
+            $attempts = $entry['attempts'] ?? [];
             // WHAT NEVER LANDED DOES NOT BIND THE HOUSE (greenhouse decisions/0494 §5). When the house derived its
             // closure, an artifact every mutating attempt of which was a rehearsal or a call that failed is a fact
             // about a copy: the house changed only through what landed, and it observed that served after. Measured
             // (evidence/1024): a blog written in trials and promoted kept five such obligations no call could meet.
             if ($house !== null && $observation !== null && $verification === null
-                && array_intersect(array_column($entry['attempts'] ?? [], 'seq'), $house['landed']) === []) {
+                && array_intersect(array_column($attempts, 'seq'), $house['landed']) === []) {
                 continue;
             }
+            $touched = array_filter($attempts, static fn (mixed $attempt): bool => self::isUnprovenMutation($attempt, $failedMake));
             if (!$current && ($touched !== [] || $verification !== null)) {
                 $reasons[] = $summary->unverified($key, $artifact);
             }
         }
 
         return $reasons;
+    }
+
+    private static function isUnprovenMutation(mixed $attempt, FailedMakeZeroEffect $failedMake): bool
+    {
+        return \is_array($attempt)
+            && ($attempt['mutating'] ?? false) === true
+            && ($attempt['awaitingConfirmation'] ?? null) !== true
+            && !$failedMake->provesZeroEffect($attempt);
     }
 
     /**
@@ -455,11 +500,11 @@ final class ClosureVerdict
     private static function houseOwesPayload(array $owed, bool $holdsAlone): array
     {
         $owes = array_column($owed, 'why');
-        $capabilities = [];
-        foreach ($owed as $one) {
+        $capabilities = array_map(static function (array $one): array {
             unset($one['why']);
-            $capabilities[] = $one;
-        }
+
+            return $one;
+        }, $owed);
         $houseOwes = $owed === [] ? [] : ['houseOwes' => [
             'capabilities' => $capabilities,
             'holdsAlone' => $holdsAlone,
