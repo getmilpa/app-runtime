@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.259.10](https://github.com/getmilpa/app-runtime/compare/v0.259.9...v0.259.10) (2027-01-02)
+
+
+### Bug Fixes
+
+* **agent:** order bounded payloads, generalize narrow closure guard, and harden capability exercise ([#1084](https://github.com/getmilpa/app-runtime/issues/1084)) ([ba8084f](https://github.com/getmilpa/app-runtime/commit/ba8084fd4b1fe3dc0883f3e4a6691b39d98c0c57))
+
 ## [0.259.9](https://github.com/getmilpa/app-runtime/compare/v0.259.8...v0.259.9) (2027-01-02)
 
 
