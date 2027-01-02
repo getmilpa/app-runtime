@@ -236,7 +236,7 @@ final class TrialAwareRegistryTest extends TestCase
             'explicit composable workspace stays open for append/finish without forcing sandbox:promote',
         );
         self::assertSame('active_standalone_part', $part->data['staging_state']);
-        self::assertSame(['amend', 'append', 'finish', 'reset'], array_column(array_column($part->data['allowed_next'], 'args'), 'mode'));
+        self::assertSame(['amend', 'append', 'finish', 'reset', 'discard'], array_column(array_column($part->data['allowed_next'], 'args'), 'mode'));
         self::assertSame('sandbox:promote', $part->data['to_apply']['operation']);
         self::assertArrayNotHasKey('applies', $part->data);
     }
