@@ -25,6 +25,7 @@ use Milpa\AppRuntime\Agent\ClosureVerdict;
 use Milpa\AppRuntime\Agent\HouseGoesOn;
 use Milpa\AppRuntime\Agent\SeatFrontier;
 use Milpa\AppRuntime\Agent\SessionProgressProbe;
+use Milpa\AppRuntime\Agent\TrialWorkspace;
 use Milpa\AppRuntime\Operations\AgentOperations;
 use Milpa\Container\DIContainer;
 use Milpa\EventStore\EventStoreInterface;
@@ -284,6 +285,59 @@ final class TheHouseGoesOnAfterAPauseTest extends TestCase
         self::assertSame([40, 20], $this->ops->ceilings);
     }
 
+    public function testContinuationNoticeAppendsLiveOpenTrialsForTheSessionAndOmitsSiblings(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-go-on-trials-' . bin2hex(random_bytes(5));
+        mkdir($root . '/src', 0o700, true);
+        try {
+            $own = TrialWorkspace::materialize($root, 'w1234567890abcdef', \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
+            mkdir($own->copy . '/src/Plugins/Blog', 0o700, true);
+            file_put_contents($own->copy . '/src/Plugins/Blog/Blog.php', "<?php\n");
+
+            $sibling = TrialWorkspace::materialize($root, 'wfedcba0987654321', \dirname(__DIR__) . '/Fixtures/trial-stub-runner.php');
+            mkdir($sibling->copy . '/src/Plugins/Shop', 0o700, true);
+            file_put_contents($sibling->copy . '/src/Plugins/Shop/Shop.php', "<?php\n");
+
+            $r = $this->agent(
+                function (int $call) use ($own, $sibling): string|array {
+                    if ($call === 1) {
+                        $this->sessions->recordTrialRun('s', [
+                            'workspace' => $own->id,
+                            'operation' => 'make',
+                            'arguments_digest' => str_repeat('a', 64),
+                            'bounds' => TrialWorkspace::BOUNDS,
+                            'exit' => 0,
+                            'report' => [],
+                            'output_digest' => str_repeat('b', 64),
+                        ]);
+                        $this->sessions->start('other-session', 'Other', AutonomyMode::Auto);
+                        $this->sessions->recordTrialRun('other-session', [
+                            'workspace' => $sibling->id,
+                            'operation' => 'make',
+                            'arguments_digest' => str_repeat('a', 64),
+                            'bounds' => TrialWorkspace::BOUNDS,
+                            'exit' => 0,
+                            'report' => [],
+                            'output_digest' => str_repeat('b', 64),
+                        ]);
+                    }
+
+                    return $call <= 13 ? self::reads($call) : 'Done.';
+                },
+                root: $root,
+            );
+
+            self::assertSame('final_answer', $r['termination']['reason']);
+            $notices = array_values(array_filter($this->userTurns(), static fn (string $turn): bool => str_starts_with($turn, SeatFrontier::NOTICE_PREFIX)));
+            self::assertCount(1, $notices);
+            self::assertTrue(HouseGoesOn::isNotice($notices[0], 'steps_exhausted'));
+            self::assertStringContainsString('Open trials with unpromoted changes: ' . $own->id . ' (1 file: src/Plugins/Blog/Blog.php);', $notices[0]);
+            self::assertStringNotContainsString($sibling->id, $notices[0], 'sibling open trial must never leak into continuation notice');
+        } finally {
+            exec('rm -rf ' . escapeshellarg($root));
+        }
+    }
+
     /** One call to the only tool, as a model sends it. */
     private static function reads(int $call): array
     {
@@ -301,7 +355,7 @@ final class TheHouseGoesOnAfterAPauseTest extends TestCase
      *
      * @return array<string, mixed>
      */
-    private function agent(\Closure $script, AutonomyMode $mode = AutonomyMode::Auto, array $input = [], array $windows = [], string $result = 'read', bool $refuse = false, bool $ask = false, array $config = []): array
+    private function agent(\Closure $script, AutonomyMode $mode = AutonomyMode::Auto, array $input = [], array $windows = [], string $result = 'read', bool $refuse = false, bool $ask = false, array $config = [], ?string $root = null): array
     {
         $this->events = new InMemoryEventStore();
         $this->sessions = new SessionStore($this->events);
@@ -312,7 +366,7 @@ final class TheHouseGoesOnAfterAPauseTest extends TestCase
         if ($config !== []) {
             $container->registerService(Config::class, new Config($config));
         }
-        $kernel = Kernel::boot(['root' => \dirname(__DIR__, 2), 'container' => $container, 'toolRegistry' => new ToolRegistry(new NullLogger()), 'plugins' => []]);
+        $kernel = Kernel::boot(['root' => $root ?? \dirname(__DIR__, 2), 'container' => $container, 'toolRegistry' => new ToolRegistry(new NullLogger()), 'plugins' => []]);
         $container->registerService(Kernel::class, $kernel);
 
         $this->calls = 0;

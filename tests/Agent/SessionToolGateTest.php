@@ -798,6 +798,7 @@ final class SessionToolGateTest extends TestCase
     {
         $almacen = new SessionStore(new InMemoryEventStore());
         $almacen->start('s1', 'x', AutonomyMode::Auto);
+        $almacen->start('k', 'sub-task', AutonomyMode::Auto, parentId: 's1');
         $sesion = $almacen->load('s1');
         self::assertNotNull($sesion);
 

@@ -91,6 +91,41 @@ final class AuthoringWriteSetPolicy
     }
 
     /**
+     * Resolve attributable plugin paths for an unrestricted complete inline `implement` call,
+     * or null when the call cannot be bound cleanly to one canonical link-free plugin tree.
+     *
+     * @param array<string, mixed> $executionInput
+     *
+     * @return list<string>|null
+     */
+    public function inlineDiagnosticPaths(ToolContext $context, string $executionName, array $executionInput, TrialWorkspace $workspace): ?array
+    {
+        if (!$context->hasScope('*') || $executionName !== 'implement' || isset($executionInput['mode'])) {
+            return null;
+        }
+        $plugin = $executionInput['plugin'] ?? null;
+        if (!\is_string($plugin) || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) !== 1) {
+            return null;
+        }
+        $bound = TrialRouter::boundPlugin($workspace);
+        if ($bound !== null && $bound !== $plugin) {
+            return null;
+        }
+        try {
+            $this->requirePlugin($context, $plugin);
+            $paths = ['src/Plugins/' . $plugin, 'tests/Plugins/' . $plugin];
+            foreach ($paths as $path) {
+                CandidateTreeInspector::regularPath($this->root, $path);
+                CandidateTreeInspector::regularPath($workspace->copy, $path);
+            }
+
+            return $paths;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
      * Resolve the target plugin and confined `tests/Plugins/<Plugin>` path for a scoped `test` call.
      *
      * @param array<string, mixed> $arguments

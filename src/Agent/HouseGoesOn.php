@@ -52,6 +52,12 @@ final class HouseGoesOn
     /** The fact a continuation leaves in the session's stream, before the leg that follows. */
     public const EVENT = 'session.leg_continued';
 
+    private const OPEN_TRIALS_PREFIX = "\nOpen trials with unpromoted changes: ";
+
+    private const OPEN_TRIALS_SUFFIX = '; inspect, test, or promote before opening a new trial.';
+
+    private const OPEN_TRIALS_PATTERN = '/\Aw[a-f0-9]{16} \([1-9][0-9]* files?: [^\r\n()]+\)(?:, w[a-f0-9]{16} \([1-9][0-9]* files?: [^\r\n()]+\))*(?:, \+[1-9][0-9]* more)?\z/';
+
     /**
      * The steps the house gives the leg that follows — or null: it does not go on.
      *
@@ -86,13 +92,45 @@ final class HouseGoesOn
         return \is_string($why) && \in_array($why, self::AFTER, true) ? $why : '';
     }
 
-    /** What the house tells the leg that follows — its own notice, never a turn a reader could take for a person's. */
-    public static function notice(string $why): string
+    /**
+     * What the house tells the leg that follows — its own notice, never a turn a reader could take for a person's.
+     *
+     * @param list<array{workspace: string, files: list<string>}> $openTrials
+     */
+    public static function notice(string $why, array $openTrials = []): string
     {
-        return SeatFrontier::NOTICE_PREFIX . \sprintf(
+        $base = SeatFrontier::NOTICE_PREFIX . \sprintf(
             'The leg before this one paused because it ran out of %s, with the task unfinished. The house goes on with it by itself, under a written cap: continue the task from where it stands.',
             $why === 'context_budget_exhausted' ? 'window' : 'steps',
         );
+        $summary = OpenTrials::describe($openTrials);
+
+        return $summary === '' ? $base : $base . self::OPEN_TRIALS_PREFIX . $summary . self::OPEN_TRIALS_SUFFIX;
+    }
+
+    /**
+     * Whether `$text` is an exact automatic continuation notice emitted by the house for `$after`.
+     *
+     * Fails closed on unknown pause reasons or arbitrary user text appended after the canonical notice.
+     */
+    public static function isNotice(string $text, string $after): bool
+    {
+        if (!\in_array($after, self::AFTER, true)) {
+            return false;
+        }
+        $base = self::notice($after);
+        if ($text === $base) {
+            return true;
+        }
+        $prefix = $base . self::OPEN_TRIALS_PREFIX;
+        if (!str_starts_with($text, $prefix)
+            || !str_ends_with($text, self::OPEN_TRIALS_SUFFIX)
+            || \strlen($text) <= \strlen($prefix) + \strlen(self::OPEN_TRIALS_SUFFIX)) {
+            return false;
+        }
+        $body = substr($text, \strlen($prefix), -\strlen(self::OPEN_TRIALS_SUFFIX));
+
+        return preg_match(self::OPEN_TRIALS_PATTERN, $body) === 1;
     }
 
     /**

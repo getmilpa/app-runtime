@@ -136,8 +136,8 @@ final class StandingAsk
 
         return !($previous?->type === HouseGoesOn::EVENT
             && ($previous->payload['by'] ?? null) === 'house'
-            && \in_array($after, HouseGoesOn::AFTER, true)
-            && $content === HouseGoesOn::notice($after));
+            && \is_string($after)
+            && HouseGoesOn::isNotice($content, $after));
     }
 
     private static function humanTurn(Event $event): bool

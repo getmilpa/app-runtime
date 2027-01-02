@@ -41,9 +41,15 @@ final class OpenTrials
             return [];
         }
 
+        try {
+            $events = $sessions->stream($sessionId);
+        } catch (\Throwable) {
+            return [];
+        }
+
         $touched = [];
         $closed = [];
-        foreach ($sessions->stream($sessionId) as $event) {
+        foreach ($events as $event) {
             self::foldEvent($event, $touched, $closed);
         }
 
@@ -56,6 +62,46 @@ final class OpenTrials
         }
 
         return $open;
+    }
+
+    /**
+     * Formats open non-empty trials as a concise, bounded, single-line summary for notices and refusals.
+     *
+     * @param array<array-key, mixed> $openTrials
+     */
+    public static function describe(array $openTrials, int $maxTrials = 5, int $maxFiles = 5): string
+    {
+        $items = [];
+        foreach ($openTrials as $entry) {
+            if (!\is_array($entry)) {
+                continue;
+            }
+            $workspace = $entry['workspace'] ?? null;
+            $rawFiles = $entry['files'] ?? null;
+            if (!\is_string($workspace) || preg_match(TrialRouter::WORKSPACE_PATTERN, $workspace) !== 1 || !\is_array($rawFiles)) {
+                continue;
+            }
+            $files = [];
+            foreach ($rawFiles as $file) {
+                if (\is_string($file) && trim($file) !== '') {
+                    $files[] = strtr(trim($file), ["\r" => ' ', "\n" => ' ', '(' => '[', ')' => ']']);
+                }
+            }
+            if ($files === []) {
+                continue;
+            }
+            $count = \count($files);
+            $shown = \array_slice($files, 0, $maxFiles);
+            $listed = implode(', ', $shown) . ($count > $maxFiles ? ', +' . ($count - $maxFiles) . ' more' : '');
+            $items[] = \sprintf('%s (%d %s: %s)', $workspace, $count, $count === 1 ? 'file' : 'files', $listed);
+        }
+        if ($items === []) {
+            return '';
+        }
+        $total = \count($items);
+        $shown = \array_slice($items, 0, $maxTrials);
+
+        return implode(', ', $shown) . ($total > $maxTrials ? ', +' . ($total - $maxTrials) . ' more' : '');
     }
 
     /**

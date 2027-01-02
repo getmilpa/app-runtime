@@ -186,6 +186,7 @@ final class SessionToolGateRecoveryTest extends TestCase
             's-1',
             static fn (): array => throw new \LogicException('gate checks contracts without running children'),
         );
+        $this->store->start('s-1.sub-abc123', 'Child task', AutonomyMode::Auto, parentId: 's-1');
         $this->recordStall();
 
         // Without prior grant, agent_spawn and agent_resume reach confirmation (not progress recovery).

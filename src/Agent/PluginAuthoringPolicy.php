@@ -604,6 +604,18 @@ final class PluginAuthoringPolicy implements CallPolicy, OperationBoundary
     }
 
     /**
+     * Resolve attributable plugin paths for an unrestricted complete inline `implement` call, or null.
+     *
+     * @param array<string, mixed> $executionInput
+     *
+     * @return list<string>|null
+     */
+    public function inlineDiagnosticPaths(ToolContext $context, string $executionName, array $executionInput, TrialWorkspace $workspace): ?array
+    {
+        return $this->writeSet->inlineDiagnosticPaths($context, $executionName, $executionInput, $workspace);
+    }
+
+    /**
      * Resolve the target plugin and confined `tests/Plugins/<Plugin>` path for a scoped `test` call.
      *
      * @param array<string, mixed> $arguments

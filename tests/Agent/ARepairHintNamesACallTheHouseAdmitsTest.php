@@ -171,17 +171,31 @@ final class ARepairHintNamesACallTheHouseAdmitsTest extends TestCase
         self::assertNotNull($judge);
         self::assertStringContainsString('source.seq', $judge['next']);
 
-        // The terminal's unrestricted trial names no write set, so nothing binds the rejection to its proposal
-        // and the recorded door refuses it: the hint says the call that door's refusal leaves.
+        // An unrestricted caller with the authoring policy active also gets a recorded source for inline implement.
         $terminal = $this->house(['*']);
-        $unrecorded = $this->reject($terminal, 'container', 'class', 'inline');
+        $terminalRecorded = $this->reject($terminal, 'container', 'class', 'inline');
+        self::assertNotNull($terminalRecorded);
+        self::assertStringContainsString('source.seq', $terminalRecorded['next']);
+        self::assertStringContainsString('Repair the recorded proposal with edit', $terminalRecorded['next']);
+        $preparedTerminal = (new RecordedEdit($terminal['root'], $terminal['sessions']))->prepare([
+            'plugin' => 'Blog',
+            'class' => 'PostController',
+            'source' => ['session' => self::SESSION, 'seq' => $terminalRecorded['seq'], 'sha256' => hash('sha256', self::proposal('container', 'class'))],
+            'edits' => [['find' => self::defect('container'), 'replace' => self::REPAIRS['container']]],
+        ], $terminal['caller']);
+        self::assertStringContainsString(self::REPAIRS['container'], $preparedTerminal['input']['content']);
+
+        // Without an authoring policy, nothing binds the rejection to its proposal and the recorded door refuses it:
+        // the hint names the complete resubmit call that remains open.
+        $unpolicied = $this->house(['*'], withPolicy: false);
+        $unrecorded = $this->reject($unpolicied, 'container', 'class', 'inline');
         self::assertNotNull($unrecorded);
         self::assertStringNotContainsString('source.seq', $unrecorded['next']);
         self::assertStringContainsString('complete corrected file with implement', $unrecorded['next']);
         $this->expectExceptionMessage('no attributable rejection diagnostic');
-        (new RecordedEdit($terminal['root'], $terminal['sessions']))->prepare(['plugin' => 'Blog', 'class' => 'PostController',
+        (new RecordedEdit($unpolicied['root'], $unpolicied['sessions']))->prepare(['plugin' => 'Blog', 'class' => 'PostController',
             'source' => ['session' => self::SESSION, 'seq' => $unrecorded['seq'], 'sha256' => hash('sha256', self::proposal('container', 'class'))],
-            'edits' => [['find' => self::defect('container'), 'replace' => self::REPAIRS['container']]]], $terminal['caller']);
+            'edits' => [['find' => self::defect('container'), 'replace' => self::REPAIRS['container']]]], $unpolicied['caller']);
     }
 
     /** @return iterable<string, array{string, string}> */
@@ -295,7 +309,7 @@ final class ARepairHintNamesACallTheHouseAdmitsTest extends TestCase
      *
      * @return array{door: TrialAwareRegistry, sessions: SessionStore, root: string, caller: ToolContext}
      */
-    private function house(array $scopes): array
+    private function house(array $scopes, bool $withPolicy = true): array
     {
         $root = sys_get_temp_dir() . '/milpa-hint-' . bin2hex(random_bytes(5));
         $this->temporary[] = $root;
@@ -368,7 +382,9 @@ final class ARepairHintNamesACallTheHouseAdmitsTest extends TestCase
         $sessions = new SessionStore(new InMemoryEventStore());
         $sessions->start(self::SESSION, 'build the blog', AutonomyMode::Auto);
         $inner = new ToolRegistry(new NullLogger());
-        $inner->getPolicyGate()->setCallPolicy(new PluginAuthoringPolicy($root));
+        if ($withPolicy) {
+            $inner->getPolicyGate()->setCallPolicy(new PluginAuthoringPolicy($root));
+        }
         $operations = [];
         foreach (['implement' => ImplementHandler::class, 'edit' => EditHandler::class] as $name => $handler) {
             $inner->register($name, $name, ['type' => 'object'], static fn (): array => ['reached_the_host' => true]);

@@ -468,9 +468,10 @@ final class TrialAwareRegistry extends ForwardingToolRegistry
             }
         }
         $explicit = ($args['workspace'] ?? null) === $plan->workspace->id;
-        $authoring = AuthoringDiagnostic::prepare($executionName, $executionInput, $plan->workspace, $before, $paths, $explicit);
+        $diagnosticPaths = $paths ?? $policy?->inlineDiagnosticPaths($ctx, $executionName, $executionInput, $plan->workspace);
+        $authoring = AuthoringDiagnostic::prepare($executionName, $executionInput, $plan->workspace, $before, $diagnosticPaths, $explicit);
         // What binds no source is still a finding when the judge answers: the guard counts it, the recorded door does not open for it.
-        $finding = $paths !== null && $executionName === 'implement' ? null
+        $finding = $diagnosticPaths !== null && $executionName === 'implement' ? null
             : AuthoringDiagnostic::observe($executionName, $executionInput, $plan->workspace, $before, $paths);
         try {
             $run = $this->acrossTheJudge(

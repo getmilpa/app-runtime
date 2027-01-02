@@ -664,7 +664,7 @@ final class HouseObservedClosure
         $after = $previous?->payload['after'] ?? null;
 
         return $previous?->type === HouseGoesOn::EVENT && ($previous->payload['by'] ?? null) === 'house'
-            && \in_array($after, HouseGoesOn::AFTER, true) && $text === HouseGoesOn::notice($after);
+            && \is_string($after) && HouseGoesOn::isNotice($text, $after);
     }
 
     private static function closedWork(Event $event): bool

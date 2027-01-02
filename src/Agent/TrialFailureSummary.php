@@ -103,11 +103,14 @@ final class TrialFailureSummary
                     . 'judge goes green over a scaffold. Fill those first, in the order this refusal gives, '
                     . 'and send this same implement again.';
             }
-            // The construction judge can be right about the class and the cure still be elsewhere: what the
-            // constructor asks for is registered in the plugin, and that lands on its own, first.
-            $elsewhere = ($diagnostic['phase'] ?? null) === 'container'
-                ? ' If the cure is to register what the constructor asks for, land that first with edit on the plugin class.'
-                : '';
+            // The construction or behavioral judge can be right about the class and the cure still lie elsewhere:
+            // a missing container binding lands on the plugin class, and a contract change may require updating a
+            // collaborator or test in the same trial workspace first.
+            $elsewhere = match ($phase) {
+                'container' => ' If the cure is to register what the constructor asks for, land that first with edit on the plugin class.',
+                'behavior' => ' If the failing test expects the old contract or depends on a collaborator change, update the collaborator or the test class in the same trial workspace first, then re-apply.',
+                default => '',
+            };
             if (!$recorded) {
                 return 'Resubmit the complete corrected file with implement. This rejection is not a recorded '
                     . 'source: edit with source would be refused.' . $elsewhere;

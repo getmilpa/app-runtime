@@ -17,6 +17,7 @@ namespace Milpa\AppRuntime\Operations\Agent;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\HouseGoesOn;
 use Milpa\AppRuntime\Agent\LegWindow;
+use Milpa\AppRuntime\Agent\OpenTrials;
 use Milpa\Command\InvocationContext;
 use Milpa\EventStore\Event;
 use Milpa\ToolRuntime\Contracts\ToolContext;
@@ -73,7 +74,9 @@ final readonly class Invocation
                 seq: $events->nextSeq(),
             ));
             $before = $spent;
-            $result = ($this->leg)(['prompt' => HouseGoesOn::notice($why), 'session' => $session, 'steps' => $left], $caller, $authority);
+            $store = $this->host->sessionStore();
+            $openTrials = $store === null ? [] : OpenTrials::forSession($store, $session, $this->house->kernel()?->root() ?? $this->house->root());
+            $result = ($this->leg)(['prompt' => HouseGoesOn::notice($why, $openTrials), 'session' => $session, 'steps' => $left], $caller, $authority);
             $spent += self::stepsOf($result);
             $result['wentOn'] = ['times' => $times, 'after' => $why, 'stepsBefore' => $before, 'stepsInAll' => $spent];
         }
