@@ -106,7 +106,7 @@ final class ExerciseInput
      * Synthesize one value per required input from `$operation->inputSchema`, honoring `enum`, `format`,
      * `minLength`/`maxLength`, numeric bounds, `$observedId`, and `$observedValues`.
      *
-     * @param array<string, int|string> $observedValues
+     * @param array<string, mixed> $observedValues
      *
      * @return array<string, mixed>
      */
@@ -127,59 +127,144 @@ final class ExerciseInput
     }
 
     /**
-     * @param array<string, mixed>      $declared
-     * @param array<string, int|string> $observedValues
+     * Validates a candidate value against declared `type`, `format`, UTF-8 string length bounds,
+     * and numeric bounds (`minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`).
+     *
+     * @param array<string, mixed> $declared
+     */
+    public static function satisfiesSchema(mixed $value, array $declared): bool
+    {
+        if (!self::matchesType($value, $declared['type'] ?? null)) {
+            return false;
+        }
+        if (\is_int($value) || \is_float($value)) {
+            return self::satisfiesNumericBounds($value, $declared);
+        }
+        if (\is_string($value)) {
+            return self::satisfiesStringConstraints($value, $declared);
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<string, mixed> $declared
+     * @param array<string, mixed> $observedValues
      */
     private static function valueForField(string $name, array $declared, int|string|null $observedId, array $observedValues): mixed
     {
         if (\is_array($declared['enum'] ?? null) && $declared['enum'] !== []) {
-            return array_values($declared['enum'])[0];
+            $members = array_values($declared['enum']);
+            foreach ($members as $member) {
+                if (self::satisfiesSchema($member, $declared)) {
+                    return $member;
+                }
+            }
+
+            return $members[0];
         }
         $type = $declared['type'] ?? null;
         $type = \is_array($type) ? (array_values(array_diff($type, ['null']))[0] ?? null) : $type;
-        $isIdField = $observedId !== null && ($name === 'id' || str_ends_with($name, '_id') || str_ends_with($name, 'Id'));
 
         return match (true) {
             $type === 'boolean' => true,
-            $type === 'integer', $type === 'number' => $isIdField && (\is_int($observedId) || ctype_digit((string) $observedId))
-                ? (int) $observedId
-                : self::numberValue($declared, $type === 'integer'),
+            $type === 'integer', $type === 'number' => self::numericFieldValue($name, $declared, $type === 'integer', $observedId, $observedValues),
             $type === 'array', $type === 'object' => [],
-            default => self::stringValue($name, $declared, $isIdField ? (string) $observedId : null, $observedValues),
+            default => self::stringValue($name, $declared, $observedId, $observedValues),
         };
+    }
+
+    /**
+     * @param array<string, mixed> $declared
+     * @param array<string, mixed> $observedValues
+     */
+    private static function numericFieldValue(string $name, array $declared, bool $isInteger, int|string|null $observedId, array $observedValues): int|float
+    {
+        foreach (self::idCandidates($name, $observedId, $observedValues) as $rawId) {
+            if (\is_int($rawId) || ctype_digit($rawId)) {
+                $candidate = (int) $rawId;
+                if (self::satisfiesSchema($candidate, $declared)) {
+                    return $candidate;
+                }
+            }
+        }
+
+        return self::numberValue($declared, $isInteger);
+    }
+
+    /**
+     * @param array<string, mixed> $observedValues
+     *
+     * @return list<int|string>
+     */
+    private static function idCandidates(string $name, int|string|null $observedId, array $observedValues): array
+    {
+        $candidates = [];
+        if ($name === 'id') {
+            if ($observedId !== null) {
+                $candidates[] = $observedId;
+            }
+        } elseif (str_ends_with($name, '_id') || str_ends_with($name, 'Id')) {
+            $parentId = $observedValues['parent_id'] ?? null;
+            if (\is_int($parentId) || (\is_string($parentId) && $parentId !== '')) {
+                $candidates[] = $parentId;
+            }
+            if ($observedId !== null) {
+                $candidates[] = $observedId;
+            }
+        }
+
+        return $candidates;
     }
 
     /** @param array<string, mixed> $declared */
     private static function numberValue(array $declared, bool $isInteger): int|float
     {
+        if (self::satisfiesNumericBounds(7, $declared)) {
+            return 7;
+        }
         $min = self::finiteNumber($declared['minimum'] ?? null);
         $exMin = self::finiteNumber($declared['exclusiveMinimum'] ?? null);
         $max = self::finiteNumber($declared['maximum'] ?? null);
         $exMax = self::finiteNumber($declared['exclusiveMaximum'] ?? null);
-        $defaultFits = ($min === null || 7 >= $min)
-            && ($exMin === null || 7 > $exMin)
-            && ($max === null || 7 <= $max)
-            && ($exMax === null || 7 < $exMax);
-        if ($defaultFits) {
-            return 7;
-        }
-        if ($isInteger) {
-            return self::boundedInteger($min, $exMin, $max, $exMax);
-        }
 
-        return self::boundedFloat($min, $exMin, $max, $exMax);
+        return $isInteger
+            ? self::boundedInteger($min, $exMin, $max, $exMax)
+            : self::boundedFloat($min, $exMin, $max, $exMax);
     }
 
     private static function boundedInteger(int|float|null $min, int|float|null $exMin, int|float|null $max, int|float|null $exMax): int
     {
-        $lows = array_filter([
-            $min !== null ? (int) ceil($min) : null,
-            $exMin !== null ? (int) floor($exMin) + 1 : null,
-        ], 'is_int');
-        $highs = array_filter([
-            $max !== null ? (int) floor($max) : null,
-            $exMax !== null ? (int) ceil($exMax) - 1 : null,
-        ], 'is_int');
+        $lows = [];
+        if ($min !== null) {
+            $cand = self::intLowerFromMin($min);
+            if ($cand === null) {
+                return 7;
+            }
+            $lows[] = $cand;
+        }
+        if ($exMin !== null) {
+            $cand = self::intLowerFromExMin($exMin);
+            if ($cand === null) {
+                return 7;
+            }
+            $lows[] = $cand;
+        }
+        $highs = [];
+        if ($max !== null) {
+            $cand = self::intUpperFromMax($max);
+            if ($cand === null) {
+                return 7;
+            }
+            $highs[] = $cand;
+        }
+        if ($exMax !== null) {
+            $cand = self::intUpperFromExMax($exMax);
+            if ($cand === null) {
+                return 7;
+            }
+            $highs[] = $cand;
+        }
         $low = $lows === [] ? null : max($lows);
         $high = $highs === [] ? null : min($highs);
         if ($low !== null && $high !== null && $low > $high) {
@@ -189,20 +274,70 @@ final class ExerciseInput
         return $low ?? $high ?? 7;
     }
 
+    private static function intLowerFromMin(int|float $min): ?int
+    {
+        if (\is_int($min)) {
+            return $min;
+        }
+        $ceil = ceil($min);
+        if ($ceil >= (float) \PHP_INT_MAX) {
+            return null;
+        }
+
+        return $ceil <= (float) \PHP_INT_MIN ? \PHP_INT_MIN : (int) $ceil;
+    }
+
+    private static function intLowerFromExMin(int|float $exMin): ?int
+    {
+        if (\is_int($exMin)) {
+            return $exMin === \PHP_INT_MAX ? null : $exMin + 1;
+        }
+        $floor = floor($exMin);
+        if ($floor >= (float) \PHP_INT_MAX) {
+            return null;
+        }
+        if ($floor < (float) \PHP_INT_MIN) {
+            return \PHP_INT_MIN;
+        }
+        $cand = (int) $floor;
+
+        return $cand === \PHP_INT_MAX ? null : $cand + 1;
+    }
+
+    private static function intUpperFromMax(int|float $max): ?int
+    {
+        if (\is_int($max)) {
+            return $max;
+        }
+        $floor = floor($max);
+        if ($floor < (float) \PHP_INT_MIN) {
+            return null;
+        }
+
+        return $floor >= (float) \PHP_INT_MAX ? \PHP_INT_MAX : (int) $floor;
+    }
+
+    private static function intUpperFromExMax(int|float $exMax): ?int
+    {
+        if (\is_int($exMax)) {
+            return $exMax === \PHP_INT_MIN ? null : $exMax - 1;
+        }
+        $ceil = ceil($exMax);
+        if ($ceil <= (float) \PHP_INT_MIN) {
+            return null;
+        }
+        if ($ceil >= (float) \PHP_INT_MAX) {
+            return \PHP_INT_MAX;
+        }
+        $cand = (int) $ceil;
+
+        return $cand === \PHP_INT_MIN ? null : $cand - 1;
+    }
+
     private static function boundedFloat(int|float|null $min, int|float|null $exMin, int|float|null $max, int|float|null $exMax): int|float
     {
-        [$lowVal, $lowStrict] = match (true) {
-            $min !== null && $exMin !== null => $exMin >= $min ? [$exMin, true] : [$min, false],
-            $exMin !== null => [$exMin, true],
-            $min !== null => [$min, false],
-            default => [null, false],
-        };
-        [$highVal, $highStrict] = match (true) {
-            $max !== null && $exMax !== null => $exMax <= $max ? [$exMax, true] : [$max, false],
-            $exMax !== null => [$exMax, true],
-            $max !== null => [$max, false],
-            default => [null, false],
-        };
+        [$lowVal, $lowStrict] = self::tighterLower($min, $exMin);
+        [$highVal, $highStrict] = self::tighterUpper($max, $exMax);
         if ($lowVal !== null && $highVal !== null && ($lowVal > $highVal || ($lowVal == $highVal && ($lowStrict || $highStrict)))) {
             return 7;
         }
@@ -210,73 +345,198 @@ final class ExerciseInput
             return $lowVal;
         }
         if ($lowVal !== null) {
-            if ($highVal === null) {
-                return $lowVal + 1;
-            }
-            $step = $lowVal + 1;
-
-            return (!$highStrict && $step <= $highVal) || ($highStrict && $step < $highVal) ? $step : ($lowVal + $highVal) / 2;
+            return self::stepAbove($lowVal, $highVal, $highStrict);
         }
         if ($highVal !== null) {
-            return $highStrict ? $highVal - 1 : $highVal;
+            return $highStrict ? self::stepBelow($highVal) : $highVal;
         }
 
         return 7;
     }
 
-    /**
-     * @param array<string, mixed>      $declared
-     * @param array<string, int|string> $observedValues
-     */
-    private static function stringValue(string $name, array $declared, ?string $idValue, array $observedValues): string
+    /** @return array{0: int|float|null, 1: bool} */
+    private static function tighterLower(int|float|null $min, int|float|null $exMin): array
     {
-        if ($idValue !== null) {
-            return $idValue;
+        return match (true) {
+            $min !== null && $exMin !== null => $exMin >= $min ? [$exMin, true] : [$min, false],
+            $exMin !== null => [$exMin, true],
+            $min !== null => [$min, false],
+            default => [null, false],
+        };
+    }
+
+    /** @return array{0: int|float|null, 1: bool} */
+    private static function tighterUpper(int|float|null $max, int|float|null $exMax): array
+    {
+        return match (true) {
+            $max !== null && $exMax !== null => $exMax <= $max ? [$exMax, true] : [$max, false],
+            $exMax !== null => [$exMax, true],
+            $max !== null => [$max, false],
+            default => [null, false],
+        };
+    }
+
+    private static function stepAbove(int|float $low, int|float|null $high, bool $highStrict): int|float
+    {
+        $delta = max(1.0, abs((float) $low) * 1e-12);
+        $step = $low + $delta;
+        if ($step <= $low) {
+            $step = $low + max(1.0, abs((float) $low) * 1e-6);
         }
-        $formatted = self::formattedString($declared['format'] ?? null);
-        if ($formatted !== null) {
-            return $formatted;
+        if ($high === null) {
+            return is_finite((float) $step) && $step > $low ? $step : 7;
         }
-        $observed = self::observedValueFor($name, $observedValues);
-        if ($observed !== null) {
-            return $observed;
+        $candidates = [$step, ($low + $high) / 2, ...(!$highStrict ? [$high] : [])];
+        foreach ($candidates as $cand) {
+            if (is_finite((float) $cand) && $cand > $low && ($highStrict ? $cand < $high : $cand <= $high)) {
+                return $cand;
+            }
+        }
+
+        return 7;
+    }
+
+    private static function stepBelow(int|float $high): int|float
+    {
+        $delta = max(1.0, abs((float) $high) * 1e-12);
+        $step = $high - $delta;
+        if ($step >= $high) {
+            $step = $high - max(1.0, abs((float) $high) * 1e-6);
+        }
+
+        return is_finite((float) $step) && $step < $high ? $step : 7;
+    }
+
+    /**
+     * @param array<string, mixed> $declared
+     * @param array<string, mixed> $observedValues
+     */
+    private static function stringValue(string $name, array $declared, int|string|null $observedId, array $observedValues): string
+    {
+        foreach (self::idCandidates($name, $observedId, $observedValues) as $rawId) {
+            $idString = (string) $rawId;
+            if (self::satisfiesSchema($idString, $declared)) {
+                return $idString;
+            }
+        }
+        $formatCandidates = self::formatCandidates($declared['format'] ?? null, $declared);
+        if ($formatCandidates !== []) {
+            foreach ($formatCandidates as $candidate) {
+                if (self::satisfiesSchema($candidate, $declared)) {
+                    return $candidate;
+                }
+            }
+
+            return $formatCandidates[0];
+        }
+        foreach (self::observedStringCandidates($name, $observedValues) as $observed) {
+            if (self::satisfiesSchema($observed, $declared)) {
+                return $observed;
+            }
         }
 
         return self::boundedString($declared);
     }
 
-    private static function formattedString(mixed $raw): ?string
+    /**
+     * @param array<string, mixed> $declared
+     *
+     * @return list<string>
+     */
+    private static function formatCandidates(mixed $raw, array $declared): array
     {
         if (!\is_string($raw)) {
-            return null;
+            return [];
         }
+        $min = \is_int($declared['minLength'] ?? null) && $declared['minLength'] >= 0 ? $declared['minLength'] : null;
 
         return match (strtolower(trim($raw))) {
-            'email', 'idn-email' => 'exercise@example.test',
-            'date-time' => '2026-01-01T00:00:00+00:00',
-            'date' => '2026-01-01',
-            'time' => '00:00:00',
-            'uri', 'url', 'iri' => 'https://example.test',
-            'uuid' => '00000000-0000-4000-8000-000000000001',
-            'ipv4' => '192.0.2.1',
-            'ipv6' => '2001:db8::1',
-            default => null,
+            'email', 'idn-email' => ['exercise@example.test', 'a@b.test', 'a@b.co', 'a@b.c', ...self::sizedEmails($min)],
+            'date-time' => ['2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00Z'],
+            'date' => ['2026-01-01'],
+            'time' => ['00:00:00'],
+            'uri', 'url', 'iri' => ['https://example.test', 'https://a.co', 'http://a.b', ...self::sizedUris($min)],
+            'uuid' => ['00000000-0000-4000-8000-000000000001'],
+            'ipv4' => ['192.0.2.1', '1.1.1.1'],
+            'ipv6' => ['2001:db8::1', '::1'],
+            default => [],
         };
     }
 
-    /** @param array<string, int|string> $observedValues */
-    private static function observedValueFor(string $name, array $observedValues): ?string
+    /** @return list<string> */
+    private static function sizedEmails(?int $min): array
     {
-        if (isset($observedValues[$name]) && trim((string) $observedValues[$name]) !== '') {
-            return (string) $observedValues[$name];
+        if ($min === null) {
+            return [];
         }
-        if (isset($observedValues['slug'])
-            && trim((string) $observedValues['slug']) !== ''
-            && ($name === 'slug' || str_ends_with($name, '_slug') || str_ends_with($name, 'Slug'))) {
-            return (string) $observedValues['slug'];
+        $target = min($min, self::MAX_SYNTHETIC_LENGTH);
+        $out = [];
+        foreach (['@b.test', '@b.co', '@b.c'] as $suffix) {
+            $localLen = min(64, max(1, $target - \strlen($suffix)));
+            $candidate = str_repeat('a', $localLen) . $suffix;
+            if (\strlen($candidate) < $target) {
+                $extra = min(63, $target - \strlen($candidate) - 1);
+                if ($extra >= 1) {
+                    $candidate = str_repeat('a', $localLen) . '@' . str_repeat('b', $extra) . '.' . substr($suffix, 1);
+                }
+            }
+            $out[] = $candidate;
         }
 
-        return null;
+        return $out;
+    }
+
+    /** @return list<string> */
+    private static function sizedUris(?int $min): array
+    {
+        if ($min === null) {
+            return [];
+        }
+        $target = min($min, self::MAX_SYNTHETIC_LENGTH);
+        $out = [];
+        foreach (['https://a.co/', 'http://a.b/'] as $prefix) {
+            $pad = max(0, $target - \strlen($prefix));
+            $out[] = $prefix . str_repeat('a', $pad);
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param array<string, mixed> $observedValues
+     *
+     * @return list<string>
+     */
+    private static function observedStringCandidates(string $name, array $observedValues): array
+    {
+        $candidates = [];
+        $add = static function (mixed $raw) use (&$candidates): void {
+            $val = self::scalarString($raw);
+            if ($val !== null) {
+                $candidates[] = $val;
+            }
+        };
+        if ($name === 'slug') {
+            $add($observedValues['slug'] ?? null);
+            $add($observedValues['parent_slug'] ?? null);
+        } elseif (str_ends_with($name, '_slug') || str_ends_with($name, 'Slug')) {
+            $add($observedValues[$name] ?? null);
+            $add($observedValues['parent_slug'] ?? null);
+            $add($observedValues['slug'] ?? null);
+        } else {
+            $add($observedValues[$name] ?? null);
+        }
+
+        return $candidates;
+    }
+
+    private static function scalarString(mixed $raw): ?string
+    {
+        if (\is_int($raw)) {
+            return (string) $raw;
+        }
+
+        return self::nonEmptyString($raw);
     }
 
     /** @param array<string, mixed> $declared */
@@ -288,14 +548,83 @@ final class ExerciseInput
             return '7';
         }
         $val = '7';
-        if ($min !== null && \strlen($val) < $min) {
+        if ($min !== null && mb_strlen($val, 'UTF-8') < $min) {
             $val = str_pad($val, min($min, self::MAX_SYNTHETIC_LENGTH), 'a');
         }
-        if ($max !== null && \strlen($val) > $max) {
-            $val = substr($val, 0, $max);
+        if ($max !== null && mb_strlen($val, 'UTF-8') > $max) {
+            $val = mb_substr($val, 0, $max, 'UTF-8');
         }
 
         return $val;
+    }
+
+    private static function matchesType(mixed $value, mixed $declaredType): bool
+    {
+        if ($declaredType === null) {
+            return true;
+        }
+        $types = \is_array($declaredType) ? $declaredType : (\is_string($declaredType) ? [$declaredType] : []);
+        if ($types === []) {
+            return true;
+        }
+        foreach ($types as $type) {
+            if (!\is_string($type)) {
+                continue;
+            }
+            $ok = match ($type) {
+                'null' => $value === null,
+                'boolean' => \is_bool($value),
+                'integer' => \is_int($value),
+                'number' => \is_int($value) || \is_float($value),
+                'string' => \is_string($value),
+                'array' => \is_array($value) && array_is_list($value),
+                'object' => \is_array($value),
+                default => true,
+            };
+            if ($ok) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @param array<string, mixed> $declared */
+    private static function satisfiesNumericBounds(int|float $value, array $declared): bool
+    {
+        $min = self::finiteNumber($declared['minimum'] ?? null);
+        $exMin = self::finiteNumber($declared['exclusiveMinimum'] ?? null);
+        $max = self::finiteNumber($declared['maximum'] ?? null);
+        $exMax = self::finiteNumber($declared['exclusiveMaximum'] ?? null);
+
+        return ($min === null || $value >= $min)
+            && ($exMin === null || $value > $exMin)
+            && ($max === null || $value <= $max)
+            && ($exMax === null || $value < $exMax);
+    }
+
+    /** @param array<string, mixed> $declared */
+    private static function satisfiesStringConstraints(string $value, array $declared): bool
+    {
+        $len = mb_strlen($value, 'UTF-8');
+        $min = \is_int($declared['minLength'] ?? null) && $declared['minLength'] >= 0 ? $declared['minLength'] : null;
+        $max = \is_int($declared['maxLength'] ?? null) && $declared['maxLength'] >= 0 ? $declared['maxLength'] : null;
+        if (($min !== null && $len < $min) || ($max !== null && $len > $max)) {
+            return false;
+        }
+        $format = \is_string($declared['format'] ?? null) ? strtolower(trim($declared['format'])) : '';
+
+        return match ($format) {
+            'email', 'idn-email' => filter_var($value, \FILTER_VALIDATE_EMAIL) !== false,
+            'uuid' => preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $value) === 1,
+            'date' => preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $value) === 1,
+            'time' => preg_match('/\A\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?\z/i', $value) === 1,
+            'date-time' => preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\z/i', $value) === 1,
+            'uri', 'url', 'iri' => preg_match('/\Ahttps?:\/\/\S+\z/i', $value) === 1,
+            'ipv4' => filter_var($value, \FILTER_VALIDATE_IP, \FILTER_FLAG_IPV4) !== false,
+            'ipv6' => filter_var($value, \FILTER_VALIDATE_IP, \FILTER_FLAG_IPV6) !== false,
+            default => true,
+        };
     }
 
     private static function finiteNumber(mixed $value): int|float|null
@@ -305,6 +634,11 @@ final class ExerciseInput
 
     private static function nonEmptyString(mixed $value): ?string
     {
-        return \is_string($value) && trim($value) !== '' ? $value : null;
+        if (!\is_string($value)) {
+            return null;
+        }
+        $hasGraph = @preg_match('/\S/u', $value);
+
+        return ($hasGraph === 1 || ($hasGraph === false && trim($value) !== '')) ? $value : null;
     }
 }

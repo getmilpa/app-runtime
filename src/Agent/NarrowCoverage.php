@@ -38,13 +38,12 @@ final class NarrowCoverage
      */
     public static function of(array $evidence, ?array $observation, ?array $stream): ?array
     {
-        if ($observation !== null && !isset($observation['capability'])) {
-            $subjectKey = strtolower(trim($observation['subject'], '/'));
-
-            return array_filter($evidence, static fn ($e): bool => $e->kind !== EvidenceKind::ScreenServed || strtolower(trim($e->reference, '/')) !== $subjectKey) !== []
-                ? null
-                : ['screen:' . $subjectKey, 'the observed ' . (str_starts_with($observation['subject'], '/') ? 'route' : 'screen') . " «{$observation['subject']}» (seq {$observation['seq']})"];
-        }
+        $observed = $observation !== null && !isset($observation['capability'])
+            ? [
+                'screen:' . strtolower(trim($observation['subject'], '/')),
+                'the observed ' . (str_starts_with($observation['subject'], '/') ? 'route' : 'screen') . " «{$observation['subject']}» (seq {$observation['seq']})",
+            ]
+            : null;
         $key = $label = null;
         foreach ($evidence as $entry) {
             $ref = trim($entry->reference);
@@ -58,6 +57,9 @@ final class NarrowCoverage
                 return null;
             }
             [$key, $label] = $current;
+        }
+        if ($observed !== null && $key === $observed[0]) {
+            $label = $observed[1];
         }
 
         return [$key, $label];

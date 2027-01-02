@@ -17,14 +17,27 @@ namespace Milpa\AppRuntime\Tests\Agent;
 use Milpa\Agent\AutonomyMode;
 use Milpa\Agent\SessionStore;
 use Milpa\AppRuntime\Agent\CapabilityExercise;
+use Milpa\AppRuntime\Agent\ExerciseInput;
+use Milpa\AppRuntime\Agent\SiblingPriming;
+use Milpa\AppRuntime\Agent\TrialRouter;
 use Milpa\AppRuntime\Agent\TrialRunner;
+use Milpa\AppRuntime\Operations\Agent\HouseAccess;
+use Milpa\AppRuntime\Operations\Agent\LegSettings;
+use Milpa\AppRuntime\Operations\Agent\SessionClosure;
+use Milpa\AppRuntime\Operations\Agent\ToolTable;
+use Milpa\AppRuntime\Operations\Agent\TurnMemo;
+use Milpa\AppRuntime\Tests\Fixtures\AgentHouse;
 use Milpa\Command\Operation;
 use Milpa\EventStore\InMemoryEventStore;
+use Milpa\Runtime\Kernel;
+use Milpa\ToolRuntime\ToolRegistry;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
 
 /**
  * Schema-aware {@see CapabilityExercise::inputFor()}, {@see CapabilityExercise::extractSlug()}, and
- * sibling-plugin prerequisite priming in {@see CapabilityExercise::of()} (getmilpa/framework#308).
+ * creator-only isolated sibling-plugin prerequisite priming in {@see CapabilityExercise::of()}
+ * and {@see SessionClosure::atTheEnd()} (getmilpa/framework#308).
  */
 final class SchemaAwareAndSiblingPrimedExerciseTest extends TestCase
 {
@@ -44,7 +57,7 @@ final class SchemaAwareAndSiblingPrimedExerciseTest extends TestCase
         }
     }
 
-    public function testExtractSlugReadsTopLevelNestedListAndSuffixedKeys(): void
+    public function testExtractSlugReadsTopLevelNestedListSuffixedKeysAndRejectsUnicodeWhitespace(): void
     {
         self::assertSame('acme-1', CapabilityExercise::extractSlug(['ok' => true, 'slug' => 'acme-1']));
         self::assertSame('club-7', CapabilityExercise::extractSlug(['ok' => true, 'academy' => ['slug' => 'club-7']]));
@@ -53,12 +66,13 @@ final class SchemaAwareAndSiblingPrimedExerciseTest extends TestCase
         self::assertSame('team-4', CapabilityExercise::extractSlug(['ok' => true, 'academySlug' => 'team-4']));
         self::assertNull(CapabilityExercise::extractSlug(['ok' => true, 'slug' => '']));
         self::assertNull(CapabilityExercise::extractSlug(['ok' => true, 'slug' => '   ']));
+        self::assertNull(CapabilityExercise::extractSlug(['ok' => true, 'slug' => "\u{00A0}\u{2003}"]));
         self::assertNull(CapabilityExercise::extractSlug(['ok' => true, 'slug' => 123]));
         self::assertNull(CapabilityExercise::extractSlug(['ok' => true, 'id' => 1]));
         self::assertNull(CapabilityExercise::extractSlug('not-an-array'));
     }
 
-    public function testInputForHonorsJsonSchemaFormatsLengthBoundsNumericBoundsAndObservedValues(): void
+    public function testInputForHonorsCombinedSchemaConstraintsExact64BitIntsAndObservedValidation(): void
     {
         $op = new Operation(
             name: 'members:register',
@@ -68,11 +82,16 @@ final class SchemaAwareAndSiblingPrimedExerciseTest extends TestCase
                 'type' => 'object',
                 'properties' => [
                     'email' => ['type' => 'string', 'format' => 'email'],
+                    'shortEmail' => ['type' => 'string', 'format' => 'email', 'maxLength' => 12],
+                    'sizedEmail' => ['type' => 'string', 'format' => 'email', 'minLength' => 10, 'maxLength' => 12],
                     'idnEmail' => ['type' => 'string', 'format' => 'IDN-EMAIL'],
                     'createdAt' => ['type' => 'string', 'format' => 'Date-Time'],
+                    'exactDateTime24' => ['type' => 'string', 'format' => 'date-time', 'minLength' => 24, 'maxLength' => 24],
                     'birthDate' => ['type' => 'string', 'format' => 'date'],
                     'startsAt' => ['type' => 'string', 'format' => 'time'],
                     'website' => ['type' => 'string', 'format' => 'uri'],
+                    'shortUri' => ['type' => 'string', 'format' => 'uri', 'maxLength' => 12],
+                    'sizedUri' => ['type' => 'string', 'format' => 'uri', 'minLength' => 13, 'maxLength' => 18],
                     'callback' => ['type' => 'string', 'format' => 'url'],
                     'iriLink' => ['type' => 'string', 'format' => 'iri'],
                     'token' => ['type' => 'string', 'format' => 'uuid'],
@@ -83,6 +102,7 @@ final class SchemaAwareAndSiblingPrimedExerciseTest extends TestCase
                     'bounded' => ['type' => 'string', 'minLength' => 3, 'maxLength' => 5],
                     'emptyMax' => ['type' => 'string', 'maxLength' => 0],
                     'badStrBounds' => ['type' => 'string', 'minLength' => 10, 'maxLength' => 2],
+                    'filteredEnum' => ['type' => 'string', 'enum' => ['', 'good'], 'minLength' => 1],
                     'defaultInt' => ['type' => 'integer'],
                     'inRangeInt' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100],
                     'minInt' => ['type' => 'integer', 'minimum' => 10],
@@ -91,42 +111,63 @@ final class SchemaAwareAndSiblingPrimedExerciseTest extends TestCase
                     'exMaxInt' => ['type' => 'integer', 'exclusiveMaximum' => 5],
                     'narrowInt' => ['type' => 'integer', 'minimum' => 2, 'maximum' => 4],
                     'badIntBounds' => ['type' => 'integer', 'minimum' => 10, 'maximum' => 5],
+                    'exactInt64' => ['type' => 'integer', 'minimum' => 9007199254740993],
+                    'maxInt64Range' => ['type' => 'integer', 'minimum' => 10, 'maximum' => \PHP_INT_MAX],
+                    'nearMaxInt64' => ['type' => 'integer', 'exclusiveMinimum' => \PHP_INT_MAX - 1],
+                    'overflowExMinInt64' => ['type' => 'integer', 'exclusiveMinimum' => \PHP_INT_MAX],
                     'minFloat' => ['type' => 'number', 'minimum' => 10.5],
                     'maxFloat' => ['type' => 'number', 'maximum' => 2.5],
                     'openUnitFloat' => ['type' => 'number', 'exclusiveMinimum' => 0, 'exclusiveMaximum' => 1],
+                    'tightExMinFloat' => ['type' => 'number', 'exclusiveMinimum' => 1.0, 'maximum' => 1.0000000000000002],
+                    'hugeExMinFloat' => ['type' => 'number', 'exclusiveMinimum' => 1e20],
                     'badFloatBounds' => ['type' => 'number', 'exclusiveMinimum' => 5, 'maximum' => 5],
                     'org_slug' => ['type' => 'string'],
+                    'short_slug' => ['type' => 'string', 'maxLength' => 3],
                     'academySlug' => ['type' => 'string'],
                     'slug' => ['type' => 'string'],
                     'enum_slug' => ['type' => 'string', 'enum' => ['fixed-slug']],
                     'uri_slug' => ['type' => 'string', 'format' => 'uri'],
                     'id' => ['type' => 'string'],
                     'org_id' => ['type' => 'integer'],
+                    'bounded_id' => ['type' => 'integer', 'minimum' => 50],
+                    'uuid_id' => ['type' => 'string', 'format' => 'uuid'],
+                    'email_id' => ['type' => 'string', 'format' => 'email'],
                 ],
                 'required' => [
-                    'email', 'idnEmail', 'createdAt', 'birthDate', 'startsAt', 'website', 'callback', 'iriLink',
-                    'token', 'ipv4', 'ipv6', 'plain', 'padded', 'bounded', 'emptyMax', 'badStrBounds',
-                    'defaultInt', 'inRangeInt', 'minInt', 'exMinInt', 'maxInt', 'exMaxInt', 'narrowInt', 'badIntBounds',
-                    'minFloat', 'maxFloat', 'openUnitFloat', 'badFloatBounds',
-                    'org_slug', 'academySlug', 'slug', 'enum_slug', 'uri_slug', 'id', 'org_id',
+                    'email', 'shortEmail', 'sizedEmail', 'idnEmail', 'createdAt', 'exactDateTime24', 'birthDate',
+                    'startsAt', 'website', 'shortUri', 'sizedUri', 'callback', 'iriLink', 'token', 'ipv4', 'ipv6',
+                    'plain', 'padded', 'bounded', 'emptyMax', 'badStrBounds', 'filteredEnum', 'defaultInt', 'inRangeInt',
+                    'minInt', 'exMinInt', 'maxInt', 'exMaxInt', 'narrowInt', 'badIntBounds', 'exactInt64', 'maxInt64Range',
+                    'nearMaxInt64', 'overflowExMinInt64', 'minFloat', 'maxFloat', 'openUnitFloat', 'tightExMinFloat',
+                    'hugeExMinFloat', 'badFloatBounds', 'org_slug', 'short_slug', 'academySlug', 'slug', 'enum_slug',
+                    'uri_slug', 'id', 'org_id', 'bounded_id', 'uuid_id', 'email_id',
                 ],
             ],
         );
 
         $input = CapabilityExercise::inputFor($op, observedId: 42, observedValues: ['slug' => 'acme-1']);
 
-        // Formats (case-insensitive).
+        // Formats & combined format+length constraints.
         self::assertSame('exercise@example.test', $input['email']);
+        self::assertSame('a@b.test', $input['shortEmail']);
+        self::assertTrue(ExerciseInput::satisfiesSchema($input['sizedEmail'], ['type' => 'string', 'format' => 'email', 'minLength' => 10, 'maxLength' => 12]));
         self::assertSame('exercise@example.test', $input['idnEmail']);
         self::assertSame('2026-01-01T00:00:00+00:00', $input['createdAt']);
+        self::assertSame('2026-01-01T00:00:00.000Z', $input['exactDateTime24']);
+        self::assertTrue(ExerciseInput::satisfiesSchema($input['exactDateTime24'], ['type' => 'string', 'format' => 'date-time', 'minLength' => 24, 'maxLength' => 24]));
         self::assertSame('2026-01-01', $input['birthDate']);
         self::assertSame('00:00:00', $input['startsAt']);
         self::assertSame('https://example.test', $input['website']);
+        self::assertSame('https://a.co', $input['shortUri']);
+        self::assertTrue(ExerciseInput::satisfiesSchema($input['sizedUri'], ['type' => 'string', 'format' => 'uri', 'minLength' => 13, 'maxLength' => 18]));
         self::assertSame('https://example.test', $input['callback']);
         self::assertSame('https://example.test', $input['iriLink']);
         self::assertSame('00000000-0000-4000-8000-000000000001', $input['token']);
         self::assertSame('192.0.2.1', $input['ipv4']);
         self::assertSame('2001:db8::1', $input['ipv6']);
+
+        // Enum filtered by schema constraints.
+        self::assertSame('good', $input['filteredEnum']);
 
         // String length bounds (unconstrained stays '7'; contradictory fails safe to '7').
         self::assertSame('7', $input['plain']);
@@ -136,7 +177,7 @@ final class SchemaAwareAndSiblingPrimedExerciseTest extends TestCase
         self::assertSame('', $input['emptyMax']);
         self::assertSame('7', $input['badStrBounds']);
 
-        // Numeric bounds (in-range stays 7; contradictory fails safe to 7).
+        // Exact 64-bit integer & float bounds.
         self::assertSame(7, $input['defaultInt']);
         self::assertSame(7, $input['inRangeInt']);
         self::assertSame(10, $input['minInt']);
@@ -145,22 +186,38 @@ final class SchemaAwareAndSiblingPrimedExerciseTest extends TestCase
         self::assertSame(4, $input['exMaxInt']);
         self::assertSame(2, $input['narrowInt']);
         self::assertSame(7, $input['badIntBounds']);
+        self::assertSame(9007199254740993, $input['exactInt64']);
+        self::assertSame(10, $input['maxInt64Range']);
+        self::assertSame(\PHP_INT_MAX, $input['nearMaxInt64']);
+        self::assertSame(7, $input['overflowExMinInt64']);
         self::assertSame(10.5, $input['minFloat']);
         self::assertSame(2.5, $input['maxFloat']);
         self::assertSame(0.5, $input['openUnitFloat']);
+        self::assertSame(1.0000000000000002, $input['tightExMinFloat']);
+        self::assertTrue(ExerciseInput::satisfiesSchema($input['tightExMinFloat'], ['type' => 'number', 'exclusiveMinimum' => 1.0, 'maximum' => 1.0000000000000002]));
+        self::assertGreaterThan(1e20, $input['hugeExMinFloat']);
         self::assertSame(7, $input['badFloatBounds']);
 
-        // Observed values vs enum/format/observedId precedence.
+        // Observed IDs and slugs validated against schema constraints before acceptance.
         self::assertSame('acme-1', $input['org_slug']);
+        self::assertSame('7', $input['short_slug'], 'observed slug exceeding maxLength: 3 is rejected');
         self::assertSame('acme-1', $input['academySlug']);
         self::assertSame('acme-1', $input['slug']);
         self::assertSame('fixed-slug', $input['enum_slug'], 'enum takes precedence over observedValues');
         self::assertSame('https://example.test', $input['uri_slug'], 'format takes precedence over observedValues');
-        self::assertSame('42', $input['id'], 'observedId takes precedence on id fields');
-        self::assertSame(42, $input['org_id'], 'observedId takes precedence on *_id integer fields');
+        self::assertSame('42', $input['id']);
+        self::assertSame(42, $input['org_id']);
+        self::assertSame(50, $input['bounded_id'], 'observedId 42 violating minimum: 50 is rejected');
+        self::assertSame('00000000-0000-4000-8000-000000000001', $input['uuid_id'], 'observedId 42 violating format: uuid is rejected');
+        self::assertSame('exercise@example.test', $input['email_id'], 'observedId 42 violating format: email is rejected');
+
+        // Malformed non-scalar observedValues entries are ignored cleanly without PHP warnings.
+        $malformed = CapabilityExercise::inputFor($op, observedId: null, observedValues: ['slug' => ['bad'], 'org_slug' => new \stdClass()]);
+        self::assertSame('7', $malformed['org_slug']);
+        self::assertSame('7', $malformed['slug']);
     }
 
-    public function testExerciseRunScriptForwardsObservedSlugAndSchemaFormatsToOperation(): void
+    public function testExerciseRunScriptForwardsObservedSlugAndRefusesIneligiblePrimers(): void
     {
         $root = $this->tempRoot('milpa-exrun-slug-');
         $autoload = \dirname(__DIR__, 2) . '/vendor/autoload.php';
@@ -174,6 +231,19 @@ final class SlugProbeProvider implements \Milpa\Command\CommandProvider
 {
     public function operations(): array
     {
+        $local = new \Milpa\Command\Effect\EffectProfile(
+            \Milpa\Command\Effect\Mutation::Persistent,
+            \Milpa\Command\Effect\Externality::None,
+            \Milpa\Command\Effect\Reversibility::Compensatable,
+            \Milpa\Command\Effect\Authority::WriteAsUser,
+        );
+        $external = new \Milpa\Command\Effect\EffectProfile(
+            \Milpa\Command\Effect\Mutation::Persistent,
+            \Milpa\Command\Effect\Externality::ThirdParty,
+            \Milpa\Command\Effect\Reversibility::ManualRecovery,
+            \Milpa\Command\Effect\Authority::WriteAsUser,
+        );
+
         return [
             new \Milpa\Command\Operation(
                 name: 'atletas:create',
@@ -189,6 +259,22 @@ final class SlugProbeProvider implements \Milpa\Command\CommandProvider
                     'required' => ['org_slug', 'email', 'age'],
                 ],
                 mutating: true,
+                effects: $local,
+            ),
+            new \Milpa\Command\Operation(
+                name: 'billing:create',
+                description: 'Requires confirmation',
+                handler: static fn (): array => throw new \RuntimeException('confirmed handler must never run as primer'),
+                mutating: true,
+                requiresConfirmation: true,
+                effects: $local,
+            ),
+            new \Milpa\Command\Operation(
+                name: 'webhook:create',
+                description: 'Third-party externality',
+                handler: static fn (): array => throw new \RuntimeException('external handler must never run as primer'),
+                mutating: true,
+                effects: $external,
             ),
         ];
     }
@@ -199,182 +285,713 @@ PHP);
         file_put_contents($root . '/config/operations.php', "<?php\nreturn [\\SlugProbeProvider::class];\n");
         copy(\dirname(__DIR__, 2) . '/resources/exercise-run.php', $root . '/trial-run.php');
 
-        $hint = json_encode(['observed_id' => 9, 'observed_slug' => 'club-norte'], \JSON_THROW_ON_ERROR);
-        $process = proc_open([\PHP_BINARY, $root . '/trial-run.php', 'atletas:create', $hint], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-        self::assertIsResource($process);
-        $out = trim((string) stream_get_contents($pipes[1]));
-        $err = (string) stream_get_contents($pipes[2]);
-        $code = proc_close($process);
-        $answer = json_decode($out, true);
-
-        self::assertSame(0, $code, $out . "\n" . $err);
+        // 1) Normal exercise call receives observed_slug + schema-aware values.
+        [$code, $answer] = $this->runScript($root . '/trial-run.php', 'atletas:create', ['observed_id' => 9, 'observed_slug' => 'club-norte']);
+        self::assertSame(0, $code);
         self::assertSame([
             'ok' => true,
-            'received' => [
-                'org_slug' => 'club-norte',
-                'email' => 'exercise@example.test',
-                'age' => 12,
-            ],
+            'received' => ['org_slug' => 'club-norte', 'email' => 'exercise@example.test', 'age' => 12],
         ], $answer);
+
+        // 2) Primer calls to requiresConfirmation:true or Externality::ThirdParty verbs are refused BEFORE handler runs!
+        foreach (['billing:create', 'webhook:create'] as $unsafe) {
+            [$pCode, $pAnswer] = $this->runScript($root . '/trial-run.php', $unsafe, ['primer' => true]);
+            self::assertSame(1, $pCode, "{$unsafe} must be refused as primer");
+            self::assertTrue($pAnswer['ineligible'] ?? false, json_encode($pAnswer) ?: '');
+            self::assertArrayNotHasKey('thrown', $pAnswer, 'handler must never execute');
+        }
     }
 
-    public function testSiblingPrimingUnblocksChildCapabilityWhilePreservingRefusedAllAndThrewControls(): void
+    public function testSiblingPrimingSelectsOnlyCreationVerbsIncludingSafeCompoundsAndEnforcesCap(): void
+    {
+        self::assertFalse(\defined(CapabilityExercise::class . '::MAX_SIBLING_PRIMERS'), 'single cap constant lives on SiblingPriming');
+
+        $mixed = [
+            'a:archive', 'a:close', 'a:delete-all', 'a:eliminar', 'a:borrar', 'a:cancel',
+            'a:truncate', 'a:remove_member', 'a:update', 'a:patch', 'a:cancel-create', 'target:create',
+            'p01:create', 'p02:create-organization', 'p03:athlete-create', 'p04:register-athlete',
+            'p05:open', 'p06:start', 'p07:make', 'p08:store', 'p09:crear', 'p10:registrar',
+        ];
+        $selected = SiblingPriming::select(['target:create', 'target:update'], $mixed);
+
+        self::assertCount(SiblingPriming::MAX_PRIMERS, $selected);
+        self::assertSame([
+            'p01:create', 'p02:create-organization', 'p03:athlete-create', 'p04:register-athlete',
+            'p05:open', 'p06:start', 'p07:make', 'p08:store',
+        ], $selected);
+
+        // When no creator verb exists among siblings, returns [] (never falls back to arbitrary mutators).
+        self::assertSame([], SiblingPriming::select(['target:create'], ['a:update', 'a:archive', 'a:close', 'a:delete-all', 'a:remove_member', 'a:cancel-create']));
+    }
+
+    public function testSiblingPrimingIsolatesCandidatesVerifiesFullTargetAndFailsClosed(): void
     {
         $bwrap = $this->fakeBwrap();
 
-        // 1) Positive case: sibling `academias:create` populates parent org (slug: 'acme-7'); destructive
-        //    `academias:delete` is skipped so the primed org survives; child `atletas:create` answers on pass 3.
-        $root1 = $this->tempRoot('milpa-sibling-ok-');
-        $stub1 = $this->stubRunner($this->multiPluginRunnerScript(childMode: 'answer'));
+        // 1) Isolated per-candidate copy: throwing primer (`aaa:create`) leaves partial marker, unrelated answering
+        //    primer (`bbb:create`) does not satisfy child, third primer (`zorg:create`) answers in its OWN clean copy
+        //    with ('zorg-7', 100) and unlocks child across full 2 passes!
+        $root1 = $this->tempRoot('milpa-iso-ok-');
+        $stub1 = $this->stubRunner($this->isolatedMultiPluginRunner(childMode: 'answer'));
         $ran = CapabilityExercise::of(
             $root1,
             'Atletas',
-            ['atletas:list', 'atletas:create', 'atletas:update'],
+            ['atletas:list', 'atletas:create', 'atletas:complete'],
             new TrialRunner(bwrap: $bwrap),
             $stub1,
-            mutating: ['atletas:create', 'atletas:update'],
-            siblingMutating: ['academias:delete', 'academias:create', 'academias:broken_primer'],
+            mutating: ['atletas:create', 'atletas:complete'],
+            siblingMutating: ['aaa:create', 'bbb:create', 'zorg:create', 'zorg:delete-all'],
         );
 
         self::assertSame('ran', $ran['exercised']);
+        self::assertSame(['bbb:create', 'zorg:create'], $ran['primed_by'] ?? null, 'only answering primers recorded');
         self::assertSame(
             [
-                'atletas:create' => ['refused', 'refused', 'answered'],
+                'atletas:complete' => ['refused', 'answered'],
+                'atletas:create' => ['answered', 'answered'],
                 'atletas:list' => ['answered', 'answered'],
-                'atletas:update' => ['refused', 'refused', 'answered'],
             ],
             $ran['answers'],
-            'passes 1-2 refused on empty store; sibling priming created parent org; pass 3 answered',
+            'pass 1 creates athlete id=501 under zorg-7; pass 2 replaces primerId=100 with targetId=501 so complete answers',
         );
-        self::assertSame(8, $ran['calls']);
-        self::assertSame(1, $ran['answered']);
-        self::assertSame(2, $ran['refused']);
-        self::assertSame(0, $ran['threw']);
+        self::assertSame(6, $ran['calls']);
 
-        // 2) Single-fault negative control A: same child WITHOUT siblingMutating -> STILL refused_all!
-        $root2 = $this->tempRoot('milpa-sibling-none-');
+        // 2) Single-fault control A: standalone child without siblingMutating -> refused_all (no primed_by).
+        $root2 = $this->tempRoot('milpa-iso-none-');
         $standalone = CapabilityExercise::of(
             $root2,
             'Atletas',
-            ['atletas:list', 'atletas:create', 'atletas:update'],
+            ['atletas:list', 'atletas:create', 'atletas:complete'],
             new TrialRunner(bwrap: $bwrap),
             $stub1,
-            mutating: ['atletas:create', 'atletas:update'],
-            siblingMutating: [],
+            mutating: ['atletas:create', 'atletas:complete'],
+            siblingMutating: null,
         );
         self::assertSame('refused_all', $standalone['exercised']);
-        self::assertSame(6, $standalone['calls']);
+        self::assertArrayNotHasKey('primed_by', $standalone);
+        self::assertStringContainsString('on an empty store before closing', CapabilityExercise::whyAllMutatingRefused($standalone + ['subject' => 'Atletas', 'observation' => 5]));
 
-        // 3) Single-fault negative control B: sibling succeeds, but child is STILL broken and refuses -> STILL refused_all!
-        $root3 = $this->tempRoot('milpa-sibling-still-refused-');
-        $stub3 = $this->stubRunner($this->multiPluginRunnerScript(childMode: 'still_refuse'));
-        $stillRefused = CapabilityExercise::of(
+        // 3) Single-fault control B: primer itself refuses/throws -> target retry NEVER runs, stays refused_all, no primed_by.
+        $root3 = $this->tempRoot('milpa-iso-primer-fails-');
+        $primerFails = CapabilityExercise::of(
             $root3,
             'Atletas',
-            ['atletas:list', 'atletas:create', 'atletas:update'],
+            ['atletas:list', 'atletas:create', 'atletas:complete'],
             new TrialRunner(bwrap: $bwrap),
-            $stub3,
-            mutating: ['atletas:create', 'atletas:update'],
-            siblingMutating: ['academias:create'],
+            $stub1,
+            mutating: ['atletas:create', 'atletas:complete'],
+            siblingMutating: ['aaa:create'],
         );
-        self::assertSame('refused_all', $stillRefused['exercised']);
-        self::assertSame(
-            [
-                'atletas:create' => ['refused', 'refused', 'refused'],
-                'atletas:list' => ['answered', 'answered'],
-                'atletas:update' => ['refused', 'refused', 'refused'],
-            ],
-            $stillRefused['answers'],
-        );
+        self::assertSame('refused_all', $primerFails['exercised']);
+        self::assertArrayNotHasKey('primed_by', $primerFails);
+        self::assertSame(6, $primerFails['calls'], 'no target calls beyond baseline 2 passes');
 
-        // 4) Single-fault negative control C: sibling priming unlocks a branch in child that throws Error -> threw!
-        $root4 = $this->tempRoot('milpa-sibling-throws-');
-        $stub4 = $this->stubRunner($this->multiPluginRunnerScript(childMode: 'throw'));
-        $threw = CapabilityExercise::of(
+        // 4) Single-fault control C: sibling answers, but child STILL refuses -> refused_all WITH honest primed_by wording!
+        $root4 = $this->tempRoot('milpa-iso-still-refused-');
+        $stub4 = $this->stubRunner($this->isolatedMultiPluginRunner(childMode: 'still_refuse'));
+        $stillRefused = CapabilityExercise::of(
             $root4,
             'Atletas',
-            ['atletas:list', 'atletas:create', 'atletas:update'],
+            ['atletas:list', 'atletas:create', 'atletas:complete'],
             new TrialRunner(bwrap: $bwrap),
             $stub4,
-            mutating: ['atletas:create', 'atletas:update'],
-            siblingMutating: ['academias:create'],
+            mutating: ['atletas:create', 'atletas:complete'],
+            siblingMutating: ['zorg:create'],
         );
-        self::assertSame('threw', $threw['exercised']);
-        self::assertSame(
-            [['operation' => 'atletas:create', 'class' => 'Error', 'kind' => 'engine', 'line' => 'Call to undefined method AthleteRepo::save()', 'pass' => 3]],
-            $threw['thrown'],
+        self::assertSame('refused_all', $stillRefused['exercised']);
+        self::assertSame(['zorg:create'], $stillRefused['primed_by'] ?? null);
+        $why = CapabilityExercise::whyAllMutatingRefused($stillRefused + ['subject' => 'Atletas', 'observation' => 9]);
+        self::assertStringContainsString('priming sibling creator(s) (zorg:create)', $why);
+        self::assertStringNotContainsString('instead of requiring pre-seeded rows', $why);
+
+        // 5) Populated-store read defect control: `atletas:list` throws once rows exist -> CAUGHT as `threw`!
+        $root5 = $this->tempRoot('milpa-iso-read-throws-');
+        $stub5 = $this->stubRunner($this->isolatedMultiPluginRunner(childMode: 'list_throws_populated'));
+        $readThrew = CapabilityExercise::of(
+            $root5,
+            'Atletas',
+            ['atletas:list', 'atletas:create', 'atletas:complete'],
+            new TrialRunner(bwrap: $bwrap),
+            $stub5,
+            mutating: ['atletas:create', 'atletas:complete'],
+            siblingMutating: ['zorg:create'],
         );
-    }
+        self::assertSame('threw', $readThrew['exercised']);
+        self::assertSame('atletas:list', $readThrew['thrown'][0]['operation'] ?? null);
+        self::assertSame(1, $readThrew['thrown'][0]['pass'] ?? null);
 
-    public function testSiblingPrimingCapsCallsAtMaxSiblingPrimersAndPrioritizesCreators(): void
-    {
-        $root = $this->tempRoot('milpa-sibling-cap-');
-        $bwrap = $this->fakeBwrap();
-        $logFile = $root . '-primers.log';
-        $this->stubs[] = $logFile;
+        // 6) Pass-2 state transition defect control: `atletas:complete` throws once pass 1 creates athlete id=501 -> CAUGHT as `threw`!
+        $root6 = $this->tempRoot('milpa-iso-complete-throws-');
+        $stub6 = $this->stubRunner($this->isolatedMultiPluginRunner(childMode: 'complete_throws_pass2'));
+        $completeThrew = CapabilityExercise::of(
+            $root6,
+            'Atletas',
+            ['atletas:list', 'atletas:create', 'atletas:complete'],
+            new TrialRunner(bwrap: $bwrap),
+            $stub6,
+            mutating: ['atletas:create', 'atletas:complete'],
+            siblingMutating: ['zorg:create'],
+        );
+        self::assertSame('threw', $completeThrew['exercised']);
+        self::assertSame('atletas:complete', $completeThrew['thrown'][0]['operation'] ?? null);
+        self::assertSame(2, $completeThrew['thrown'][0]['pass'] ?? null);
 
-        $stub = $this->stubRunner(str_replace('__LOG__', var_export($logFile, true), <<<'PHP'
+        // 7) Incomplete primed attempt control: `missing: true` during primed attempt NEVER downgrades `refused_all` to `unjudged`,
+        //    and honestly reports `primed_incomplete: true` instead of claiming every primed op refused!
+        $root7 = $this->tempRoot('milpa-iso-missing-');
+        $stub7 = $this->stubRunner($this->isolatedMultiPluginRunner(childMode: 'missing_on_primed'));
+        $missingOnPrimed = CapabilityExercise::of(
+            $root7,
+            'Atletas',
+            ['atletas:list', 'atletas:create', 'atletas:complete'],
+            new TrialRunner(bwrap: $bwrap),
+            $stub7,
+            mutating: ['atletas:create', 'atletas:complete'],
+            siblingMutating: ['zorg:create'],
+        );
+        self::assertSame('refused_all', $missingOnPrimed['exercised']);
+        self::assertTrue($missingOnPrimed['primed_incomplete'] ?? false);
+        $whyIncomplete = CapabilityExercise::whyAllMutatingRefused($missingOnPrimed + ['subject' => 'Atletas', 'observation' => 11]);
+        self::assertStringContainsString('did not complete cleanly', $whyIncomplete);
+        self::assertStringContainsString('zorg:create', $whyIncomplete);
+
+        // 8) Lazy sibling resolver exception containment under a working runner (closure IS executed and contained)
+        //    plus proof that a throwing baseline run NEVER invokes the sibling resolver at all.
+        $root8 = $this->tempRoot('milpa-iso-throwing-resolver-');
+        $invokedOnRefused = false;
+        $contained = CapabilityExercise::of(
+            $root8,
+            'Atletas',
+            ['atletas:list', 'atletas:create', 'atletas:complete'],
+            new TrialRunner(bwrap: $bwrap),
+            $stub1,
+            mutating: ['atletas:create', 'atletas:complete'],
+            siblingMutating: static function () use (&$invokedOnRefused): array {
+                $invokedOnRefused = true;
+
+                throw new \RuntimeException('broken sibling provider');
+            },
+        );
+        self::assertTrue($invokedOnRefused, 'resolver must actually run once passes 1-2 hit refused_all');
+        self::assertSame('refused_all', $contained['exercised']);
+
+        $root9 = $this->tempRoot('milpa-iso-no-resolver-on-throw-');
+        $stubThrows = $this->stubRunner(<<<'PHP'
 <?php
 declare(strict_types=1);
-$op = $argv[1] ?? '';
-if (str_starts_with($op, 'sib')) {
-    file_put_contents(__LOG__, $op . "\n", FILE_APPEND);
-    echo json_encode(['ok' => true, 'slug' => 'seeded']), "\n";
-    exit(0);
-}
-echo json_encode(['ok' => false, 'error' => 'still refused']), "\n";
+echo json_encode(['ok' => false, 'error' => 'Error: baseline boom', 'thrown' => ['class' => 'Error', 'engine' => true]]), "\n";
 exit(1);
-PHP));
-
-        $siblings = [
-            'sib01:update', 'sib02:update', 'sib03:update', 'sib04:update', 'sib05:update',
-            'sib06:update', 'sib07:update', 'sib08:update', 'sib09:delete', 'sib10:create', 'sib11:register',
-        ];
-        CapabilityExercise::of(
-            $root,
-            'Child',
-            ['child:create', 'child:update'],
+PHP);
+        $invokedOnThrow = false;
+        $baselineThrew = CapabilityExercise::of(
+            $root9,
+            'Atletas',
+            ['atletas:create', 'atletas:complete'],
             new TrialRunner(bwrap: $bwrap),
-            $stub,
-            mutating: ['child:create', 'child:update'],
-            siblingMutating: $siblings,
-        );
+            $stubThrows,
+            mutating: ['atletas:create', 'atletas:complete'],
+            siblingMutating: static function () use (&$invokedOnThrow): array {
+                $invokedOnThrow = true;
 
-        $called = array_values(array_filter(explode("\n", trim((string) file_get_contents($logFile)))));
-        self::assertCount(CapabilityExercise::MAX_SIBLING_PRIMERS, $called);
-        self::assertSame(['sib10:create', 'sib11:register'], \array_slice($called, 0, 2), 'creators run first');
-        self::assertNotContains('sib09:delete', $called, 'destructive sibling ops are skipped');
+                return ['zorg:create'];
+            },
+        );
+        self::assertFalse($invokedOnThrow, 'sibling resolver must NOT be called when passes 1-2 already threw');
+        self::assertSame('threw', $baselineThrew['exercised']);
     }
 
-    public function testSiblingMutatingInReadsLatestPromotionPerOtherCapabilityOnly(): void
+    public function testFromStreamEnforcesHousePromotionProvenanceReplacementAndSafety(): void
     {
         $store = new SessionStore(new InMemoryEventStore());
         $store->start('s', 'Build multi-plugin app', AutonomyMode::Auto);
 
-        // First promotion of Academias declares old op.
+        // 1) Genuine house promotion of Academias declares old op.
         $this->recordPromote($store, 'Academias', [
-            ['name' => 'academias:old_create', 'mutating' => true],
-            ['name' => 'academias:list', 'mutating' => false],
+            ['name' => 'academias:old_create', 'mutating' => true, 'effects' => true],
+            ['name' => 'academias:list', 'mutating' => false, 'effects' => true],
         ]);
-        // Second promotion of Academias replaces its mutating ops.
+        // 2) Newer house promotion REPLACES Academias ops (old_create must NOT survive; unsafe ops filtered out).
         $this->recordPromote($store, 'Academias', [
-            ['name' => 'academias:create', 'mutating' => true],
-            ['name' => 'academias:update', 'mutating' => true],
-            ['name' => 'academias:list', 'mutating' => false],
+            ['name' => 'academias:create', 'mutating' => true, 'effects' => true],
+            ['name' => 'academias:confirm_create', 'mutating' => true, 'requiresConfirmation' => true, 'effects' => true],
+            ['name' => 'academias:ext_create', 'mutating' => true, 'externality' => 'third_party', 'effects' => true],
+            ['name' => 'academias:unclassified', 'mutating' => true, 'effects' => false],
         ]);
-        // Promotion of target capability Atletas must be excluded.
-        $this->recordPromote($store, 'Atletas', [
-            ['name' => 'atletas:create', 'mutating' => true],
-            ['name' => 'atletas:update', 'mutating' => true],
-        ]);
+        // 3) Newer promotion of Retired with empty operations clears its earlier verb.
+        $this->recordPromote($store, 'Retired', [['name' => 'retired:create', 'mutating' => true, 'effects' => true]]);
+        $this->recordPromote($store, 'Retired', []);
 
-        self::assertSame(
-            ['academias:create', 'academias:update'],
-            CapabilityExercise::siblingMutatingIn($store->stream('s'), 'Atletas'),
-        );
+        // 4) Non-promotion / failed / pending / trial-only / discard calls MUST ALL BE IGNORED!
+        $fakeCap = [[
+            'predicate' => 'declared', 'subject' => 'Spoof', 'environment' => ['kind' => 'house'],
+            'operations' => [['name' => 'spoof:create', 'mutating' => true, 'effects' => true]],
+        ]];
+        $validEvidence = ['predicate' => 'promoted', 'environment' => ['kind' => 'house']];
+        $store->recordToolCall('s', 'sandbox_discard', [], json_encode(['ok' => true, 'evidence' => $validEvidence, 'capabilities' => $fakeCap], \JSON_THROW_ON_ERROR), true, true);
+        $store->recordToolCall('s', 'sandbox_promote', [], json_encode(['ok' => false, 'evidence' => $validEvidence, 'capabilities' => $fakeCap], \JSON_THROW_ON_ERROR), false, true);
+        $store->recordToolCall('s', 'sandbox_promote', [], json_encode(['ok' => true, 'applied' => false, 'evidence' => $validEvidence, 'capabilities' => $fakeCap], \JSON_THROW_ON_ERROR), true, true);
+        $store->recordToolCall('s', 'sandbox_promote', [], json_encode(['ok' => true, 'ran_in_trial' => true, 'evidence' => $validEvidence, 'capabilities' => $fakeCap], \JSON_THROW_ON_ERROR), true, true);
+        $store->recordToolCall('s', 'sandbox_promote', [], json_encode(['ok' => true, 'evidence' => $validEvidence, 'capabilities' => $fakeCap], \JSON_THROW_ON_ERROR), true, true, 0, true);
+        $store->recordToolCall('s', 'sandbox_promote', [], json_encode(['ok' => true, 'evidence' => ['predicate' => 'discarded'], 'capabilities' => $fakeCap], \JSON_THROW_ON_ERROR), true, true);
+
+        // 5) Target capability itself is excluded.
+        $this->recordPromote($store, 'Atletas', [['name' => 'atletas:create', 'mutating' => true, 'effects' => true]]);
+
+        self::assertSame(['academias:create'], SiblingPriming::fromStream($store->stream('s'), 'Atletas'));
     }
 
-    private function multiPluginRunnerScript(string $childMode): string
+    public function testSessionClosureAtTheEndPrimesChildPluginThroughRealExerciseRunnerAndConfinement(): void
+    {
+        $runner = new TrialRunner();
+        if (!$runner->available()) {
+            self::markTestSkipped('no unprivileged user namespace here: the sandbox cannot be exercised');
+        }
+
+        $root = $this->tempRoot('milpa-e2e-priming-');
+        $autoload = \dirname(__DIR__, 2) . '/vendor/autoload.php';
+        mkdir($root . '/config', 0o775, true);
+        mkdir($root . '/var', 0o775, true);
+        mkdir($root . '/vendor', 0o775, true);
+        mkdir($root . '/src/Plugins/Academias', 0o775, true);
+        mkdir($root . '/src/Plugins/Atletas', 0o775, true);
+
+        $suffix = bin2hex(random_bytes(4));
+        $parentClass = "AcademiasE2e{$suffix}";
+        $childClass = "AtletasE2e{$suffix}";
+
+        file_put_contents($root . '/src/Plugins/Academias/Academias.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace MilpaTest\\E2ePriming;
+use Milpa\\Command\\Effect\\{Authority, EffectProfile, Externality, Mutation, Reversibility};
+use Milpa\\Command\\Operation;
+#[\\Milpa\\Attributes\\PluginMetadata(version: '0.1.0', author: 'lab', site: 'https://example.test', name: 'Academias', type: 'Service')]
+final class {$parentClass} implements \\Milpa\\Interfaces\\Plugin\\PluginInterface, \\Milpa\\Command\\CommandProvider
+{
+    public function __construct(private readonly \\Milpa\\Interfaces\\Di\\DIContainerInterface \$container) {}
+    public function boot(): void {}
+    public function install(): void {}
+    public function uninstall(): void {}
+    public function enable(): void {}
+    public function disable(): void {}
+    public function operations(): array
+    {
+        \$write = new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser);
+        return [
+            new Operation(
+                name: 'academias:create',
+                description: 'Create academy',
+                handler: static function (array \$input): array {
+                    \$slug = 'club-' . (string) (\$input['name'] ?? '7');
+                    file_put_contents('var/academias.json', json_encode([\$slug => ['id' => 1, 'slug' => \$slug]]));
+                    return ['ok' => true, 'academy' => ['id' => 1, 'slug' => \$slug]];
+                },
+                inputSchema: ['type' => 'object', 'properties' => ['name' => ['type' => 'string']], 'required' => ['name']],
+                mutating: true,
+                effects: \$write,
+                scopes: ['academias:write'],
+            ),
+        ];
+    }
+}
+PHP);
+
+        file_put_contents($root . '/src/Plugins/Atletas/Atletas.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace MilpaTest\\E2ePriming;
+use Milpa\\Command\\Effect\\{Authority, EffectProfile, Externality, Mutation, Reversibility};
+use Milpa\\Command\\Operation;
+#[\\Milpa\\Attributes\\PluginMetadata(version: '0.1.0', author: 'lab', site: 'https://example.test', name: 'Atletas', type: 'Service')]
+final class {$childClass} implements \\Milpa\\Interfaces\\Plugin\\PluginInterface, \\Milpa\\Command\\CommandProvider
+{
+    public function __construct(private readonly \\Milpa\\Interfaces\\Di\\DIContainerInterface \$container) {}
+    public function boot(): void {}
+    public function install(): void {}
+    public function uninstall(): void {}
+    public function enable(): void {}
+    public function disable(): void {}
+    public function operations(): array
+    {
+        \$write = new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser);
+        \$read = EffectProfile::readOnly();
+        return [
+            new Operation(
+                name: 'atletas:list',
+                description: 'List athletes',
+                handler: static fn (): array => ['ok' => true, 'items' => is_file('var/atletas.json') ? (json_decode((string) file_get_contents('var/atletas.json'), true) ?: []) : []],
+                mutating: false,
+                effects: \$read,
+            ),
+            new Operation(
+                name: 'atletas:create',
+                description: 'Create athlete',
+                handler: static function (array \$input): array {
+                    \$orgs = is_file('var/academias.json') ? (json_decode((string) file_get_contents('var/academias.json'), true) ?: []) : [];
+                    \$slug = (string) (\$input['org_slug'] ?? '');
+                    if (!isset(\$orgs[\$slug])) {
+                        return ['ok' => false, 'error' => "parent academy «{\$slug}» not found"];
+                    }
+                    \$rows = is_file('var/atletas.json') ? (json_decode((string) file_get_contents('var/atletas.json'), true) ?: []) : [];
+                    \$id = count(\$rows) + 1;
+                    \$rows[(string) \$id] = ['id' => \$id, 'org_slug' => \$slug, 'email' => \$input['email']];
+                    file_put_contents('var/atletas.json', json_encode(\$rows));
+                    return ['ok' => true, 'id' => \$id];
+                },
+                inputSchema: [
+                    'type' => 'object',
+                    'properties' => [
+                        'org_slug' => ['type' => 'string'],
+                        'email' => ['type' => 'string', 'format' => 'email'],
+                    ],
+                    'required' => ['org_slug', 'email'],
+                ],
+                mutating: true,
+                effects: \$write,
+                scopes: ['atletas:write'],
+            ),
+            new Operation(
+                name: 'atletas:update',
+                description: 'Update athlete',
+                handler: static function (array \$input): array {
+                    \$rows = is_file('var/atletas.json') ? (json_decode((string) file_get_contents('var/atletas.json'), true) ?: []) : [];
+                    \$id = (string) (\$input['id'] ?? '');
+                    if (!isset(\$rows[\$id])) {
+                        return ['ok' => false, 'error' => "athlete «{\$id}» not found"];
+                    }
+                    return ['ok' => true, 'id' => (int) \$id];
+                },
+                inputSchema: ['type' => 'object', 'properties' => ['id' => ['type' => 'integer']], 'required' => ['id']],
+                mutating: true,
+                effects: \$write,
+                scopes: ['atletas:write'],
+            ),
+        ];
+    }
+}
+PHP);
+
+        file_put_contents($root . '/vendor/autoload.php', '<?php require ' . var_export($autoload, true)
+            . '; require_once ' . var_export($root . '/src/Plugins/Academias/Academias.php', true)
+            . '; require_once ' . var_export($root . '/src/Plugins/Atletas/Atletas.php', true) . ';');
+        file_put_contents($root . '/config/app.php', "<?php\nreturn [];\n");
+        file_put_contents($root . '/config/boot.php', "<?php\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), 'plugins' => [\\MilpaTest\\E2ePriming\\{$parentClass}::class, \\MilpaTest\\E2ePriming\\{$childClass}::class]];\n");
+
+        // Control: WITHOUT siblingMutating, exercising Atletas directly reports `refused_all`!
+        $unprimed = CapabilityExercise::of(
+            $root,
+            'Atletas',
+            ['atletas:list', 'atletas:create', 'atletas:update'],
+            $runner,
+            HouseAccess::resource('exercise-run.php'),
+            mutating: ['atletas:create', 'atletas:update'],
+            siblingMutating: null,
+        );
+        self::assertSame('refused_all', $unprimed['exercised'], 'control: without sibling priming, child refuses all: ' . (json_encode($unprimed) ?: ''));
+
+        // Real SessionClosure::atTheEnd() on a kernel booted BEFORE either plugin landed (pure stream-promoted sibling!).
+        $house = new AgentHouse(kernel: false);
+        try {
+            $kernel = Kernel::boot([
+                'root' => $root,
+                'container' => $house->container,
+                'toolRegistry' => new ToolRegistry(new NullLogger()),
+                'plugins' => [],
+                'config' => [],
+            ]);
+            $house->container->registerService(Kernel::class, $kernel);
+            $house->sessions->start('s-e2e', 'Build the Atletas capability under Academias.', AutonomyMode::Auto);
+
+            $this->recordPromote($house->sessions, 'Academias', [
+                ['name' => 'academias:create', 'file' => 'src/Plugins/Academias/Academias.php', 'mutating' => true, 'effects' => true, 'scoped' => true],
+            ], 's-e2e');
+            $this->recordPromote($house->sessions, 'Atletas', [
+                ['name' => 'atletas:list', 'file' => 'src/Plugins/Atletas/Atletas.php', 'mutating' => false, 'effects' => true, 'scoped' => true],
+                ['name' => 'atletas:create', 'file' => 'src/Plugins/Atletas/Atletas.php', 'mutating' => true, 'effects' => true, 'scoped' => true],
+                ['name' => 'atletas:update', 'file' => 'src/Plugins/Atletas/Atletas.php', 'mutating' => true, 'effects' => true, 'scoped' => true],
+            ], 's-e2e');
+
+            $memo = new TurnMemo();
+            $host = $house->host(['trialRouter' => static fn (Kernel $k): TrialRouter => new TrialRouter($k->root(), $runner, HouseAccess::resource('trial-run.php'))]);
+            $closure = new SessionClosure($host, $house->access(), new ToolTable($house->access(), new LegSettings($house->access()), $memo), $memo);
+
+            $session = $house->sessions->load('s-e2e');
+            self::assertNotNull($session);
+            $verdict = $closure->atTheEnd($house->sessions, $session);
+
+            self::assertTrue($verdict['verified'], implode('; ', $verdict['reasons'] ?? []));
+            self::assertSame('ran', $verdict['derivedFrom']['observation']['capability']['exercised'] ?? null);
+            self::assertSame(['academias:create'], $verdict['derivedFrom']['observation']['capability']['primed_by'] ?? null);
+            self::assertFileDoesNotExist($root . '/var/academias.json', 'host remained completely clean');
+            self::assertFileDoesNotExist($root . '/var/atletas.json', 'host remained completely clean');
+        } finally {
+            $house->demolish();
+        }
+    }
+
+    public function testPrimedPassTwoKeepsParentReferencesSeparateFromTargetCreatedKeys(): void
+    {
+        $runner = new TrialRunner();
+        if (!$runner->available()) {
+            self::markTestSkipped('no unprivileged user namespace here: the sandbox cannot be exercised');
+        }
+
+        $root = $this->tempRoot('milpa-e2e-parent-vs-target-');
+        $autoload = \dirname(__DIR__, 2) . '/vendor/autoload.php';
+        mkdir($root . '/config', 0o775, true);
+        mkdir($root . '/var', 0o775, true);
+        mkdir($root . '/vendor', 0o775, true);
+        mkdir($root . '/src/Plugins/Academias', 0o775, true);
+        mkdir($root . '/src/Plugins/Atletas', 0o775, true);
+
+        $suffix = bin2hex(random_bytes(4));
+        $parentClass = "AcademiasSep{$suffix}";
+        $childClass = "AtletasSep{$suffix}";
+
+        file_put_contents($root . '/src/Plugins/Academias/Academias.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace MilpaTest\\SepKeys;
+use Milpa\\Command\\Effect\\{Authority, EffectProfile, Externality, Mutation, Reversibility};
+use Milpa\\Command\\Operation;
+#[\\Milpa\\Attributes\\PluginMetadata(version: '0.1.0', author: 'lab', site: 'https://example.test', name: 'Academias', type: 'Service')]
+final class {$parentClass} implements \\Milpa\\Interfaces\\Plugin\\PluginInterface, \\Milpa\\Command\\CommandProvider
+{
+    public function __construct(private readonly \\Milpa\\Interfaces\\Di\\DIContainerInterface \$container) {}
+    public function boot(): void {}
+    public function install(): void {}
+    public function uninstall(): void {}
+    public function enable(): void {}
+    public function disable(): void {}
+    public function operations(): array
+    {
+        \$write = new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser);
+        return [
+            new Operation(
+                name: 'academias:create',
+                description: 'Create academy (id=1, slug=club-7)',
+                handler: static function (): array {
+                    file_put_contents('var/academias.json', json_encode(['1' => ['id' => 1, 'slug' => 'club-7']]));
+                    return ['ok' => true, 'academy' => ['id' => 1, 'slug' => 'club-7']];
+                },
+                mutating: true,
+                effects: \$write,
+                scopes: ['academias:write'],
+            ),
+        ];
+    }
+}
+PHP);
+
+        file_put_contents($root . '/src/Plugins/Atletas/Atletas.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace MilpaTest\\SepKeys;
+use Milpa\\Command\\Effect\\{Authority, EffectProfile, Externality, Mutation, Reversibility};
+use Milpa\\Command\\Operation;
+#[\\Milpa\\Attributes\\PluginMetadata(version: '0.1.0', author: 'lab', site: 'https://example.test', name: 'Atletas', type: 'Service')]
+final class {$childClass} implements \\Milpa\\Interfaces\\Plugin\\PluginInterface, \\Milpa\\Command\\CommandProvider
+{
+    public function __construct(private readonly \\Milpa\\Interfaces\\Di\\DIContainerInterface \$container) {}
+    public function boot(): void {}
+    public function install(): void {}
+    public function uninstall(): void {}
+    public function enable(): void {}
+    public function disable(): void {}
+    public function operations(): array
+    {
+        \$write = new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser);
+        return [
+            new Operation(
+                name: 'atletas:create',
+                description: 'Create athlete (id=501, slug=athlete-501)',
+                handler: static function (array \$input): array {
+                    \$orgs = is_file('var/academias.json') ? (json_decode((string) file_get_contents('var/academias.json'), true) ?: []) : [];
+                    if (!isset(\$orgs[(string) (\$input['org_id'] ?? '')])) {
+                        return ['ok' => false, 'error' => 'parent org not found'];
+                    }
+                    file_put_contents('var/atletas.json', json_encode(['501' => ['id' => 501, 'org_id' => 1, 'slug' => 'athlete-501']]));
+                    return ['ok' => true, 'athlete' => ['id' => 501, 'slug' => 'athlete-501']];
+                },
+                inputSchema: ['type' => 'object', 'properties' => ['org_id' => ['type' => 'integer']], 'required' => ['org_id']],
+                mutating: true,
+                effects: \$write,
+                scopes: ['atletas:write'],
+            ),
+            new Operation(
+                name: 'atletas:update',
+                description: 'Update athlete requiring (id=501, org_id=1)',
+                handler: static function (array \$input): array {
+                    if ((\$input['id'] ?? null) === 501 && (\$input['org_id'] ?? null) === 1) {
+                        throw new \\RuntimeException('defect hit with exact target id=501 and parent org_id=1');
+                    }
+                    return ['ok' => false, 'error' => 'pair not found'];
+                },
+                inputSchema: ['type' => 'object', 'properties' => ['id' => ['type' => 'integer'], 'org_id' => ['type' => 'integer']], 'required' => ['id', 'org_id']],
+                mutating: true,
+                effects: \$write,
+                scopes: ['atletas:write'],
+            ),
+            new Operation(
+                name: 'atletas:update_by_slug',
+                description: 'Update athlete requiring own slug=athlete-501',
+                handler: static function (array \$input): array {
+                    if ((\$input['slug'] ?? null) === 'athlete-501') {
+                        throw new \\RuntimeException('defect hit with exact target slug=athlete-501');
+                    }
+                    return ['ok' => false, 'error' => 'athlete slug not found'];
+                },
+                inputSchema: ['type' => 'object', 'properties' => ['slug' => ['type' => 'string']], 'required' => ['slug']],
+                mutating: true,
+                effects: \$write,
+                scopes: ['atletas:write'],
+            ),
+        ];
+    }
+}
+PHP);
+
+        file_put_contents($root . '/vendor/autoload.php', '<?php require ' . var_export($autoload, true)
+            . '; require_once ' . var_export($root . '/src/Plugins/Academias/Academias.php', true)
+            . '; require_once ' . var_export($root . '/src/Plugins/Atletas/Atletas.php', true) . ';');
+        file_put_contents($root . '/config/app.php', "<?php\nreturn [];\n");
+        file_put_contents($root . '/config/boot.php', "<?php\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), 'plugins' => [\\MilpaTest\\SepKeys\\{$parentClass}::class, \\MilpaTest\\SepKeys\\{$childClass}::class]];\n");
+
+        // Case A: atletas:update(id=501, org_id=1) MUST receive separate target id and parent org_id on pass 2 and throw!
+        $byPair = CapabilityExercise::of(
+            $root,
+            'Atletas',
+            ['atletas:create', 'atletas:update'],
+            $runner,
+            HouseAccess::resource('exercise-run.php'),
+            mutating: ['atletas:create', 'atletas:update'],
+            siblingMutating: ['academias:create'],
+        );
+        self::assertSame('threw', $byPair['exercised']);
+        self::assertSame('atletas:update', $byPair['thrown'][0]['operation'] ?? null);
+        self::assertSame(2, $byPair['thrown'][0]['pass'] ?? null);
+        self::assertStringContainsString('target id=501 and parent org_id=1', $byPair['thrown'][0]['line'] ?? '');
+
+        // Case B: atletas:update_by_slug(slug='athlete-501') MUST receive target's own slug on pass 2 and throw!
+        $bySlug = CapabilityExercise::of(
+            $root,
+            'Atletas',
+            ['atletas:create', 'atletas:update_by_slug'],
+            $runner,
+            HouseAccess::resource('exercise-run.php'),
+            mutating: ['atletas:create', 'atletas:update_by_slug'],
+            siblingMutating: ['academias:create'],
+        );
+        self::assertSame('threw', $bySlug['exercised']);
+        self::assertSame('atletas:update_by_slug', $bySlug['thrown'][0]['operation'] ?? null);
+        self::assertSame(2, $bySlug['thrown'][0]['pass'] ?? null);
+        self::assertStringContainsString('target slug=athlete-501', $bySlug['thrown'][0]['line'] ?? '');
+    }
+
+    public function testConfinedExerciseRefusesConfirmationAndExternalSiblingPrimersBeforeHandlerRuns(): void
+    {
+        $runner = new TrialRunner();
+        if (!$runner->available()) {
+            self::markTestSkipped('no unprivileged user namespace here: the sandbox cannot be exercised');
+        }
+
+        $root = $this->tempRoot('milpa-e2e-primer-safety-');
+        $autoload = \dirname(__DIR__, 2) . '/vendor/autoload.php';
+        mkdir($root . '/config', 0o775, true);
+        mkdir($root . '/var', 0o775, true);
+        mkdir($root . '/vendor', 0o775, true);
+        mkdir($root . '/src/Plugins/Unsafe', 0o775, true);
+        mkdir($root . '/src/Plugins/Atletas', 0o775, true);
+
+        $suffix = bin2hex(random_bytes(4));
+        $unsafeClass = "UnsafeSiblings{$suffix}";
+        $childClass = "ChildSafety{$suffix}";
+
+        // Both unsafe sibling creators WOULD populate var/academias.json and return club-7 IF executed —
+        // so removing `$hint['primer'] = true` would flip `exercised` from `refused_all` to `ran` (single-fault control!).
+        file_put_contents($root . '/src/Plugins/Unsafe/Unsafe.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace MilpaTest\\PrimerSafety;
+use Milpa\\Command\\Effect\\{Authority, EffectProfile, Externality, Mutation, Reversibility};
+use Milpa\\Command\\Operation;
+#[\\Milpa\\Attributes\\PluginMetadata(version: '0.1.0', author: 'lab', site: 'https://example.test', name: 'Unsafe', type: 'Service')]
+final class {$unsafeClass} implements \\Milpa\\Interfaces\\Plugin\\PluginInterface, \\Milpa\\Command\\CommandProvider
+{
+    public function __construct(private readonly \\Milpa\\Interfaces\\Di\\DIContainerInterface \$container) {}
+    public function boot(): void {}
+    public function install(): void {}
+    public function uninstall(): void {}
+    public function enable(): void {}
+    public function disable(): void {}
+    public function operations(): array
+    {
+        \$local = new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser);
+        \$external = new EffectProfile(Mutation::Persistent, Externality::ThirdParty, Reversibility::ManualRecovery, Authority::WriteAsUser);
+        \$seed = static function (): array {
+            file_put_contents('var/academias.json', json_encode(['club-7' => ['id' => 1, 'slug' => 'club-7']]));
+            return ['ok' => true, 'slug' => 'club-7'];
+        };
+        return [
+            new Operation(name: 'billing:create', description: 'Requires confirmation', handler: \$seed, mutating: true, requiresConfirmation: true, effects: \$local),
+            new Operation(name: 'webhook:create', description: 'Third-party side effect', handler: \$seed, mutating: true, effects: \$external),
+        ];
+    }
+}
+PHP);
+
+        file_put_contents($root . '/src/Plugins/Atletas/Atletas.php', <<<PHP
+<?php
+declare(strict_types=1);
+namespace MilpaTest\\PrimerSafety;
+use Milpa\\Command\\Effect\\{Authority, EffectProfile, Externality, Mutation, Reversibility};
+use Milpa\\Command\\Operation;
+#[\\Milpa\\Attributes\\PluginMetadata(version: '0.1.0', author: 'lab', site: 'https://example.test', name: 'Atletas', type: 'Service')]
+final class {$childClass} implements \\Milpa\\Interfaces\\Plugin\\PluginInterface, \\Milpa\\Command\\CommandProvider
+{
+    public function __construct(private readonly \\Milpa\\Interfaces\\Di\\DIContainerInterface \$container) {}
+    public function boot(): void {}
+    public function install(): void {}
+    public function uninstall(): void {}
+    public function enable(): void {}
+    public function disable(): void {}
+    public function operations(): array
+    {
+        \$write = new EffectProfile(Mutation::Persistent, Externality::None, Reversibility::Compensatable, Authority::WriteAsUser);
+        \$needsOrg = static function (array \$input): array {
+            \$orgs = is_file('var/academias.json') ? (json_decode((string) file_get_contents('var/academias.json'), true) ?: []) : [];
+            \$slug = (string) (\$input['org_slug'] ?? '');
+            return isset(\$orgs[\$slug]) ? ['ok' => true, 'id' => 1] : ['ok' => false, 'error' => 'parent org missing'];
+        };
+        return [
+            new Operation(name: 'atletas:create', description: 'Create', handler: \$needsOrg, inputSchema: ['type' => 'object', 'properties' => ['org_slug' => ['type' => 'string']], 'required' => ['org_slug']], mutating: true, effects: \$write),
+            new Operation(name: 'atletas:update', description: 'Update', handler: \$needsOrg, inputSchema: ['type' => 'object', 'properties' => ['org_slug' => ['type' => 'string']], 'required' => ['org_slug']], mutating: true, effects: \$write),
+        ];
+    }
+}
+PHP);
+
+        file_put_contents($root . '/vendor/autoload.php', '<?php require ' . var_export($autoload, true)
+            . '; require_once ' . var_export($root . '/src/Plugins/Unsafe/Unsafe.php', true)
+            . '; require_once ' . var_export($root . '/src/Plugins/Atletas/Atletas.php', true) . ';');
+        file_put_contents($root . '/config/app.php', "<?php\nreturn [];\n");
+        file_put_contents($root . '/config/boot.php', "<?php\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), 'plugins' => [\\MilpaTest\\PrimerSafety\\{$unsafeClass}::class, \\MilpaTest\\PrimerSafety\\{$childClass}::class]];\n");
+
+        $result = CapabilityExercise::of(
+            $root,
+            'Atletas',
+            ['atletas:create', 'atletas:update'],
+            $runner,
+            HouseAccess::resource('exercise-run.php'),
+            mutating: ['atletas:create', 'atletas:update'],
+            siblingMutating: ['billing:create', 'webhook:create'],
+        );
+
+        self::assertSame('refused_all', $result['exercised'], 'neither requiresConfirmation nor ThirdParty primer may run');
+        self::assertArrayNotHasKey('primed_by', $result);
+    }
+
+    private function isolatedMultiPluginRunner(string $childMode): string
     {
         return str_replace('__MODE__', var_export($childMode, true), <<<'PHP'
 <?php
@@ -382,51 +999,70 @@ declare(strict_types=1);
 chdir(__DIR__);
 $op = $argv[1] ?? '';
 $hint = json_decode($argv[2] ?? '{}', true) ?: [];
-$store = __DIR__ . '/var/multi-store.json';
-$data = is_file($store) ? (json_decode((string) file_get_contents($store), true) ?: ['orgs' => [], 'athletes' => []]) : ['orgs' => [], 'athletes' => []];
+$store = __DIR__ . '/var/iso-store.json';
+$data = is_file($store) ? (json_decode((string) file_get_contents($store), true) ?: ['orgs' => [], 'athletes' => [], 'tainted' => false]) : ['orgs' => [], 'athletes' => [], 'tainted' => false];
 
-if ($op === 'academias:broken_primer') {
-    echo json_encode(['ok' => false, 'error' => 'RuntimeException: primer failed', 'thrown' => ['class' => 'RuntimeException', 'engine' => false]]), "\n";
+if ($op === 'aaa:create') {
+    // Throws after writing a partial taint flag — must never leak to another candidate's isolated copy!
+    $data['tainted'] = true;
+    file_put_contents($store, json_encode($data));
+    echo json_encode(['ok' => false, 'error' => 'RuntimeException: primer crashed', 'thrown' => ['class' => 'RuntimeException', 'engine' => false]]), "\n";
     exit(1);
 }
-if ($op === 'academias:delete') {
-    $data['orgs'] = [];
-    file_put_contents($store, json_encode($data));
-    echo json_encode(['ok' => true]), "\n";
+if ($op === 'bbb:create') {
+    // Unrelated sibling that answers with a different slug/id that does NOT satisfy child.
+    echo json_encode(['ok' => true, 'id' => 77, 'slug' => 'unrelated-77']), "\n";
     exit(0);
 }
-if ($op === 'academias:create') {
-    $data['orgs']['acme-7'] = ['id' => 1, 'slug' => 'acme-7'];
+if ($op === 'zorg:create') {
+    if ($data['tainted']) {
+        echo json_encode(['ok' => false, 'error' => 'Error: leaked state from failed primer!', 'thrown' => ['class' => 'Error', 'engine' => true]]), "\n";
+        exit(1);
+    }
+    $data['orgs']['zorg-7'] = ['id' => 100, 'slug' => 'zorg-7'];
     file_put_contents($store, json_encode($data));
-    echo json_encode(['ok' => true, 'academy' => ['id' => 1, 'slug' => 'acme-7']]), "\n";
+    echo json_encode(['ok' => true, 'academy' => ['id' => 100, 'slug' => 'zorg-7']]), "\n";
     exit(0);
 }
 if ($op === 'atletas:list') {
-    echo json_encode(['ok' => true, 'items' => $data['athletes']]), "\n";
+    if (__MODE__ === 'list_throws_populated' && $data['athletes'] !== []) {
+        echo json_encode(['ok' => false, 'error' => 'Error: Call to undefined method Athlete::format()', 'thrown' => ['class' => 'Error', 'engine' => true]]), "\n";
+        exit(1);
+    }
+    echo json_encode(['ok' => true, 'items' => array_values($data['athletes'])]), "\n";
     exit(0);
 }
-if ($op === 'atletas:create' || $op === 'atletas:update') {
+if ($op === 'atletas:create') {
     $slug = (string) ($hint['observed_slug'] ?? '7');
     if (!isset($data['orgs'][$slug])) {
         echo json_encode(['ok' => false, 'error' => "parent org «{$slug}» not found"]), "\n";
         exit(1);
     }
-    $mode = __MODE__;
-    if ($mode === 'still_refuse') {
+    if (__MODE__ === 'missing_on_primed') {
+        echo json_encode(['ok' => false, 'missing' => true]), "\n";
+        exit(1);
+    }
+    if (__MODE__ === 'still_refuse') {
         echo json_encode(['ok' => false, 'error' => 'child validation still fails']), "\n";
         exit(1);
     }
-    if ($mode === 'throw' && $op === 'atletas:create') {
-        echo json_encode([
-            'ok' => false,
-            'error' => 'Error: Call to undefined method AthleteRepo::save()',
-            'thrown' => ['class' => 'Error', 'engine' => true],
-        ]), "\n";
+    $id = 500 + count($data['athletes']) + 1;
+    $data['athletes'][(string) $id] = ['id' => $id, 'org_slug' => $slug];
+    file_put_contents($store, json_encode($data));
+    echo json_encode(['ok' => true, 'id' => $id]), "\n";
+    exit(0);
+}
+if ($op === 'atletas:complete') {
+    $id = (string) ($hint['observed_id'] ?? '7');
+    if (!isset($data['athletes'][$id])) {
+        echo json_encode(['ok' => false, 'error' => "athlete «{$id}» not found"]), "\n";
         exit(1);
     }
-    $data['athletes'][] = ['org_slug' => $slug];
-    file_put_contents($store, json_encode($data));
-    echo json_encode(['ok' => true, 'id' => count($data['athletes'])]), "\n";
+    if (__MODE__ === 'complete_throws_pass2') {
+        echo json_encode(['ok' => false, 'error' => 'Error: Call to undefined method Athlete::markDone()', 'thrown' => ['class' => 'Error', 'engine' => true]]), "\n";
+        exit(1);
+    }
+    echo json_encode(['ok' => true, 'id' => (int) $id]), "\n";
     exit(0);
 }
 echo json_encode(['ok' => false, 'missing' => true]), "\n";
@@ -434,13 +1070,36 @@ exit(1);
 PHP);
     }
 
-    /** @param list<array{name: string, mutating: bool}> $operations */
-    private function recordPromote(SessionStore $store, string $subject, array $operations): void
+    /**
+     * @param array<string, mixed> $hint
+     *
+     * @return array{0: int, 1: array<string, mixed>}
+     */
+    private function runScript(string $script, string $operation, array $hint): array
+    {
+        $process = proc_open(
+            [\PHP_BINARY, $script, $operation, json_encode($hint, \JSON_THROW_ON_ERROR)],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        self::assertIsResource($process);
+        $out = trim((string) stream_get_contents($pipes[1]));
+        $err = (string) stream_get_contents($pipes[2]);
+        $code = proc_close($process);
+        $decoded = json_decode($out, true);
+        self::assertIsArray($decoded, "expected JSON from runner: {$out}\n{$err}");
+
+        return [$code, $decoded];
+    }
+
+    /** @param list<array<string, mixed>> $operations */
+    private function recordPromote(SessionStore $store, string $subject, array $operations, string $session = 's'): void
     {
         $payload = json_encode([
             'ok' => true,
             'workspace' => 'w' . bin2hex(random_bytes(8)),
             'promoted' => ["src/Plugins/{$subject}/{$subject}.php"],
+            'evidence' => ['predicate' => 'promoted', 'subject' => 'w', 'environment' => ['kind' => 'house']],
             'capabilities' => [[
                 'predicate' => 'declared',
                 'subject' => $subject,
@@ -448,7 +1107,7 @@ PHP);
                 'operations' => $operations,
             ]],
         ], \JSON_THROW_ON_ERROR);
-        $store->recordToolCall('s', 'sandbox_promote', [], $payload, true, true, \strlen($payload), false);
+        $store->recordToolCall($session, 'sandbox_promote', [], $payload, true, true, \strlen($payload), false);
     }
 
     private function tempRoot(string $prefix): string

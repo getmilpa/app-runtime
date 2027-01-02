@@ -518,8 +518,12 @@ final class HouseObservedClosure
             return $observation;
         }
         $count = static fn (string $key): int => \is_int($ran[$key] ?? null) ? $ran[$key] : 0;
+        $primedBy = \is_array($ran['primed_by'] ?? null)
+            ? array_values(array_filter($ran['primed_by'], static fn (mixed $p): bool => \is_string($p) && $p !== ''))
+            : [];
         $observation['capability'] = ['operations' => $observation['capability']['operations']] + match ($ran['exercised'] ?? null) {
-            'ran' => ['exercised' => 'ran', 'calls' => $count('calls'), 'answered' => $count('answered'), 'refused' => $count('refused'), 'behavior' => 'unjudged'],
+            'ran' => ['exercised' => 'ran', 'calls' => $count('calls'), 'answered' => $count('answered'), 'refused' => $count('refused'), 'behavior' => 'unjudged']
+                + ($primedBy !== [] ? ['primed_by' => $primedBy] : []),
             'threw' => ['exercised' => 'threw'],
             default => ['exercised' => 'unjudged'] + (\is_string($ran['why'] ?? null) ? ['why' => $ran['why']] : []),
         };

@@ -21,6 +21,9 @@ use Milpa\AppRuntime\Agent\CandidateProjection;
 use Milpa\AppRuntime\Agent\CapabilityExercise;
 use Milpa\AppRuntime\Agent\ClosedSessionDoor;
 use Milpa\AppRuntime\Agent\LegClosure;
+use Milpa\AppRuntime\Agent\SiblingPriming;
+use Milpa\AppRuntime\Support\Operations;
+use Milpa\Command\Effect\Externality;
 use Milpa\EventStore\Event;
 use Milpa\Runtime\Kernel;
 
@@ -144,8 +147,6 @@ final readonly class SessionClosure
                 'operations' => \count($operations), 'calls' => 0];
         }
 
-        $siblingMutating = self::siblingMutating($kernel, $stream, $capability, $operations);
-
         return CapabilityExercise::of(
             $kernel->root(),
             $capability,
@@ -153,13 +154,14 @@ final readonly class SessionClosure
             $router->runner(),
             HouseAccess::resource('exercise-run.php'),
             mutating: $mutating,
-            siblingMutating: $siblingMutating,
+            // Lazy resolver: BuiltCapabilities::of($kernel) runs ONLY if confinement is available AND passes 1-2 hit refused_all.
+            siblingMutating: static fn (): array => self::siblingMutating($kernel, $stream, $capability, $operations),
         );
     }
 
     /**
-     * Gather mutating operations declared by OTHER promoted domain capabilities in the house or earlier in `$stream`,
-     * used only as best-effort prerequisite primers when `$capability` refuses every mutating call on an empty store.
+     * Gather trial-eligible mutating operations declared by OTHER promoted domain capabilities in the house or
+     * earlier in `$stream`, excluding any verb that requires confirmation or declares non-none externality.
      *
      * @param list<Event>  $stream
      * @param list<string> $operations
@@ -168,19 +170,39 @@ final readonly class SessionClosure
      */
     private static function siblingMutating(Kernel $kernel, array $stream, string $capability, array $operations): array
     {
-        $siblings = CapabilityExercise::siblingMutatingIn($stream, $capability);
-        $built = BuiltCapabilities::of($kernel);
-        foreach ($built->capabilities() as $other) {
-            if ($other === $capability) {
-                continue;
-            }
-            foreach ($built->verbsOf($other) as $verb) {
-                if ($verb->operation->mutating) {
-                    $siblings[] = $verb->operation->name;
+        $promotedBySubject = SiblingPriming::fromStreamBySubject($stream, $capability);
+        $siblings = $promotedBySubject === [] ? [] : array_merge(...array_values($promotedBySubject));
+        $disallowed = [];
+        try {
+            $built = BuiltCapabilities::of($kernel);
+            foreach ($built->capabilities() as $other) {
+                if ($other === $capability) {
+                    continue;
+                }
+                $supersededByStream = \array_key_exists($other, $promotedBySubject);
+                foreach ($built->verbsOf($other) as $verb) {
+                    $op = $verb->operation;
+                    if (!$op->mutating) {
+                        continue;
+                    }
+                    if ($op->requiresConfirmation || $op->effectCeiling()->externality !== Externality::None) {
+                        $disallowed[] = $op->name;
+                        continue;
+                    }
+                    if (!$supersededByStream) {
+                        $siblings[] = $op->name;
+                    }
                 }
             }
+            foreach (Operations::all($kernel, $kernel->root()) as $op) {
+                if ($op->requiresConfirmation || $op->effectCeiling()->externality !== Externality::None) {
+                    $disallowed[] = $op->name;
+                }
+            }
+        } catch (\Throwable) {
+            // Best-effort discovery: a broken sibling provider must never block exercising the target capability.
         }
-        $siblings = array_values(array_diff(array_unique($siblings), $operations));
+        $siblings = array_values(array_diff(array_unique($siblings), $operations, $disallowed));
         sort($siblings);
 
         return $siblings;

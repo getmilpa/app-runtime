@@ -189,32 +189,51 @@ final class SessionClosureTest extends TestCase
         self::assertContains('the work of this session changed nothing the house keeps: 3 acts, all refused by the domain', $standing['reasons']);
     }
 
-    public function testSiblingMutatingGathersOtherBuiltAndStreamPromotedCapabilitiesExcludingTarget(): void
+    public function testSiblingMutatingGathersOtherBuiltAndStreamPromotedCapabilitiesExcludingUnsafeAndTarget(): void
     {
         $root = $this->root();
+        $localEffect = new \Milpa\Command\Effect\EffectProfile(
+            \Milpa\Command\Effect\Mutation::Persistent,
+            \Milpa\Command\Effect\Externality::None,
+            \Milpa\Command\Effect\Reversibility::Compensatable,
+            \Milpa\Command\Effect\Authority::WriteAsUser,
+        );
+        $externalEffect = new \Milpa\Command\Effect\EffectProfile(
+            \Milpa\Command\Effect\Mutation::Persistent,
+            \Milpa\Command\Effect\Externality::ThirdParty,
+            \Milpa\Command\Effect\Reversibility::ManualRecovery,
+            \Milpa\Command\Effect\Authority::WriteAsUser,
+        );
         $bootedSibling = $this->capability($root, 'Academias', [
-            new \Milpa\Command\Operation(name: 'academias:create', description: 'Create', handler: static fn (): array => ['ok' => true], mutating: true),
-            new \Milpa\Command\Operation(name: 'academias:list', description: 'List', handler: static fn (): array => ['ok' => true], mutating: false),
+            new \Milpa\Command\Operation(name: 'academias:create', description: 'Create', handler: static fn (): array => ['ok' => true], mutating: true, effects: $localEffect),
+            new \Milpa\Command\Operation(name: 'academias:list', description: 'List', handler: static fn (): array => ['ok' => true], mutating: false, effects: \Milpa\Command\Effect\EffectProfile::readOnly()),
+            new \Milpa\Command\Operation(name: 'academias:confirm_create', description: 'Confirmed', handler: static fn (): array => ['ok' => true], mutating: true, requiresConfirmation: true, effects: $localEffect),
+            new \Milpa\Command\Operation(name: 'academias:external_create', description: 'External', handler: static fn (): array => ['ok' => true], mutating: true, effects: $externalEffect),
+            new \Milpa\Command\Operation(name: 'academias:unclassified_create', description: 'Unclassified', handler: static fn (): array => ['ok' => true], mutating: true),
         ]);
         $target = $this->capability($root, 'Atletas', [
-            new \Milpa\Command\Operation(name: 'atletas:create', description: 'Create', handler: static fn (): array => ['ok' => true], mutating: true),
+            new \Milpa\Command\Operation(name: 'atletas:create', description: 'Create', handler: static fn (): array => ['ok' => true], mutating: true, effects: $localEffect),
         ]);
         $house = $this->house(kernel: false);
         $kernel = $this->kernel($root, [$bootedSibling, $target], container: $house->container);
         $house->container->registerService(Kernel::class, $kernel);
         $house->sessions->start('s', 'Build multi-plugin academy', AutonomyMode::Auto);
 
+        // Genuine house promotion for Sedes (safe + unsafe ops) plus an already-booted disallowed op re-listed in stream.
         $promotePayload = json_encode([
             'ok' => true,
             'workspace' => 'w1111111111111111',
             'promoted' => ['src/Plugins/Sedes/Sedes.php'],
+            'evidence' => ['predicate' => 'promoted', 'subject' => 'w1111111111111111', 'environment' => ['kind' => 'house']],
             'capabilities' => [[
                 'predicate' => 'declared',
                 'subject' => 'Sedes',
                 'environment' => ['kind' => 'house'],
                 'operations' => [
-                    ['name' => 'sedes:create', 'mutating' => true],
-                    ['name' => 'sedes:list', 'mutating' => false],
+                    ['name' => 'sedes:create', 'mutating' => true, 'effects' => true, 'scoped' => true],
+                    ['name' => 'sedes:list', 'mutating' => false, 'effects' => true, 'scoped' => true],
+                    ['name' => 'sedes:unclassified', 'mutating' => true, 'effects' => false, 'scoped' => true],
+                    ['name' => 'academias:external_create', 'mutating' => true, 'effects' => true, 'scoped' => true],
                 ],
             ]],
         ], \JSON_THROW_ON_ERROR);
@@ -224,6 +243,82 @@ final class SessionClosureTest extends TestCase
         $siblings = $gather->invoke(null, $kernel, $house->sessions->stream('s'), 'Atletas', ['atletas:create', 'atletas:update']);
 
         self::assertSame(['academias:create', 'sedes:create'], $siblings);
+    }
+
+    public function testStreamPromotionReplacesSupersededBootedSiblingOperationsBeforeCap(): void
+    {
+        $root = $this->root();
+        $localEffect = new \Milpa\Command\Effect\EffectProfile(
+            \Milpa\Command\Effect\Mutation::Persistent,
+            \Milpa\Command\Effect\Externality::None,
+            \Milpa\Command\Effect\Reversibility::Compensatable,
+            \Milpa\Command\Effect\Authority::WriteAsUser,
+        );
+        // Booted Academias has 8 obsolete creator verbs aaa1..aaa8 that would otherwise consume MAX_PRIMERS.
+        $obsoleteOps = [];
+        for ($i = 1; $i <= 8; ++$i) {
+            $obsoleteOps[] = new \Milpa\Command\Operation(
+                name: "aaa{$i}:create",
+                description: "Obsolete {$i}",
+                handler: static fn (): array => ['ok' => true],
+                mutating: true,
+                effects: $localEffect,
+            );
+        }
+        $booted = $this->capability($root, 'Academias', $obsoleteOps);
+        $house = $this->house(kernel: false);
+        $kernel = $this->kernel($root, [$booted], container: $house->container);
+        $house->container->registerService(Kernel::class, $kernel);
+        $house->sessions->start('s', 'Build Atletas', AutonomyMode::Auto);
+
+        // Latest promotion of Academias replaces its entire verb set with only `academias:create`.
+        $promoteOne = json_encode([
+            'ok' => true,
+            'workspace' => 'w2222222222222222',
+            'promoted' => ['src/Plugins/Academias/Academias.php'],
+            'evidence' => ['predicate' => 'promoted', 'subject' => 'w2222222222222222', 'environment' => ['kind' => 'house']],
+            'capabilities' => [[
+                'predicate' => 'declared',
+                'subject' => 'Academias',
+                'environment' => ['kind' => 'house'],
+                'operations' => [['name' => 'academias:create', 'mutating' => true, 'effects' => true, 'scoped' => true]],
+            ]],
+        ], \JSON_THROW_ON_ERROR);
+        $house->sessions->recordToolCall('s', 'sandbox_promote', [], $promoteOne, true, true, \strlen($promoteOne), false);
+
+        $gather = new \ReflectionMethod(SessionClosure::class, 'siblingMutating');
+        self::assertSame(['academias:create'], $gather->invoke(null, $kernel, $house->sessions->stream('s'), 'Atletas', ['atletas:create']));
+
+        // A subsequent promotion clearing Academias to [] must NOT revive booted aaa1..aaa8 either!
+        $promoteEmpty = json_encode([
+            'ok' => true,
+            'workspace' => 'w3333333333333333',
+            'promoted' => ['src/Plugins/Academias/Academias.php'],
+            'evidence' => ['predicate' => 'promoted', 'subject' => 'w3333333333333333', 'environment' => ['kind' => 'house']],
+            'capabilities' => [[
+                'predicate' => 'declared',
+                'subject' => 'Academias',
+                'environment' => ['kind' => 'house'],
+                'operations' => [],
+            ]],
+        ], \JSON_THROW_ON_ERROR);
+        $house->sessions->recordToolCall('s', 'sandbox_promote', [], $promoteEmpty, true, true, \strlen($promoteEmpty), false);
+
+        self::assertSame([], $gather->invoke(null, $kernel, $house->sessions->stream('s'), 'Atletas', ['atletas:create']));
+    }
+
+    public function testExerciseDoesNotCrashWhenThrowingSiblingPluginExistsAndConfinementIsUnavailable(): void
+    {
+        $root = $this->root();
+        $broken = $this->capability($root, 'Broken', []);
+        $house = $this->house(kernel: false);
+        $kernel = $this->kernel($root, [$broken], container: $house->container);
+        $house->container->registerService(Kernel::class, $kernel);
+        $house->sessions->start('s', 'Build', AutonomyMode::Auto);
+
+        // Even when trial runner is unavailable, lazy sibling resolution is never called and never crashes.
+        $said = $this->exercise($house, ['trialRouter' => static fn (Kernel $k): null => null]);
+        self::assertSame('unjudged', $said['exercised'] ?? null);
     }
 
     /**

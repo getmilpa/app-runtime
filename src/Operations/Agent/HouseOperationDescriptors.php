@@ -306,7 +306,17 @@ final readonly class HouseOperationDescriptors
                         'skills' => ['type' => 'object', 'description' => 'count and names of the skills discovered by SkillRegistry'],
                         'components' => ['type' => 'object', 'description' => 'count and names of declared live components from ComponentDeclarations'],
                         'readings' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Names of registered HouseReadings, empty when none'],
-                        'http' => ['type' => 'object', 'description' => 'Whether config/http.php exists, counts of global middleware and exposed operations, and whether OpenAPI is enabled'],
+                        'http' => [
+                            'type' => 'object',
+                            'description' => 'Whether config/http.php exists, counts of global middleware and explicitly exposed operations, whether wildcard exposure is declared, and whether a valid OpenAPI path is mounted',
+                            'properties' => [
+                                'configPresent' => ['type' => 'boolean'],
+                                'middlewareCount' => ['type' => 'integer'],
+                                'exposedCount' => ['type' => 'integer'],
+                                'exposedAll' => ['type' => 'boolean'],
+                                'openapi' => ['type' => 'boolean'],
+                            ],
+                        ],
                         'tooling' => ['type' => 'object', 'description' => 'Presence of phpstan.neon and phpunit.xml configuration files'],
                         'proposals' => ['type' => 'object', 'description' => 'Counts and recent open/resolved architectural proposals raised via proposal:raise'],
                         'conventions' => ['type' => 'object', 'description' => 'The layout the generators write to: plugins, entities, controllers, config'],

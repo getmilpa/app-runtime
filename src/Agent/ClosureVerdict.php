@@ -303,7 +303,7 @@ final class ClosureVerdict
                     . (isset($observation['capability']) ? 'declared' : 'served') . " (seq {$observation['seq']}) "
                     . 'with no todos covering the remaining objectives — track open deliverables with todos or declare a delivery scope';
         }
-        if ($open !== 0 || $plannedIds === []) {
+        if ($open !== 0 || $plannedIds === [] || \count($plannedIds) >= $objectives) {
             return null;
         }
         $coveredByKey = [];
@@ -315,22 +315,15 @@ final class ClosureVerdict
             }
             $coveredByKey[$covered[0]] ??= $covered[1];
         }
-        if (\count($coveredByKey) >= $objectives) {
-            return null;
-        }
         $labels = array_values($coveredByKey);
         $count = \count($plannedIds);
-        if ($count === 1) {
-            return "the standing ask lists {$objectives} objectives, and only 1 todo ({$plannedIds[0]}) covering {$labels[0]} "
-                . 'was closed — track remaining deliverables with todos or declare a delivery scope';
-        }
-        $summary = implode(', ', $labels);
 
-        return $count < $objectives
-            ? "the standing ask lists {$objectives} objectives, and only {$count} todos (" . implode(', ', $plannedIds) . ") covering {$summary} "
-                . 'were closed — track remaining deliverables with todos or declare a delivery scope'
-            : "the standing ask lists {$objectives} objectives, and {$count} todos (" . implode(', ', $plannedIds) . ") covering only {$summary} "
-                . 'were closed — track remaining deliverables with todos or declare a delivery scope';
+        return $count === 1
+            ? "the standing ask lists {$objectives} objectives, and only 1 todo ({$plannedIds[0]}) covering {$labels[0]} "
+                . 'was closed — track remaining deliverables with todos or declare a delivery scope'
+            : "the standing ask lists {$objectives} objectives, and only {$count} todos (" . implode(', ', $plannedIds) . ') covering '
+                . implode(', ', $labels)
+                . ' were closed — track remaining deliverables with todos or declare a delivery scope';
     }
 
     /**
@@ -390,7 +383,7 @@ final class ClosureVerdict
      * @param list<string>              $verified
      * @param list<string>              $reasons
      *
-     * @return array{subject: string, seq: int, content?: array<string, mixed>|string, surface?: array<string, mixed>, capability?: array{operations: int, exercised: string, calls?: int, answered?: int, refused?: int, behavior?: 'unjudged', why?: string}}|null
+     * @return array{subject: string, seq: int, content?: array<string, mixed>|string, surface?: array<string, mixed>, capability?: array{operations: int, exercised: string, calls?: int, answered?: int, refused?: int, behavior?: 'unjudged', why?: string, primed_by?: list<string>}}|null
      */
     private static function resolveHouseObservation(
         ?array $house,
