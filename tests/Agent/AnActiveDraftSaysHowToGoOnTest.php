@@ -285,16 +285,39 @@ final class AnActiveDraftSaysHowToGoOnTest extends TestCase
         $started = $this->done(['mode' => 'start', 'content' => '<?php // one']);
         $sha = hash('sha256', '<?php // one');
         $note = $started->data['note'];
+        $supportsDiscard = TrialStagingState::supportsDiscard();
+        $expectedModes = $supportsDiscard
+            ? ['amend', 'append', 'finish', 'reset', 'discard']
+            : ['amend', 'append', 'finish', 'reset'];
 
         self::assertStringContainsString(
             ' To correct the draft, patch it in place with mode=amend and its expected_sha256. To add a section it does not have yet, use mode=append ('
-            . ImplementHandler::MAX_INLINE_BYTES . ' bytes maximum). Then call mode=finish. mode=reset restores the draft from live PHP. '
-            . 'mode=discard removes the unfinished draft so this workspace can author another file or promote. Available for workspace="',
+            . ImplementHandler::MAX_INLINE_BYTES . ' bytes maximum). Then call mode=finish. mode=reset restores the draft from live PHP.'
+            . ($supportsDiscard ? ' mode=discard removes the unfinished draft so this workspace can author another file or promote.' : '')
+            . ' Available for workspace="',
             $note,
         );
-        self::assertStringEndsWith(" — mode=amend expected_sha256={$sha}, mode=append, mode=finish, mode=reset, mode=discard, sandbox:discard.", $note);
+        $tail = $supportsDiscard
+            ? " — mode=amend expected_sha256={$sha}, mode=append, mode=finish, mode=reset, mode=discard, sandbox:discard."
+            : " — mode=amend expected_sha256={$sha}, mode=append, mode=finish, mode=reset, sandbox:discard.";
+        self::assertStringEndsWith($tail, $note);
         self::assertStringNotContainsString('one small section', $note);
-        self::assertSame(['amend', 'append', 'finish', 'reset', 'discard'], array_column(array_column($started->data['allowed_next'], 'args'), 'mode'));
+        $announcedModes = array_column(array_column($started->data['allowed_next'], 'args'), 'mode');
+        self::assertSame($expectedModes, $announcedModes);
+
+        // Every mode announced in allowed_next must exist in the installed producer's MODES constant.
+        $modesConst = (new \ReflectionClass(ImplementHandler::class))->getReflectionConstant('MODES');
+        self::assertNotFalse($modesConst);
+        $producerModes = $modesConst->getValue();
+        self::assertIsArray($producerModes);
+        foreach ($announcedModes as $mode) {
+            self::assertContains($mode, $producerModes, "announced mode={$mode} is not accepted by installed ImplementHandler");
+        }
+
+        if (!$supportsDiscard) {
+            self::assertStringNotContainsString('mode=discard', $note);
+            $this->refused('implement', ['mode' => 'discard']);
+        }
     }
 
     /** What has no draft gets no guidance about one. */

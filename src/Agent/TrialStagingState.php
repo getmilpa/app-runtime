@@ -22,8 +22,7 @@ use Milpa\DevTools\Support\RootResolver;
  */
 final readonly class TrialStagingState
 {
-    private const DRAFT = ['amend', 'append', 'finish', 'reset', 'discard'];
-    private const BASE_INPUT = ['implement', ...self::DRAFT];
+    private const DRAFT = ['amend', 'append', 'finish', 'reset'];
     private const PROMOTE = 'sandbox:promote';
     private const DISCARD = 'sandbox:discard';
     private const APPLY = [self::PROMOTE, self::DISCARD];
@@ -47,7 +46,20 @@ final readonly class TrialStagingState
         private array $entries,
         public array $watch,
         private ?TrialStagingStep $base = null,
+        private bool $discardSupported = false,
     ) {
+    }
+
+    /** Whether the installed `implement` producer admits `mode=discard`. */
+    public static function supportsDiscard(): bool
+    {
+        if (!class_exists(ImplementHandler::class)) {
+            return false;
+        }
+        $constant = (new \ReflectionClass(ImplementHandler::class))->getReflectionConstant('MODES');
+        $modes = $constant !== false ? $constant->getValue() : null;
+
+        return is_array($modes) && in_array('discard', $modes, true);
     }
 
     /**
@@ -58,7 +70,7 @@ final readonly class TrialStagingState
      * @param Entries                $entries
      * @param array<string, ?string> $watch
      */
-    public static function checked(string $id, array $diff, array $entries, array $watch = []): self
+    public static function checked(string $id, array $diff, array $entries, array $watch = [], ?bool $discardSupported = null): self
     {
         $active = array_filter($entries, static fn (array $entry): bool => $entry['state'] === 'active');
         $name = match (true) {
@@ -67,7 +79,7 @@ final readonly class TrialStagingState
             $entries !== [] => 'cleaned',
             default => 'clean_ready',
         };
-        return new self($name, $id, $diff, $entries, $watch);
+        return new self($name, $id, $diff, $entries, $watch, discardSupported: $discardSupported ?? self::supportsDiscard());
     }
 
     /** An interrupted or unverifiable transition cannot be repaired in place. */
@@ -83,7 +95,7 @@ final readonly class TrialStagingState
     public function select(?TrialStagingStep $target): self
     {
         return $this->name === 'clean_ready' && $target?->before !== null
-            ? new self($this->name, $this->id, $this->diff, $this->entries, $this->watch, $target) : $this;
+            ? new self($this->name, $this->id, $this->diff, $this->entries, $this->watch, $target, $this->discardSupported) : $this;
     }
 
     /** Refuse before the child starts or the previous receipt is replaced. */
@@ -193,15 +205,36 @@ final readonly class TrialStagingState
             return false;
         }
         if ($entry === null && $target?->before !== null) {
-            return in_array($action, self::BASE_INPUT, true);
+            return in_array($action, $this->baseInput(), true);
         }
         $state = match ($entry['state'] ?? null) {
             'cleaned' => 'cleaned',
             'active' => $this->name,
             default => 'clean_ready',
         };
-        return in_array($action, self::TABLE[$state]['writes'], true)
+        $writes = in_array($state, ['active_composable', 'active_standalone_part'], true)
+            ? $this->draftModes()
+            : self::TABLE[$state]['writes'];
+        return in_array($action, $writes, true)
             || ($action === 'start' && self::blank($entry));
+    }
+
+    /** @return list<string> */
+    private function draftModes(): array
+    {
+        return $this->discardSupported ? [...self::DRAFT, 'discard'] : self::DRAFT;
+    }
+
+    /** @return list<string> */
+    private function baseInput(): array
+    {
+        return ['implement', ...$this->draftModes()];
+    }
+
+    private function discardedOnly(): bool
+    {
+        return $this->entries !== []
+            && array_filter($this->entries, static fn (array $entry): bool => ($entry['mode'] ?? null) !== 'discard') === [];
     }
 
     /**
@@ -240,8 +273,8 @@ final readonly class TrialStagingState
         $rows = [];
         $workspace = ['workspace' => $this->id];
         $writes = match (true) {
-            $this->base !== null => self::BASE_INPUT,
-            $this->manualOnly() => [...self::DRAFT, 'start'],
+            $this->base !== null => $this->baseInput(),
+            $this->manualOnly() => [...$this->draftModes(), 'start'],
             default => self::TABLE[$this->name]['writes'],
         };
         foreach ($writes as $action) {
@@ -312,7 +345,8 @@ final readonly class TrialStagingState
         $scope = 'workspace="' . $this->id . '"';
         $message = match ($this->name) {
             'pending_corrupt' => 'The trial has no intact .milpa-part staging evidence. Keep the copy for recovery and rebuild in workspace=new.',
-            'cleaned' => 'This pair is verified and cleaned. If ready, request normal approval and confirm application before editing in workspace=new. Otherwise rebuild in workspace=new.',
+            'cleaned' => ($this->discardedOnly() ? 'This staged draft was discarded and cleaned.' : 'This pair is verified and cleaned.')
+                . ' If ready, request normal approval and confirm application before editing in workspace=new. Otherwise rebuild in workspace=new.',
             'active_standalone_part' => 'The accepted part exists only in this trial. PHP is unchanged and unverified. '
                 . ($composing ? 'Prefer continuing in the same workspace.' : 'For a manual handoff check that its domain result succeeded.'),
             'active_composable' => 'Unfinished staging must be the only change for a manual handoff. Continue in the same workspace.',
@@ -320,7 +354,8 @@ final readonly class TrialStagingState
         };
         return $message . ($this->manualOnly() ? ' To correct the draft, patch it in place with mode=amend and its expected_sha256.'
             . ' To add a section it does not have yet, use mode=append' . self::ceiling()
-            . '. Then call mode=finish. mode=reset restores the draft from live PHP. mode=discard removes the unfinished draft so this workspace can author another file or promote.' : '')
+            . '. Then call mode=finish. mode=reset restores the draft from live PHP.'
+            . ($this->discardSupported ? ' mode=discard removes the unfinished draft so this workspace can author another file or promote.' : '') : '')
             . ' Available for ' . $scope . ' — ' . implode(', ', $labels) . '.';
     }
 

@@ -51,7 +51,7 @@ final readonly class TrialStagingAttribution
      *
      * @param list<string>|null $paths
      */
-    public static function begin(TrialWorkspace $ws, TrialInputAttempt $attempt, ?array $paths): ?self
+    public static function begin(TrialWorkspace $ws, TrialInputAttempt $attempt, ?array $paths, ?bool $discardSupported = null): ?self
     {
         $record = $ws->hostFile(self::FILE);
         $raw = $record->read();
@@ -61,7 +61,7 @@ final readonly class TrialStagingAttribution
             ? TrialStagingStep::capture($ws, $args, $paths) : null;
         $prior = $ws->diff();
         try {
-            TrialPromotionStagingGuard::evaluate($ws, $prior, $entries)->select($target)->requireWrite($attempt, $target);
+            TrialPromotionStagingGuard::evaluate($ws, $prior, $entries, discardSupported: $discardSupported)->select($target)->requireWrite($attempt, $target);
         } catch (\DomainException) {
             throw new TrialStagingRefusal(TrialStagingState::corrupt($ws->id));
         }

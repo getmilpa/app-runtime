@@ -25,6 +25,7 @@ use Milpa\AppRuntime\Agent\TrialWriteBoundary;
 use Milpa\AppRuntime\Operations\TrialOperations;
 use Milpa\AppRuntime\Operations\TrialPromotionStagingGuard;
 use Milpa\AppRuntime\Agent\TrialStagingRefusal;
+use Milpa\AppRuntime\Agent\TrialStagingState;
 use Milpa\AppRuntime\Agent\TrialStagingStep;
 use Milpa\AppRuntime\Tests\Fixtures\TinyHouse;
 use Milpa\Container\DIContainer;
@@ -90,10 +91,10 @@ final class TrialPromotionStagingGuardTest extends TestCase
     }
 
     /** @param array<string, mixed> $args */
-    private function begin(array $args, bool $scoped = true, string $operation = 'implement'): TrialStagingAttribution
+    private function begin(array $args, bool $scoped = true, string $operation = 'implement', ?bool $discardSupported = null): TrialStagingAttribution
     {
         $attempt = new TrialInputAttempt(bin2hex(random_bytes(16)), $this->root, $this->ws->copy, $operation, $args);
-        $pending = TrialStagingAttribution::begin($this->ws, $attempt, $scoped ? self::PATHS : null);
+        $pending = TrialStagingAttribution::begin($this->ws, $attempt, $scoped ? self::PATHS : null, $discardSupported);
         self::assertNotNull($pending);
         self::assertStringContainsString($attempt->id, (string) file_get_contents($this->record()));
         return $pending;
@@ -356,7 +357,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
      */
     public static function transitions(): iterable
     {
-        $draft = ['append', 'amend', 'finish', 'reset', 'discard'];
+        $draft = ['append', 'amend', 'finish', 'reset', ...(TrialStagingState::supportsDiscard() ? ['discard'] : [])];
         $table = [
             'active_composable' => $draft,
             'active_composable after reset' => [...$draft, 'start'],
@@ -498,7 +499,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
         self::assertSame('active_composable', $projection['staging_state']);
         self::assertArrayNotHasKey('to_apply', $projection);
         $actions = array_column($projection['allowed_next'], 'args');
-        self::assertCount(11, $actions);
+        self::assertCount(TrialStagingState::supportsDiscard() ? 11 : 9, $actions);
         self::assertSame([hash('sha256', self::LIVE), hash('sha256', $live)], array_column($actions, 'expected_sha256'));
         self::assertSame(['App\\Plugins\\Owned\\Probe', 'App\\Plugins\\Owned\\Next'], array_slice(array_column($actions, 'class'), 0, 2));
         $finish = $this->begin(self::INPUT + ['mode' => 'finish']);
@@ -775,7 +776,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
         self::assertFalse($this->promote()['ok'], 'active composable draft must block promotion before discard');
 
         // Discard the trial-created draft via mode=discard.
-        $discard = $this->begin(self::INPUT + ['mode' => 'discard']);
+        $discard = $this->begin(self::INPUT + ['mode' => 'discard'], discardSupported: true);
         unlink($this->copy(self::PART));
         $this->complete($discard, [
             'ok' => true,
@@ -788,7 +789,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
         ]);
 
         self::assertSame([], TrialStagingAttribution::read($this->ws), 'trial-created entry is removed on discard');
-        $state = TrialPromotionStagingGuard::state($this->ws, $this->ws->diff());
+        $state = TrialPromotionStagingGuard::state($this->ws, $this->ws->diff(), discardSupported: true);
         self::assertSame('clean_ready', $state->name);
         self::assertTrue($state->promotable());
         self::assertArrayNotHasKey(self::PART, $this->ws->diff());
@@ -801,7 +802,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
             'implement',
             ['plugin' => 'Owned', 'class' => 'PanelDataProvider', 'content' => $otherLive],
         );
-        self::assertNull(TrialStagingAttribution::begin($this->ws, $otherAttempt, self::PATHS));
+        self::assertNull(TrialStagingAttribution::begin($this->ws, $otherAttempt, self::PATHS, discardSupported: true));
         file_put_contents($this->copy($otherFile), $otherLive);
 
         // And sandbox:promote succeeds, landing PanelDataProvider + ProbeTest while leaving Probe untouched and zero .milpa-part!
@@ -817,8 +818,8 @@ final class TrialPromotionStagingGuardTest extends TestCase
         $hostDraft = '<?php // pre-existing host draft';
         $this->open($hostDraft);
 
-        // Host-owned .milpa-part exists before trial: mode=discard is admitted via BASE_INPUT.
-        $discard = $this->begin(self::INPUT + ['mode' => 'discard']);
+        // Host-owned .milpa-part exists before trial: mode=discard is admitted when supported.
+        $discard = $this->begin(self::INPUT + ['mode' => 'discard'], discardSupported: true);
         unlink($this->copy(self::PART));
         $this->complete($discard, [
             'ok' => true,
@@ -839,12 +840,54 @@ final class TrialPromotionStagingGuardTest extends TestCase
         self::assertNull($entries[self::PART]['staging_sha256']);
         self::assertSame(hash('sha256', self::SOURCE), $entries[self::PART]['landed_sha256'] ?? null);
 
-        $state = TrialPromotionStagingGuard::state($this->ws, $this->ws->diff());
+        $state = TrialPromotionStagingGuard::state($this->ws, $this->ws->diff(), discardSupported: true);
         self::assertSame('cleaned', $state->name);
         self::assertTrue($state->promotable());
+        self::assertStringStartsWith('This staged draft was discarded and cleaned.', $state->project()['note']);
+        self::assertStringNotContainsString('This pair is verified and cleaned.', $state->project()['note']);
 
         // Promotion removes host-owned .milpa-part cleanly while leaving live PHP intact; undo restores it.
         $this->accepted(self::SOURCE, $hostDraft);
+    }
+
+    public function testDiscardCapabilityGateControlsProjectionAndWriteAdmission(): void
+    {
+        // Active draft state: discardSupported=false omits mode=discard and refuses it; true advertises and admits it.
+        $this->prepareState('active_standalone_part');
+        $diff = $this->ws->diff();
+        $unsupported = TrialPromotionStagingGuard::state($this->ws, $diff, discardSupported: false)->project();
+        self::assertSame(['amend', 'append', 'finish', 'reset'], array_column(array_column($unsupported['allowed_next'], 'args'), 'mode'));
+        self::assertStringNotContainsString('mode=discard', $unsupported['note']);
+        self::assertStringContainsString('mode=reset restores the draft from live PHP.', $unsupported['note']);
+        try {
+            $this->begin(self::INPUT + ['mode' => 'discard'], discardSupported: false);
+            self::fail('mode=discard must be refused when the installed producer does not support it');
+        } catch (TrialStagingRefusal $refusal) {
+            self::assertSame($unsupported, $refusal->state->project());
+        }
+
+        $supported = TrialPromotionStagingGuard::state($this->ws, $diff, discardSupported: true)->project();
+        self::assertSame(['amend', 'append', 'finish', 'reset', 'discard'], array_column(array_column($supported['allowed_next'], 'args'), 'mode'));
+        self::assertStringContainsString('mode=discard removes the unfinished draft so this workspace can author another file or promote.', $supported['note']);
+        $pending = $this->begin(self::INPUT + ['mode' => 'discard'], discardSupported: true);
+        $this->complete($pending, ['ok' => false, 'error' => 'aborted'], exit: 1);
+
+        // Host-owned .milpa-part baseInput: discardSupported=false refuses mode=discard; true admits it.
+        $this->open('<?php // host draft');
+        try {
+            $this->begin(self::INPUT + ['mode' => 'discard'], discardSupported: false);
+            self::fail('mode=discard on host-owned draft must be refused when producer lacks discard');
+        } catch (TrialStagingRefusal $refusal) {
+            self::assertNotContains('discard', array_column(array_column($refusal->state->feedback()['allowed_next'], 'args'), 'mode'));
+        }
+        $hostPending = $this->begin(self::INPUT + ['mode' => 'discard'], discardSupported: true);
+        self::assertNotNull($hostPending->step);
+        unlink($this->root . '/' . self::PART);
+
+        // Verified finish cleanup preserves the "This pair is verified and cleaned." phrasing.
+        $this->prepareState('cleaned');
+        $cleanedNote = TrialPromotionStagingGuard::state($this->ws, $this->ws->diff(), discardSupported: true)->project()['note'];
+        self::assertStringStartsWith('This pair is verified and cleaned.', $cleanedNote);
     }
 
     public function testDiscardOfOneDraftInTwoDraftTrialKeepsTheOtherDraftProtected(): void
@@ -861,7 +904,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
         self::assertSame('active_composable', TrialPromotionStagingGuard::state($this->ws, $this->ws->diff())->name);
 
         // Discard Probe only: Next remains an active standalone part.
-        $discard = $this->begin(self::INPUT + ['mode' => 'discard']);
+        $discard = $this->begin(self::INPUT + ['mode' => 'discard'], discardSupported: true);
         unlink($this->copy(self::PART));
         $this->complete($discard, ['ok' => true, 'file' => self::FILE, 'staging' => self::PART, 'staged' => false, 'discarded' => true, 'phase' => 'discard']);
 
@@ -888,7 +931,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
         $this->complete($start, ['ok' => true, 'file' => self::FILE, 'staging' => self::PART, 'partial' => 'draft', 'sha256' => hash('sha256', self::LIVE)]);
 
         $args = self::INPUT + ['mode' => 'discard'] + ($case === 'extra-content' ? ['content' => 'x'] : []);
-        $discard = $this->begin($args);
+        $discard = $this->begin($args, discardSupported: true);
         if ($case !== 'still-present') {
             unlink($this->copy(self::PART));
         }
@@ -931,7 +974,7 @@ final class TrialPromotionStagingGuardTest extends TestCase
         file_put_contents($this->copy(self::PART), self::LIVE);
         $this->complete($start, ['ok' => true, 'file' => self::FILE, 'staging' => self::PART, 'partial' => 'draft', 'sha256' => hash('sha256', self::LIVE)]);
 
-        $discard = $this->begin(self::INPUT + ['mode' => 'discard']);
+        $discard = $this->begin(self::INPUT + ['mode' => 'discard'], discardSupported: true);
         $this->complete($discard, ['ok' => false, 'error' => 'unknown mode'], exit: 1);
 
         self::assertSame('active_standalone_part', TrialPromotionStagingGuard::state($this->ws, $this->ws->diff())->name);
