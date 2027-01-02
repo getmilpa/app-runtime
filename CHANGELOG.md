@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.259.7](https://github.com/getmilpa/app-runtime/compare/v0.259.6...v0.259.7) (2027-01-02)
+
+
+### Bug Fixes
+
+* **agent:** discover plugin SQLite stores and align mid-leg closure guards ([#1077](https://github.com/getmilpa/app-runtime/issues/1077)) ([e17e0bb](https://github.com/getmilpa/app-runtime/commit/e17e0bb7cde37b25b13c5b99cd6567628a25b0ae))
+
 ## [0.259.6](https://github.com/getmilpa/app-runtime/compare/v0.259.5...v0.259.6) (2027-01-01)
 
 
