@@ -59,6 +59,10 @@ use Milpa\EventStore\EventStoreInterface;
  * that runs and does the wrong thing ran. Only who compares states sees that, and the receipt says so beside the
  * verdict — `behavior: "unjudged"`. And a house that cannot confine a process runs nothing: it says `unjudged` and why,
  * and closes as it did. It never runs a session's code unconfined to find out.
+ *
+ * @phpstan-type ThrownEntry array{operation: string, class: string, kind: 'engine'|'app'|'fatal'|'timeout', line: string, pass: int}
+ * @phpstan-type RefusalEntry array{operation: string, line: string}
+ * @phpstan-type ExerciseState array{answers: array<string, list<string>>, thrown: array<string, ThrownEntry>, refusals: array<string, RefusalEntry>, stopped: array<string, true|null>, missing: ?string, calls: int, observedId: int|string|null}
  */
 final class CapabilityExercise
 {
@@ -107,78 +111,111 @@ final class CapabilityExercise
             return $unjudged('the house could not make the copy to run it in: ' . self::kept($e->getMessage(), $root));
         }
         $runner = $runner->within($ceiling);
-        $answers = [];
-        $thrown = [];
-        $refusals = [];
-        $stopped = [];
-        $missing = null;
-        $calls = 0;
-        $observedId = null;
+        $state = ['answers' => [], 'thrown' => [], 'refusals' => [], 'stopped' => [], 'missing' => null, 'calls' => 0, 'observedId' => null];
         try {
             for ($pass = 1; $pass <= self::PASSES; ++$pass) {
-                foreach ($operations as $name) {
-                    if (isset($stopped[$name])) {
-                        continue;
-                    }
-                    ++$calls;
-                    $hint = $pass > 1 && $observedId !== null ? ['observed_id' => $observedId] : [];
-                    $run = $runner->run($copy, $name, $hint);
-                    [$answer, $what] = self::read($run, $ceiling);
-                    if ($answer === 'answered' && $observedId === null) {
-                        $observedId = self::extractId($run->output);
-                    }
-                    if ($answer === 'refused' && ! isset($refusals[$name])) {
-                        $err = \is_array($run->output) && \is_string($run->output['error'] ?? null) ? $run->output['error'] : '';
-                        $refusals[$name] = ['operation' => $name, 'line' => $err !== '' ? self::kept($err, $root, $copy->copy) : 'refused'];
-                    }
-                    if ($what !== null) {
-                        $what['line'] = self::kept($what['line'], $root, $copy->copy);
-                    }
-                    $answers[$name][] = $answer;
-                    if ($answer === 'not found') {
-                        $missing ??= $name;
-                        $stopped[$name] = true;
-                    } elseif ($what !== null) {
-                        $thrown[$name] ??= ['operation' => $name] + $what + ['pass' => $pass];
-                        // An operation the ceiling had to stop is not waited for a second time.
-                        $stopped[$name] = $what['class'] === 'timeout' ? true : null;
-                    }
-                }
+                self::runPass($copy, $root, $operations, $runner, $ceiling, $pass, $state);
             }
         } catch (\Throwable $e) {
-            return $unjudged('the house could not run it: ' . self::kept($e->getMessage(), $root, $copy->copy), $calls);
+            return $unjudged('the house could not run it: ' . self::kept($e->getMessage(), $root, $copy->copy), $state['calls']);
         } finally {
             $copy->discard();
             // Nothing of it stays: the directory the copies live in goes with the last of them.
             @rmdir(rtrim($root, '/') . '/var/exercises');
         }
 
-        $worst = array_map(static fn (array $said): string => \in_array('threw', $said, true) ? 'threw' : (\in_array('refused', $said, true) ? 'refused' : $said[0]), $answers);
+        return self::tally($operations, $mutating, $state, $started, $runner);
+    }
+
+    /**
+     * Execute one pass of `$targets` inside `$copy`, recording outcomes, refusals, throws and observed identifiers.
+     *
+     * @param list<string>  $targets
+     * @param ExerciseState $state
+     */
+    private static function runPass(TrialWorkspace $copy, string $root, array $targets, TrialRunner $runner, int $ceiling, int $pass, array &$state): void
+    {
+        foreach ($targets as $name) {
+            if (isset($state['stopped'][$name])) {
+                continue;
+            }
+            ++$state['calls'];
+            $hint = $pass > 1 && $state['observedId'] !== null ? ['observed_id' => $state['observedId']] : [];
+            $run = $runner->run($copy, $name, $hint);
+            [$answer, $what] = self::read($run, $ceiling);
+            if ($answer === 'answered' && $state['observedId'] === null) {
+                $state['observedId'] = ExerciseInput::extractId($run->output);
+            }
+            if ($answer === 'refused' && ! isset($state['refusals'][$name])) {
+                $err = \is_array($run->output) && \is_string($run->output['error'] ?? null) ? $run->output['error'] : '';
+                $state['refusals'][$name] = ['operation' => $name, 'line' => $err !== '' ? self::kept($err, $root, $copy->copy) : 'refused'];
+            }
+            if ($what !== null) {
+                $what['line'] = self::kept($what['line'], $root, $copy->copy);
+            }
+            $state['answers'][$name][] = $answer;
+            if ($answer === 'not found') {
+                $state['missing'] ??= $name;
+                $state['stopped'][$name] = true;
+            } elseif ($what !== null) {
+                $state['thrown'][$name] ??= ['operation' => $name] + $what + ['pass' => $pass];
+                // An operation the ceiling had to stop is not waited for a second time.
+                $state['stopped'][$name] = $what['class'] === 'timeout' ? true : null;
+            }
+        }
+    }
+
+    /**
+     * Whether a multi-verb mutating capability had 100% of its mutating operations refuse on every pass.
+     *
+     * @param list<string>                $mutatingInSet
+     * @param array<string, list<string>> $answers
+     */
+    private static function allMutatingRefused(array $mutatingInSet, array $answers): bool
+    {
+        if (\count($mutatingInSet) < 2) {
+            return false;
+        }
+        foreach ($mutatingInSet as $op) {
+            $passes = $answers[$op] ?? [];
+            if ($passes === [] || \in_array('answered', $passes, true) || \in_array('threw', $passes, true) || \in_array('not found', $passes, true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Fold recorded pass outcomes into the final exercise receipt.
+     *
+     * @param list<string>  $operations
+     * @param list<string>  $mutating
+     * @param ExerciseState $state
+     *
+     * @return array{exercised: 'ran'|'threw'|'unjudged'|'refused_all', why?: string, operations: int, calls: int, answered?: int, refused?: int, threw?: int, answers?: array<string, list<string>>, thrown?: list<ThrownEntry>, refusals?: list<RefusalEntry>, seconds?: float, bounds?: array<string, string>}
+     */
+    private static function tally(array $operations, array $mutating, array $state, float $started, TrialRunner $runner): array
+    {
+        $worst = array_map(static fn (array $said): string => \in_array('threw', $said, true) ? 'threw' : (\in_array('refused', $said, true) ? 'refused' : $said[0]), $state['answers']);
         $counts = array_count_values($worst) + ['answered' => 0, 'refused' => 0, 'threw' => 0];
         $mutatingInSet = array_values(array_intersect($operations, $mutating));
         // Only flag dead-on-arrival when NO mutating operation answered on ANY pass (a healthy state
         // machine creates on pass 1 and refuses duplicate creation on pass 2, while transitions refuse
         // on pass 1 and answer on pass 2 — so every op has a refusal in one pass even when healthy).
-        $allMutatingRefused = \count($mutatingInSet) >= 2;
-        foreach ($mutatingInSet as $op) {
-            $passes = $answers[$op] ?? [];
-            if ($passes === [] || \in_array('answered', $passes, true) || \in_array('threw', $passes, true) || \in_array('not found', $passes, true)) {
-                $allMutatingRefused = false;
-                break;
-            }
-        }
+        $allMutatingRefused = self::allMutatingRefused($mutatingInSet, $state['answers']);
         $exercised = match (true) {
-            $thrown !== [] => 'threw',
-            $missing !== null => 'unjudged',
+            $state['thrown'] !== [] => 'threw',
+            $state['missing'] !== null => 'unjudged',
             $allMutatingRefused => 'refused_all',
             default => 'ran',
         };
 
         return ['exercised' => $exercised]
-            + ($exercised === 'unjudged' ? ['why' => "the trial runner found no operation «{$missing}»"] : [])
-            + ($exercised === 'refused_all' ? ['refusals' => array_values(array_intersect_key($refusals, array_flip($mutatingInSet)))] : [])
-            + ['operations' => \count($operations), 'calls' => $calls, 'answered' => $counts['answered'], 'refused' => $counts['refused'], 'threw' => $counts['threw'],
-                'answers' => $answers, 'thrown' => array_values($thrown), 'seconds' => round(microtime(true) - $started, 1), 'bounds' => $runner->bounds()];
+            + ($exercised === 'unjudged' ? ['why' => "the trial runner found no operation «{$state['missing']}»"] : [])
+            + ($exercised === 'refused_all' ? ['refusals' => array_values(array_intersect_key($state['refusals'], array_flip($mutatingInSet)))] : [])
+            + ['operations' => \count($operations), 'calls' => $state['calls'], 'answered' => $counts['answered'], 'refused' => $counts['refused'], 'threw' => $counts['threw'],
+                'answers' => $state['answers'], 'thrown' => array_values($state['thrown']), 'seconds' => round(microtime(true) - $started, 1), 'bounds' => $runner->bounds()];
     }
 
     /**
@@ -228,32 +265,7 @@ final class CapabilityExercise
      */
     public static function extractId(mixed $output): int|string|null
     {
-        if (! \is_array($output)) {
-            return null;
-        }
-        if (isset($output['id']) && (\is_int($output['id']) || (\is_string($output['id']) && $output['id'] !== ''))) {
-            return $output['id'];
-        }
-        foreach ($output as $value) {
-            if (! \is_array($value)) {
-                continue;
-            }
-            if (isset($value['id']) && (\is_int($value['id']) || (\is_string($value['id']) && $value['id'] !== ''))) {
-                return $value['id'];
-            }
-            $first = $value[0] ?? null;
-            if (\is_array($first) && isset($first['id']) && (\is_int($first['id']) || (\is_string($first['id']) && $first['id'] !== ''))) {
-                return $first['id'];
-            }
-        }
-        foreach ($output as $key => $value) {
-            if (\is_string($key) && (str_ends_with($key, '_id') || str_ends_with($key, 'Id'))
-                && (\is_int($value) || (\is_string($value) && $value !== ''))) {
-                return $value;
-            }
-        }
-
-        return null;
+        return ExerciseInput::extractId($output);
     }
 
     /**
@@ -267,27 +279,7 @@ final class CapabilityExercise
      */
     public static function inputFor(Operation $operation, int|string|null $observedId = null): array
     {
-        $schema = $operation->inputSchema ?? [];
-        $properties = \is_array($schema['properties'] ?? null) ? $schema['properties'] : [];
-        $input = [];
-        foreach (\is_array($schema['required'] ?? null) ? $schema['required'] : [] as $name) {
-            if (! \is_string($name)) {
-                continue;
-            }
-            $declared = \is_array($properties[$name] ?? null) ? $properties[$name] : [];
-            $type = $declared['type'] ?? null;
-            $type = \is_array($type) ? (array_values(array_diff($type, ['null']))[0] ?? null) : $type;
-            $isIdField = $observedId !== null && ($name === 'id' || str_ends_with($name, '_id') || str_ends_with($name, 'Id'));
-            $input[$name] = match (true) {
-                \is_array($declared['enum'] ?? null) && $declared['enum'] !== [] => array_values($declared['enum'])[0],
-                $type === 'boolean' => true,
-                $type === 'integer', $type === 'number' => $isIdField && (\is_int($observedId) || ctype_digit((string) $observedId)) ? (int) $observedId : 7,
-                $type === 'array', $type === 'object' => [],
-                default => $isIdField ? (string) $observedId : '7',
-            };
-        }
-
-        return $input;
+        return ExerciseInput::forOperation($operation, $observedId);
     }
 
     /**
