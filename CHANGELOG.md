@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.259.11](https://github.com/getmilpa/app-runtime/compare/v0.259.10...v0.259.11) (2027-01-02)
+
+
+### Bug Fixes
+
+* **runtime:** anchor storage path, harden recovery, and audit HTTP middleware ([#1086](https://github.com/getmilpa/app-runtime/issues/1086)) ([505675b](https://github.com/getmilpa/app-runtime/commit/505675b2caca59c698ee080e48d31e3b3d798a71))
+
 ## [0.259.10](https://github.com/getmilpa/app-runtime/compare/v0.259.9...v0.259.10) (2027-01-02)
 
 
