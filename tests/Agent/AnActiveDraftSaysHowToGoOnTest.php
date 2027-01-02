@@ -273,7 +273,7 @@ final class AnActiveDraftSaysHowToGoOnTest extends TestCase
             $error = $this->refused($tool, $args);
             self::assertSame('pending_corrupt', TrialAuthoringHouse::state($this->ws)['staging_state'], $case);
             self::assertStringStartsWith('The trial has no intact .milpa-part staging evidence.', $error, $case);
-            foreach ([self::DRAFT, 'mode=amend', 'expected_sha256', 'mode=reset'] as $way) {
+            foreach ([self::DRAFT, 'mode=amend', 'expected_sha256', 'mode=reset', 'mode=discard'] as $way) {
                 self::assertStringNotContainsString($way, $error, $case);
             }
         }
@@ -288,12 +288,13 @@ final class AnActiveDraftSaysHowToGoOnTest extends TestCase
 
         self::assertStringContainsString(
             ' To correct the draft, patch it in place with mode=amend and its expected_sha256. To add a section it does not have yet, use mode=append ('
-            . ImplementHandler::MAX_INLINE_BYTES . ' bytes maximum). Then call mode=finish. mode=reset puts the whole draft aside. Available for workspace="',
+            . ImplementHandler::MAX_INLINE_BYTES . ' bytes maximum). Then call mode=finish. mode=reset restores the draft from live PHP. '
+            . 'mode=discard removes the unfinished draft so this workspace can author another file or promote. Available for workspace="',
             $note,
         );
-        self::assertStringEndsWith(" — mode=amend expected_sha256={$sha}, mode=append, mode=finish, mode=reset, sandbox:discard.", $note);
+        self::assertStringEndsWith(" — mode=amend expected_sha256={$sha}, mode=append, mode=finish, mode=reset, mode=discard, sandbox:discard.", $note);
         self::assertStringNotContainsString('one small section', $note);
-        self::assertSame(['amend', 'append', 'finish', 'reset'], array_column(array_column($started->data['allowed_next'], 'args'), 'mode'));
+        self::assertSame(['amend', 'append', 'finish', 'reset', 'discard'], array_column(array_column($started->data['allowed_next'], 'args'), 'mode'));
     }
 
     /** What has no draft gets no guidance about one. */

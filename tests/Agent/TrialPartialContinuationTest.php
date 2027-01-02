@@ -109,7 +109,7 @@ SH
         $note = $result->data['note'];
         self::assertSame('active_standalone_part', $result->data['staging_state']);
         self::assertStringStartsWith('The accepted part exists only in this trial.', $note);
-        self::assertSame(['amend', 'append', 'finish', 'reset', ...($case === 'reset' ? ['start'] : [])], array_column(array_column($result->data['allowed_next'], 'args'), 'mode'));
+        self::assertSame(['amend', 'append', 'finish', 'reset', 'discard', ...($case === 'reset' ? ['start'] : [])], array_column(array_column($result->data['allowed_next'], 'args'), 'mode'));
         self::assertSame(['operation' => 'sandbox:promote', 'arguments' => ['workspace' => $result->data['workspace']]], $result->data['to_apply']);
         self::assertSame('sandbox:discard', $result->data['to_discard']['operation']);
         self::assertSame(['ok' => true, 'file' => $file, 'staging' => $staging,

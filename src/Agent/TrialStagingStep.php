@@ -140,9 +140,33 @@ final readonly class TrialStagingStep
             'start', 'append', 'amend', 'reset' => $php === $this->php
                 && ($delta === [] ? $sha === $this->before : array_keys($delta) === [$this->part])
                 && $this->partial($args, $out, $sha),
+            'discard' => $php === $this->php && $sha === null && $this->discarded($args, $out, $delta),
             'finish', null => $sha === null && $this->landed($args, $out, $delta, $php, $historical),
             default => false,
         };
+    }
+
+    /**
+     * @param array<string, mixed>  $args
+     * @param array<string, mixed>  $out
+     * @param array<string, string> $delta
+     */
+    private function discarded(array $args, array $out, array $delta): bool
+    {
+        return $this->before !== null
+            && array_keys($delta) === [$this->part]
+            && in_array($delta[$this->part], ['reverted', 'deleted'], true)
+            && !array_key_exists('content', $args)
+            && !array_key_exists('edits', $args)
+            && !array_key_exists('replace_staging_sha256', $args)
+            && !array_key_exists('partial', $out)
+            && !array_key_exists('staging_cleanup', $out)
+            && ($out['staged'] ?? null) === false
+            && ($out['discarded'] ?? null) === true
+            && ($out['phase'] ?? null) === 'discard'
+            && (!array_key_exists('verified', $out) || $out['verified'] === false)
+            && (!array_key_exists('staging', $out) || $out['staging'] === $this->part)
+            && (!array_key_exists('before_sha256', $out) || $out['before_sha256'] === $this->before);
     }
 
     /**

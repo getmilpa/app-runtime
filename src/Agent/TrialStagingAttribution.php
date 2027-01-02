@@ -115,6 +115,14 @@ final readonly class TrialStagingAttribution
             if ($entry === null) {
                 return null;
             }
+            if ($entry['mode'] === 'discard' && !array_key_exists($part, $this->workspace->manifest())) {
+                if (array_key_exists($part, $run->report)) {
+                    return null;
+                }
+                unset($entries[$part]);
+
+                return $entries;
+            }
             $entries[$part] = $entry + [
                 'attempt_id' => $this->attempt->id,
                 'arguments_digest' => TrialRouter::digest($this->attempt->arguments),
@@ -180,7 +188,7 @@ final readonly class TrialStagingAttribution
             'staging_sha256', 'landed_sha256', 'attempt_id', 'arguments_digest']) {
             return false;
         }
-        $modes = $entry['state'] === 'active' ? ['start', 'append', 'reset', 'amend'] : ['finish', null];
+        $modes = $entry['state'] === 'active' ? ['start', 'append', 'reset', 'amend'] : ['finish', 'discard', null];
         return in_array($entry['mode'], $modes, true)
             && self::hex($entry['arguments_digest']) && self::hex($entry['attempt_id'], 32)
             && (self::hex($entry['before_sha256'])

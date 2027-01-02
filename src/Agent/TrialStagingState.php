@@ -22,7 +22,7 @@ use Milpa\DevTools\Support\RootResolver;
  */
 final readonly class TrialStagingState
 {
-    private const DRAFT = ['amend', 'append', 'finish', 'reset'];
+    private const DRAFT = ['amend', 'append', 'finish', 'reset', 'discard'];
     private const BASE_INPUT = ['implement', ...self::DRAFT];
     private const PROMOTE = 'sandbox:promote';
     private const DISCARD = 'sandbox:discard';
@@ -319,7 +319,8 @@ final readonly class TrialStagingState
             default => $this->promotable() ? 'This trial still holds pending changes. To apply the change, call ' . self::PROMOTE . ' only with approval.' : 'There is nothing to apply.',
         };
         return $message . ($this->manualOnly() ? ' To correct the draft, patch it in place with mode=amend and its expected_sha256.'
-            . ' To add a section it does not have yet, use mode=append' . self::ceiling() . '. Then call mode=finish. mode=reset puts the whole draft aside.' : '')
+            . ' To add a section it does not have yet, use mode=append' . self::ceiling()
+            . '. Then call mode=finish. mode=reset restores the draft from live PHP. mode=discard removes the unfinished draft so this workspace can author another file or promote.' : '')
             . ' Available for ' . $scope . ' — ' . implode(', ', $labels) . '.';
     }
 
