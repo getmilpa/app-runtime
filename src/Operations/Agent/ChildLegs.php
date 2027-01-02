@@ -70,6 +70,7 @@ final readonly class ChildLegs
             // The child's own prompt says which packages are installed but not wired; offered the tool that wires them, it
             // called it and stopped to ask a person nobody was going to bring to its session.
             parentActs: SubAgentSpawner::PARENT_ACTS,
+            root: $kernel->root(),
         );
     }
 

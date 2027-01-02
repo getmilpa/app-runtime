@@ -85,7 +85,7 @@ final readonly class AuthoringInputWitness extends TrialInputWitness
     protected static function supports(TrialInputAttempt $attempt): bool
     {
         return $attempt->operation === 'implement'
-            && in_array($attempt->arguments['mode'] ?? null, ['append', 'amend', 'reset', 'finish'], true);
+            && in_array($attempt->arguments['mode'] ?? null, ['append', 'amend', 'reset', 'finish', 'discard'], true);
     }
 
     /** @param array<array-key, mixed> $inputs */

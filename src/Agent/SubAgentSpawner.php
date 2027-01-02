@@ -107,6 +107,8 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
         // passes it; empty, a child loses exactly what its delegation and its lineage withdraw.
         /** @var array<string, string> */
         private readonly array $parentActs = [],
+        // THE HOUSE ROOT, when known: read-only inspection of open trials left behind by this child.
+        private readonly ?string $root = null,
     ) {
         $this->descriptors = new SubAgentDescriptors(
             $this->roles,
@@ -207,29 +209,36 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
         $childId = $this->parentId . '.sub-' . substr(bin2hex(random_bytes(4)), 0, 6);
         $this->sessions->start($childId, $brief, AutonomyMode::Auto, parentId: $this->parentId);
 
-        foreach ($prohibidas as $tool) {
-            // Con CÓDIGO y no sólo con prosa: quien lea este stream mañana tiene que poder contar
-            // por qué se fue una opción sin parsear una frase que para entonces puede no existir.
-            $this->sessions->removeOption($childId, $tool, 'denied-by-delegation', 'quien delegó este trabajo la excluyó del encargo');
-        }
-
-        // Monotonic lineage inheritance: a child session never regains options withdrawn from its parent/ancestors.
-        $inherited = $this->inheritedRemovals();
-        foreach (array_diff($inherited, $prohibidas) as $tool) {
-            $this->sessions->removeOption($childId, $tool, 'inherited-from-parent', 'withdrawn in an ancestor session; a sub-agent never regains removed options');
-        }
-
-        $allDenied = array_values(array_unique([...$prohibidas, ...$inherited]));
-        // ONE ACT, ONE WITHDRAWAL: what was already withdrawn as `capabilities:enable` is not withdrawn again as `capabilities_enable`.
-        $parentActs = array_filter($this->parentActs, static fn (string $act): bool => self::spelledIn($allDenied, $act) === null, \ARRAY_FILTER_USE_KEY);
-        foreach ($parentActs as $tool => $why) {
-            $this->sessions->removeOption($childId, $tool, 'belongs-to-parent', $why);
-        }
-
-        $brief = SubAgentBriefBuilder::frameConstraints($brief, [...$allDenied, ...array_keys($parentActs)], $runFirst, $parentActs);
+        [$denied, $parentActs] = $this->withdrawChildOptions($childId, $prohibidas);
+        $brief = SubAgentBriefBuilder::frameConstraints($brief, $denied, $runFirst, $parentActs);
 
         // HISTORIAL VACÍO A PROPÓSITO (§5.1): el contexto fresco es la razón de ser del spawn.
         return $this->correr($childId, $brief, [], $runFirst, $contract, []);
+    }
+
+    /**
+     * Records delegated, inherited, and parent-only option withdrawals on the child stream.
+     *
+     * @param list<string> $prohibidas
+     *
+     * @return array{0: list<string>, 1: array<string, string>}
+     */
+    private function withdrawChildOptions(string $childId, array $prohibidas): array
+    {
+        $inherited = $this->inheritedRemovals();
+        $allDenied = array_values(array_unique([...$prohibidas, ...$inherited]));
+        // ONE ACT, ONE WITHDRAWAL: what was already withdrawn as `capabilities:enable` is not withdrawn again as `capabilities_enable`.
+        $parentActs = array_filter($this->parentActs, static fn (string $act): bool => self::spelledIn($allDenied, $act) === null, \ARRAY_FILTER_USE_KEY);
+        $withdrawals = [
+            ...array_map(static fn (string $t): array => [$t, 'denied-by-delegation', 'quien delegó este trabajo la excluyó del encargo'], $prohibidas),
+            ...array_map(static fn (string $t): array => [$t, 'inherited-from-parent', 'withdrawn in an ancestor session; a sub-agent never regains removed options'], array_diff($inherited, $prohibidas)),
+            ...array_map(static fn (string $t, string $why): array => [$t, 'belongs-to-parent', $why], array_keys($parentActs), $parentActs),
+        ];
+        foreach ($withdrawals as [$tool, $code, $why]) {
+            $this->sessions->removeOption($childId, $tool, $code, $why);
+        }
+
+        return [[...$allDenied, ...array_keys($parentActs)], $parentActs];
     }
 
     /**
@@ -311,38 +320,24 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
     {
         $to = \is_string($input['to'] ?? null) ? trim($input['to']) : '';
         $text = \is_string($input['message'] ?? null) ? trim($input['message']) : '';
-
         if ($to === '' || $text === '') {
             return ['ok' => false, 'error' => 'a message needs `to` and `message`: without a recipient it is not delivered, and without text it says nothing'];
         }
-
         $target = $this->sessions->load($to);
         if ($target === null) {
             return ['ok' => false, 'error' => "session «{$to}» does not exist"];
         }
-
-        // FILIATION IS READ FROM THE STREAM, not from ids that look alike. Downward: its parent is
-        // this session. Upward: THIS one is a child of that one. Any other combination is a session
-        // talking into a tree nobody put it in.
-        $mine = $this->sessions->load($this->parentId);
-        $downward = $target->parentId === $this->parentId;
-        $upward = $mine?->parentId === $to;
-
-        if (!$downward && !$upward) {
+        // FILIATION IS READ FROM THE STREAM, not from ids that look alike.
+        if ($target->parentId !== $this->parentId && $this->sessions->load($this->parentId)?->parentId !== $to) {
             return ['ok' => false, 'error' => sprintf(
                 'session «%s» is neither a child nor the parent of this one: a message only travels '
                 . 'along the tree, and filiation is read from the stream, not from the name',
                 $to,
             )];
         }
-
-        // A FINISHED SESSION DOES NOT RECEIVE. A message to a closed session would be written into a
-        // log nobody will read again, and the sender would be left believing it arrived — worse than
-        // an error, because it cannot be seen.
         if ($target->endedBecause !== null) {
             return ['ok' => false, 'error' => "session «{$to}» has already ended: nobody will read that message"];
         }
-
         $this->sessions->message($to, $this->parentId, $text);
 
         return ['ok' => true, 'to' => $to, 'delivered' => true];
@@ -373,23 +368,18 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
             return ['ok' => false, 'error' => 'falta `sub_session`: el id que agent_spawn devolvió'];
         }
 
-        // EL LINAJE SE VALIDA CON LO CAPTURADO, no con lo dicho: `parentId` viene del stream del
-        // hijo y el id del padre se capturó al construir. Sin esta línea, cualquier sesión del
-        // almacén sería retomable por id — leer y correr el trabajo de otro árbol.
         $child = $this->sessions->load($childId);
         if ($child === null || $child->parentId !== $this->parentId) {
             return ['ok' => false, 'error' => "«{$childId}» no es un sub-agente de esta sesión"];
         }
-
         if ($child->question !== null) {
-            return [
+            return ChildOpenTrials::attach($this->sessions, $childId, $this->root, [
                 'ok' => false,
                 'error' => "el sub-agente sigue esperando una respuesta: {$child->question->question}",
                 'sub_session' => $childId,
                 'next' => self::WAITS_FOR_A_PERSON,
-            ];
+            ]);
         }
-
         if ($child->endedBecause !== null) {
             return ['ok' => false, 'error' => "el sub-agente ya terminó: {$child->endedBecause}", 'sub_session' => $childId];
         }
@@ -487,6 +477,27 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
 
         try {
             $run = ($this->runChild)($brief, $childId, $history, $runFirst, $declaredWindow);
+
+            if (self::authoredByTheModel($run)) {
+                $this->sessions->recordTurn($childId, 'assistant', $run['answer']);
+            }
+
+            // SE DESCUENTA LO QUE GASTÓ, no lo que se le autorizó: un hijo que terminó en dos pasos deja
+            // los otros diez para sus hermanos. Reservar por adelantado acotaría el árbol al número de
+            // delegaciones y no a su costo, que es lo que importa.
+            $this->budget?->anota($run['steps']);
+
+            $report = [
+                'ok' => true,
+                'report' => $run['answer'],
+                'sub_session' => $childId,
+                'steps' => $run['steps'],
+            ];
+
+            $question = $this->sessions->load($childId)?->question?->question;
+            if ($contract !== null && $question === null) {
+                [$report, $run, $question] = $this->settleArtifact($childId, $contract, $run, $report);
+            }
         } catch (RunInterrupted $e) {
             // La interrupción del humano NO se traga: para el árbol completo. Convertirla en un
             // reporte de fallo dejaría al padre seguir trabajando después de que el humano dijo alto.
@@ -498,34 +509,31 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
             // falló: …» there was read back by a resumed child as its own previous answer — the same
             // defect the parent loop stopped committing (greenhouse evidence/0996). A child whose run
             // reached ask() also carries its typed session.run_terminated fact.
-            return [
+            return ChildOpenTrials::attach($this->sessions, $childId, $this->root, [
                 'ok' => false,
                 'error' => 'el sub-agente falló: ' . $e->getMessage(),
                 'sub_session' => $childId,
-            ];
+            ]);
         }
 
-        if (self::authoredByTheModel($run)) {
-            $this->sessions->recordTurn($childId, 'assistant', $run['answer']);
-        }
+        return ChildOpenTrials::attach(
+            $this->sessions,
+            $childId,
+            $this->root,
+            self::finalizeReport($report, $run, $question, $contract),
+        );
+    }
 
-        // SE DESCUENTA LO QUE GASTÓ, no lo que se le autorizó: un hijo que terminó en dos pasos deja
-        // los otros diez para sus hermanos. Reservar por adelantado acotaría el árbol al número de
-        // delegaciones y no a su costo, que es lo que importa.
-        $this->budget?->anota($run['steps']);
-
-        $report = [
-            'ok' => true,
-            'report' => $run['answer'],
-            'sub_session' => $childId,
-            'steps' => $run['steps'],
-        ];
-
-        $question = $this->sessions->load($childId)?->question?->question;
-        if ($contract !== null && $question === null) {
-            [$report, $run, $question] = $this->settleArtifact($childId, $contract, $run, $report);
-        }
-
+    /**
+     * Shapes runtime termination flags and pending-question pauses onto the child's report.
+     *
+     * @param array<string, mixed>                                         $report
+     * @param array{answer: string, steps: int, termination?: string|null} $run
+     *
+     * @return array<string, mixed>
+     */
+    private static function finalizeReport(array $report, array $run, ?string $question, ?ArtifactContract $contract): array
+    {
         $termination = self::effectiveTermination($run);
         if ($termination === self::STEPS_EXHAUSTED) {
             $report['exhausted'] = true;
@@ -620,20 +628,12 @@ final class SubAgentSpawner implements ContractProducer, ForeknowsRefusals
     {
         $this->sessions->recordTurn($childId, 'user', $discrepancy);
         $child = $this->sessions->load($childId);
-        $secondTry = ($this->runChild)(
-            $discrepancy,
-            $childId,
-            $child?->window() ?? [],
-            [],
-            $child?->classifiedWindow() ?? [],
-        );
+        $secondTry = ($this->runChild)($discrepancy, $childId, $child?->window() ?? [], [], $child?->classifiedWindow() ?? []);
         $this->budget?->anota($secondTry['steps']);
         if (self::authoredByTheModel($secondTry)) {
             $this->sessions->recordTurn($childId, 'assistant', $secondTry['answer']);
         }
-        $report['steps'] += $secondTry['steps'];
-        $report['report'] = $secondTry['answer'];
-        $report['artifact_retried'] = true;
+        $report = ['steps' => $report['steps'] + $secondTry['steps'], 'report' => $secondTry['answer'], 'artifact_retried' => true] + $report;
         $corrected = $this->sessions->load($childId);
 
         return [$report, $secondTry, $corrected?->question?->question, ($corrected->toolCalls ?? 0) > 0];

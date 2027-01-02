@@ -22,6 +22,7 @@ use Milpa\AppRuntime\Agent\SessionProgressProbe;
 use Milpa\AppRuntime\Agent\TrialAwareRegistry;
 use Milpa\AppRuntime\Agent\TrialRouter;
 use Milpa\AppRuntime\Agent\TrialRunner;
+use Milpa\AppRuntime\Agent\TrialStagingState;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Externality;
@@ -236,7 +237,10 @@ final class TrialAwareRegistryTest extends TestCase
             'explicit composable workspace stays open for append/finish without forcing sandbox:promote',
         );
         self::assertSame('active_standalone_part', $part->data['staging_state']);
-        self::assertSame(['amend', 'append', 'finish', 'reset'], array_column(array_column($part->data['allowed_next'], 'args'), 'mode'));
+        self::assertSame(
+            ['amend', 'append', 'finish', 'reset', ...(TrialStagingState::supportsDiscard() ? ['discard'] : [])],
+            array_column(array_column($part->data['allowed_next'], 'args'), 'mode'),
+        );
         self::assertSame('sandbox:promote', $part->data['to_apply']['operation']);
         self::assertArrayNotHasKey('applies', $part->data);
     }

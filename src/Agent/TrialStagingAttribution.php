@@ -51,7 +51,7 @@ final readonly class TrialStagingAttribution
      *
      * @param list<string>|null $paths
      */
-    public static function begin(TrialWorkspace $ws, TrialInputAttempt $attempt, ?array $paths): ?self
+    public static function begin(TrialWorkspace $ws, TrialInputAttempt $attempt, ?array $paths, ?bool $discardSupported = null): ?self
     {
         $record = $ws->hostFile(self::FILE);
         $raw = $record->read();
@@ -61,7 +61,7 @@ final readonly class TrialStagingAttribution
             ? TrialStagingStep::capture($ws, $args, $paths) : null;
         $prior = $ws->diff();
         try {
-            TrialPromotionStagingGuard::evaluate($ws, $prior, $entries)->select($target)->requireWrite($attempt, $target);
+            TrialPromotionStagingGuard::evaluate($ws, $prior, $entries, discardSupported: $discardSupported)->select($target)->requireWrite($attempt, $target);
         } catch (\DomainException) {
             throw new TrialStagingRefusal(TrialStagingState::corrupt($ws->id));
         }
@@ -114,6 +114,14 @@ final readonly class TrialStagingAttribution
             $entry = $this->step->witness($this->attempt->arguments, $run->output ?? [], TrialCallOutcome::stepDelta($this->prior, $run->report));
             if ($entry === null) {
                 return null;
+            }
+            if ($entry['mode'] === 'discard' && !array_key_exists($part, $this->workspace->manifest())) {
+                if (array_key_exists($part, $run->report)) {
+                    return null;
+                }
+                unset($entries[$part]);
+
+                return $entries;
             }
             $entries[$part] = $entry + [
                 'attempt_id' => $this->attempt->id,
@@ -180,7 +188,7 @@ final readonly class TrialStagingAttribution
             'staging_sha256', 'landed_sha256', 'attempt_id', 'arguments_digest']) {
             return false;
         }
-        $modes = $entry['state'] === 'active' ? ['start', 'append', 'reset', 'amend'] : ['finish', null];
+        $modes = $entry['state'] === 'active' ? ['start', 'append', 'reset', 'amend'] : ['finish', 'discard', null];
         return in_array($entry['mode'], $modes, true)
             && self::hex($entry['arguments_digest']) && self::hex($entry['attempt_id'], 32)
             && (self::hex($entry['before_sha256'])

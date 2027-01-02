@@ -226,6 +226,23 @@ final class ChildSessionTrialConfinementTest extends TestCase
         $parentProgress = ProgressReceipt::of($parentStream, 0, PHP_INT_MAX);
         self::assertSame(1, $parentProgress->newArtifacts);
         self::assertSame(ProgressReceipt::ADVANCING, $parentProgress->progress);
+
+        // 6. Parent's agent_spawn tool call result reports the child's open trial workspace and files.
+        $spawnCalls = array_values(array_filter(
+            $parentStream,
+            static fn (Event $e): bool => $e->type === 'session.tool_called'
+                && ($e->payload['tool'] ?? null) === 'agent_spawn'
+                && ($e->payload['awaitingConfirmation'] ?? false) !== true,
+        ));
+        self::assertCount(1, $spawnCalls);
+        $spawnReport = json_decode((string) ($spawnCalls[0]->payload['result'] ?? ''), true);
+        self::assertIsArray($spawnReport);
+        $expectedFiles = array_keys($decoded['changed']);
+        sort($expectedFiles, \SORT_STRING);
+        self::assertSame(
+            [['workspace' => $decoded['workspace'], 'files' => $expectedFiles]],
+            $spawnReport['trials'] ?? null,
+        );
     }
 
     public function testChildLegsSeatsCallPolicyForChildAndRestoresItOnNormalExitAndException(): void

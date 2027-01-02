@@ -58,10 +58,10 @@ final class TrialPromotionStagingGuard
      * @param Report                                    $diff
      * @param (\Closure(): ?TrialPromotionSession)|null $session
      */
-    public static function state(TrialWorkspace $ws, array $diff, ?\Closure $session = null): TrialStagingState
+    public static function state(TrialWorkspace $ws, array $diff, ?\Closure $session = null, ?bool $discardSupported = null): TrialStagingState
     {
         try {
-            return self::evaluate($ws, $diff, TrialStagingAttribution::read($ws), $session);
+            return self::evaluate($ws, $diff, TrialStagingAttribution::read($ws), $session, $discardSupported);
         } catch (\DomainException | \RuntimeException | \JsonException | \TypeError) {
             return TrialStagingState::corrupt($ws->id);
         }
@@ -74,13 +74,13 @@ final class TrialPromotionStagingGuard
      * @param array<string, array<string, mixed>>|null  $entries
      * @param (\Closure(): ?TrialPromotionSession)|null $session
      */
-    public static function evaluate(TrialWorkspace $ws, array $diff, ?array $entries, ?\Closure $session = null): TrialStagingState
+    public static function evaluate(TrialWorkspace $ws, array $diff, ?array $entries, ?\Closure $session = null, ?bool $discardSupported = null): TrialStagingState
     {
         $parts = array_filter($diff, static fn (string $path): bool =>
             str_ends_with(strtolower($path), self::PART), ARRAY_FILTER_USE_KEY);
         $entries ??= $parts === [] || $session === null ? [] : ($session()?->evidence($ws, $diff) ?? []);
         $watch = self::check($ws, $diff, $parts, $entries);
-        return TrialStagingState::checked($ws->id, $diff, $entries, $watch);
+        return TrialStagingState::checked($ws->id, $diff, $entries, $watch, $discardSupported);
     }
 
     /**
